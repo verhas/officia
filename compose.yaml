@@ -2,6 +2,8 @@
 services:
   db:
     image: postgres:17
+    # Comes back after the container engine restarts; `just stop` still stops it.
+    restart: unless-stopped
     environment:
       POSTGRES_USER: officia
       POSTGRES_PASSWORD: officia
