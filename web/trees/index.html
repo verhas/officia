@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trees · Officia</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&display=swap">
+<style>
+/* VOICE work tool: a file manager for business records, calm and exact
+   IDEA a filing cabinet: the forest of trees on the left, the open drawer in the middle, the index card of the picked item on the right
+   PICTURE the open folder listing itself, with its path above it
+   COLOUR oxford blue desk #0b1f4b, white panels, magenta #e0115f for selection and drop targets; night #070f26
+   TYPE Red Hat Display 700 for titles + Red Hat Text
+   LAYOUT laptop: forest | listing | details; 720px: forest | listing, details under the listing; phone: one column */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--magsoft:light-dark(#fde7ef,#3a1430);--hover:light-dark(#f5f6fb,#16224a)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+:focus-visible{outline:3px solid var(--mag);outline-offset:1px}
+.top{display:flex;align-items:center;gap:16px;padding:10px max(16px,2vw);color:#fff;flex:none}
+.brand{color:#c9d3f0;text-decoration:none;font-weight:600}
+.top h1{font-size:22px;margin-right:auto}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:7px;padding:6px 11px;min-height:36px;cursor:pointer;font-weight:500;white-space:nowrap}
+.btn:hover:not(:disabled){border-color:var(--mag)}
+.btn:disabled{opacity:.4;cursor:default}
+.btn.pri{background:var(--mag);border-color:var(--mag);color:#fff}
+.top .btn{background:transparent;color:#fff;border-color:#3a5294}
+.app{flex:1;display:grid;grid-template-columns:260px minmax(0,1fr) 290px;gap:12px;padding:0 max(16px,2vw) 14px;min-height:0}
+.forest,.pane,.info{background:var(--panel);border-radius:10px;min-height:0;overflow:auto}
+.forest{padding:8px 6px}
+.ft,.ft ul{list-style:none;margin:0;padding:0}
+.tn{display:flex;align-items:center;gap:4px;padding:3px 8px 3px calc(4px + var(--d)*16px);border-radius:6px;cursor:pointer;min-height:32px;border:1px solid transparent}
+.tn:hover{background:var(--hover)}
+.tn.cur{background:var(--magsoft);color:var(--mag);font-weight:600}
+.tn.root{font-weight:600;margin-top:6px}
+.tn.dis{opacity:.4;cursor:not-allowed}
+.tn .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tg{flex:none;width:22px;height:22px;border:0;background:none;padding:0;cursor:pointer;color:var(--muted);border-radius:4px;font-size:13px}
+.tg:hover{background:var(--line)}
+.ic{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;color:var(--muted)}
+.tn.cur .ic{color:var(--mag)}
+.over{outline:2px dashed var(--mag)!important;outline-offset:-2px;background:var(--magsoft)!important}
+.pane{display:flex;flex-direction:column;overflow:hidden}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:12px 14px 6px;font-size:20px;font-family:"Red Hat Display",sans-serif;font-weight:700}
+.crumbs a{color:var(--muted);text-decoration:none;padding:2px 6px;border-radius:6px}
+.crumbs a:hover{color:var(--ink);background:var(--hover)}
+.crumbs a:last-child{color:var(--ink)}
+.crumbs .sl{color:var(--line)}
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 14px 10px;border-bottom:1px solid var(--line)}
+.bar .sep{width:1px;height:24px;background:var(--line);margin:0 4px}
+.chk{display:flex;align-items:center;gap:6px;margin-left:auto;font-size:14px;color:var(--muted);cursor:pointer;white-space:nowrap}
+.chk input{width:17px;height:17px;accent-color:var(--mag)}
+.list{flex:1;overflow:auto;outline:none;position:relative}
+.grid{width:100%;border-collapse:collapse;font-size:14px}
+.grid th{position:sticky;top:0;background:var(--panel);text-align:left;font-weight:600;color:var(--muted);padding:8px 10px;border-bottom:1px solid var(--line);cursor:pointer;white-space:nowrap;user-select:none;z-index:1}
+.grid th.on{color:var(--ink)}
+.grid td{padding:6px 10px;border-bottom:1px solid color-mix(in srgb,var(--line) 55%,transparent);white-space:nowrap}
+.grid tr[data-k]{cursor:default;user-select:none}
+.grid tr[data-k]:hover td{background:var(--hover)}
+.grid tr.sel td{background:var(--magsoft)!important}
+.grid tr.cut{opacity:.45}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.nmc{display:flex;align-items:center;gap:8px;max-width:520px}
+.nmc .nm{overflow:hidden;text-overflow:ellipsis}
+.nmc small{color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+.nmc .ic.f{color:#c8971e}
+.ren{font-size:14px;padding:2px 6px;border:1px solid var(--mag);border-radius:4px;width:100%;background:var(--panel)}
+.multi{display:inline-block;background:var(--sunk);border:1px solid var(--line);border-radius:10px;padding:0 7px;font-size:12px;color:var(--muted)}
+.empty{padding:48px 20px;text-align:center;color:var(--muted)}
+.status{flex:none;padding:7px 14px;border-top:1px solid var(--line);font-size:13px;color:var(--muted);display:flex;gap:14px;flex-wrap:wrap}
+.status b{color:var(--mag);font-weight:600}
+.info{padding:16px}
+.info h2{font-size:19px;margin:6px 0 10px;overflow-wrap:anywhere}
+.info dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0 0 14px;font-size:14px}
+.info dt{color:var(--muted)}
+.info dd{margin:0;overflow-wrap:anywhere}
+.info .big{width:44px;height:44px;color:var(--muted)}
+.info .acts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.info h3{font-size:14px;margin:14px 0 6px}
+.places{list-style:none;margin:0;padding:0;font-size:14px}
+.places li{margin:2px 0}
+.places a{color:var(--ink);text-decoration:none;display:block;padding:5px 8px;border-radius:6px;background:var(--sunk);overflow-wrap:anywhere}
+.places a:hover{outline:1px solid var(--mag)}
+.places a.here{background:var(--magsoft)}
+.hint{color:var(--muted);font-size:13px;margin:8px 0}
+dialog{border:0;border-radius:12px;padding:20px;background:var(--panel);color:var(--ink);width:min(520px,calc(100vw - 32px));box-shadow:0 20px 60px #0008}
+dialog::backdrop{background:#0b1f4b99}
+dialog h2{font-size:20px;margin-bottom:12px}
+dialog label{display:grid;gap:4px;margin:10px 0;font-size:14px;font-weight:600}
+dialog input,dialog select,dialog textarea{border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:15px;font-weight:400;background:var(--panel);width:100%}
+dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:13px;resize:vertical}
+.dacts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.picker{border:1px solid var(--line);border-radius:8px;max-height:50vh;overflow:auto;padding:4px}
+.derr{color:var(--mag);font-size:14px;min-height:1em;margin:4px 0 0}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#fff;color:#0b1f4b;border-radius:10px;padding:10px 16px;box-shadow:0 10px 30px #0006;display:none;z-index:30;max-width:calc(100vw - 32px)}
+.toast.on{display:block}
+.toast.err{background:#e0115f;color:#fff}
+@media (max-width:1100px){.app{grid-template-columns:230px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}.info{grid-column:2;max-height:34vh}}
+@media (max-width:720px){body{overflow:auto;height:auto}.app{display:flex;flex-direction:column}.forest{max-height:32vh}.pane{min-height:60vh}.info{max-height:none}.hide-s{display:none}.bar .sep{display:none}.chk{margin-left:0}}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Officia</a>
+  <h1>Trees</h1>
+  <button class="btn" id="newtree">New tree</button>
+</header>
+<div class="app">
+  <aside class="forest" aria-label="Trees"><div id="forest"></div></aside>
+  <section class="pane">
+    <nav class="crumbs" id="crumbs" aria-label="Path"></nav>
+    <div class="bar">
+      <button class="btn" id="up" title="Up one level (Backspace)" aria-label="Up one level">↑</button>
+      <button class="btn" id="mkdir">New folder</button>
+      <button class="btn" id="mkitem">New item</button>
+      <button class="btn" id="upbtn">Upload</button>
+      <input type="file" id="upfile" multiple hidden>
+      <span class="sep"></span>
+      <button class="btn" id="rename" title="Rename (F2)">Rename</button>
+      <button class="btn" id="moveto">Move to…</button>
+      <button class="btn" id="linkto" title="Place the selected items in another folder too">Also place in…</button>
+      <button class="btn" id="del" title="Delete (Del)">Delete</button>
+      <label class="chk"><input type="checkbox" id="deep">Include subfolders</label>
+    </div>
+    <div class="list" id="list" tabindex="0" aria-label="Folder contents"></div>
+    <div class="status" id="status" role="status"></div>
+  </section>
+  <aside class="info" id="info" aria-label="Details"></aside>
+</div>
+<dialog id="dlg"></dialog>
+<div class="toast" id="toast" role="alert"></div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-tree" viewBox="0 0 24 24"><path d="M4 3.5h6v5H4zM14 15.5h6v5h-6zM14 9.5h6v4h-6zM7 8.5v9.5h7M7 11.5h7"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5"/></symbol>
+  <symbol id="i-form-definition" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 7.5h3v3H8zM13.5 9h3M8 13.5h3v3H8zM13.5 15h3"/></symbol>
+  <symbol id="i-form-data" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8.5 9.5l2 2 4-4.5M8.5 15.5h7"/></symbol>
+  <symbol id="i-acl" viewBox="0 0 24 24"><path d="M6 11h12v9.5H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3M12 14.5v2.5"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></symbol>
+  <symbol id="i-workflow-definition" viewBox="0 0 24 24"><path d="M3.5 4h7v5h-7zM13.5 15h7v5h-7zM7 9v3.5h10V15"/></symbol>
+  <symbol id="i-workflow-instance" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM10 8.5v7l6-3.5z"/></symbol>
+  <symbol id="i-other" viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 8h6M9 12h6"/></symbol>
+</svg>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+const TYPES={note:'Note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run'};
+const tlabel=t=>TYPES[t]||t;
+const icon=t=>TYPES[t]?t:'other';
+const OPEN_KEY='officia.trees.open';
+
+const S={trees:[],kids:new Map(),open:new Set(),cur:null,listing:null,sel:new Set(),anchor:null,deep:false,clip:null,drag:null,sort:{by:'name',dir:1},infoToken:0,pendingSel:null};
+try{S.open=new Set(JSON.parse(localStorage.getItem(OPEN_KEY)||'[]'))}catch(e){}
+const saveOpen=()=>{try{localStorage.setItem(OPEN_KEY,JSON.stringify([...S.open]))}catch(e){}};
+
+async function api(method,path,body){
+  const form=body instanceof FormData;
+  const r=await fetch('/api'+path,{method,headers:body&&!form?{'content-type':'application/json'}:{},body:form?body:body?JSON.stringify(body):undefined});
+  if(r.status===204)return null;
+  const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
+  if(!r.ok)throw new Error(d?.error||t||r.statusText);
+  return d;
+}
+let tt;function toast(m,err){const t=$('#toast');t.textContent=m;t.className='toast on'+(err?' err':'');clearTimeout(tt);tt=setTimeout(()=>t.className='toast',err?6000:3500)}
+const fail=e=>toast(e.message,true);
+
+/* ---------- loading ---------- */
+async function loadKids(id){S.kids.set(id,await api('GET',`/nodes/${id}/children`))}
+async function loadListing(){
+  const get=async id=>{if(!id)return null;try{return await api('GET',`/nodes/${id}`+(S.deep?'?deep=true':''))}catch(e){return null}};
+  const wanted=S.cur;let L=await get(S.cur);
+  if(!L)for(const c of (S.listing?.path||[]).slice(0,-1).reverse()){L=await get(c.id);if(L)break}
+  if(!L&&S.trees.length)L=await get(S.trees[0].root_id);
+  S.listing=L;S.cur=L?L.node.id:null;
+  if(L){
+    // Fell back to another folder: correct the address without adding history.
+    if(S.cur!==wanted||!location.hash)history.replaceState(null,'','#'+S.cur);
+    for(const c of L.path.slice(0,-1)){S.open.add(c.id);if(!S.kids.has(c.id))await loadKids(c.id).catch(()=>{})}
+    saveOpen();
+  }
+  const keys=new Set(rows().map(r=>r.k));for(const k of [...S.sel])if(!keys.has(k))S.sel.delete(k);
+  if(S.pendingSel&&keys.has(S.pendingSel)){S.sel=new Set([S.pendingSel]);S.anchor=S.pendingSel}
+  S.pendingSel=null;
+}
+async function refresh(){
+  try{S.trees=await api('GET','/trees')}catch(e){fail(e);return}
+  const ids=[...S.kids.keys()];const res=await Promise.allSettled(ids.map(id=>api('GET',`/nodes/${id}/children`)));
+  ids.forEach((id,i)=>{if(res[i].status==='fulfilled')S.kids.set(id,res[i].value);else{S.kids.delete(id);S.open.delete(id)}});
+  await loadListing();render();
+}
+async function navigate(id){
+  if(id!==S.cur){S.sel.clear();S.anchor=null}
+  S.cur=id;await loadListing();
+  if(S.cur&&location.hash.slice(1)!==S.cur)location.hash=S.cur;
+  render();$('#list').focus({preventScroll:true});
+}
+
+/* ---------- forest ---------- */
+function forestHTML(ctx){
+  if(!S.trees.length)return'<p class="hint" style="padding:8px">No trees yet. Use New tree to start one.</p>';
+  return'<ul class="ft" role="tree">'+S.trees.map(t=>nodeHTML({id:t.root_id,tree_id:t.id,name:t.name,child_count:-1},0,ctx)).join('')+'</ul>';
+}
+function nodeHTML(n,d,ctx,under){
+  const kids=S.kids.get(n.id),open=ctx.open.has(n.id)&&!!kids;
+  const can=n.child_count!==0&&!(kids&&!kids.length);
+  // A folder cannot go into itself or below itself, nor into another tree.
+  const out=under||!!ctx.exclude?.has(n.id);
+  const dis=out||(ctx.lock&&n.tree_id!==ctx.lock);
+  return`<li role="treeitem"${can?` aria-expanded="${open}"`:''}><div class="tn${ctx.sel===n.id?' cur':''}${dis?' dis':''}${d?'':' root'}" data-node="${n.id}" data-tree="${n.tree_id}" data-drop="${n.id}" ${ctx.main&&d?'draggable="true"':''} style="--d:${d}">`+
+    (can?`<button type="button" class="tg" data-toggle="${n.id}" aria-label="${open?'Collapse':'Expand'}">${open?'▾':'▸'}</button>`:'<span class="tg"></span>')+
+    `<svg class="ic"><use href="#i-${d?'folder':'tree'}"/></svg><span class="nm">${esc(n.name)}</span></div>`+
+    (open?'<ul role="group">'+kids.map(k=>nodeHTML(k,d+1,ctx,out)).join('')+'</ul>':'')+'</li>';
+}
+async function toggle(id,ctx){
+  if(ctx.open.has(id)){ctx.open.delete(id);return}
+  ctx.open.add(id);if(!S.kids.has(id))await loadKids(id);
+}
+function renderForest(){$('#forest').innerHTML=forestHTML({open:S.open,sel:S.cur,main:true})}
+$('#forest').addEventListener('click',async e=>{
+  const tg=e.target.closest('[data-toggle]');
+  if(tg){try{await toggle(tg.dataset.toggle,{open:S.open});saveOpen();renderForest()}catch(x){fail(x)}return}
+  const n=e.target.closest('.tn');if(n)navigate(n.dataset.node);
+});
+
+/* ---------- listing ---------- */
+const treeOf=()=>S.listing?.node.tree_id;
+function rows(){
+  const L=S.listing;if(!L)return[];
+  const {by,dir}=S.sort;
+  const ns=L.nodes.map(n=>({k:'n:'+n.id,f:true,it:n})).sort((a,b)=>by==='date'?dir*(a.it.created_at<b.it.created_at?-1:1):dir*coll.compare(a.it.name,b.it.name));
+  const cmp={name:(a,b)=>coll.compare(a.name,b.name),type:(a,b)=>coll.compare(tlabel(a.object_type),tlabel(b.object_type))||coll.compare(a.name,b.name),size:(a,b)=>(a.size??0)-(b.size??0),date:(a,b)=>a.updated_at<b.updated_at?-1:a.updated_at>b.updated_at?1:0,places:(a,b)=>a.link_count-b.link_count};
+  const ls=L.leaves.map(l=>({k:'l:'+l.id,f:false,it:l})).sort((a,b)=>S.deep&&by==='name'?coll.compare(a.it.folder??'',b.it.folder??'')||coll.compare(a.it.name,b.it.name):dir*(cmp[by]||cmp.name)(a.it,b.it));
+  return[...ns,...ls];
+}
+const size=b=>b==null?'':b<1024?b+' B':b<1048576?(b/1024).toFixed(1)+' KB':(b/1048576).toFixed(1)+' MB';
+const when=s=>{const d=new Date(s);return isNaN(d)?'':d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})};
+const cutKeys=()=>new Set(S.clip?.mode==='move'?[...S.clip.nodes.map(i=>'n:'+i),...S.clip.leaves.map(i=>'l:'+i)]:[]);
+function renderList(){
+  const el=$('#list');
+  if(!S.listing){el.innerHTML='<div class="empty">Nothing to show.</div>';return}
+  const R=rows(),cut=cutKeys(),{by,dir}=S.sort;
+  const th=(k,l,c='')=>`<th data-sort="${k}" class="${c}${by===k?' on':''}" aria-sort="${by===k?(dir>0?'ascending':'descending'):'none'}">${l}${by===k?(dir>0?' ↑':' ↓'):''}</th>`;
+  el.innerHTML=`<table class="grid"><thead><tr>${th('name','Name')}${th('type','Type')}${th('size','Size','num hide-s')}${th('date','Modified','hide-s')}${th('places','Places','num hide-s')}</tr></thead><tbody>`+
+    R.map(r=>{const it=r.it,cls=(S.sel.has(r.k)?'sel ':'')+(cut.has(r.k)?'cut':'');
+      if(r.f)return`<tr data-k="${r.k}" class="${cls}" draggable="true" data-drop="${it.id}"><td><div class="nmc"><svg class="ic f"><use href="#i-folder"/></svg><span class="nm">${esc(it.name)}</span></div></td><td>Folder</td><td class="num hide-s">${it.child_count+it.leaf_count} item${it.child_count+it.leaf_count===1?'':'s'}</td><td class="hide-s">${when(it.created_at)}</td><td class="hide-s"></td></tr>`;
+      return`<tr data-k="${r.k}" class="${cls}" draggable="true"><td><div class="nmc"><svg class="ic"><use href="#i-${icon(it.object_type)}"/></svg><span class="nm">${esc(it.name)}</span>${it.folder?`<small>in ${esc(it.folder)}</small>`:''}</div></td><td>${esc(tlabel(it.object_type))}</td><td class="num hide-s">${size(it.size)}</td><td class="hide-s">${when(it.updated_at)}</td><td class="num hide-s">${it.link_count>1?`<span class="multi" title="Appears in ${it.link_count} places">${it.link_count}</span>`:''}</td></tr>`;
+    }).join('')+'</tbody></table>'+(R.length?'':'<div class="empty">This folder is empty.<br>Drop files here, or use New folder and New item.</div>');
+}
+/* Selection changes repaint rows in place, so a double-click lands on the same row. */
+function paintSel(){for(const tr of list.querySelectorAll('tr[data-k]'))tr.classList.toggle('sel',S.sel.has(tr.dataset.k));renderStatus();renderButtons();renderInfo()}
+function renderCrumbs(){
+  const P=S.listing?.path||[];
+  $('#crumbs').innerHTML=P.map((c,i)=>(i?'<span class="sl">/</span>':'')+`<a href="#${c.id}" data-drop="${c.id}">${esc(c.name)}</a>`).join('');
+}
+function renderStatus(){
+  const L=S.listing;if(!L){$('#status').textContent='';return}
+  const n=L.nodes.length,l=L.leaves.length;
+  let h=`<span>${n} folder${n===1?'':'s'}, ${l} item${l===1?'':'s'}${S.deep?' including subfolders':''}</span>`;
+  if(S.sel.size)h+=`<span>${S.sel.size} selected</span>`;
+  if(S.clip){const c=S.clip.nodes.length+S.clip.leaves.length;h+=`<span><b>${c} ${S.clip.mode==='move'?'cut':'copied'}</b>: paste into a folder with Ctrl+V</span>`}
+  $('#status').innerHTML=h;
+}
+function selected(){
+  const s={nodes:[],leaves:[],items:[]};const L=S.listing;if(!L)return s;
+  for(const k of S.sel){const id=k.slice(2);if(k[0]==='n'){const n=L.nodes.find(x=>x.id===id);if(n){s.nodes.push(id);s.items.push(n)}}else{const l=L.leaves.find(x=>x.id===id);if(l){s.leaves.push(id);s.items.push(l)}}}
+  return s;
+}
+function renderButtons(){
+  const s=selected(),any=s.nodes.length+s.leaves.length,has=!!S.listing;
+  $('#up').disabled=!S.listing||S.listing.path.length<2;
+  for(const id of ['mkdir','mkitem','upbtn'])$('#'+id).disabled=!has;
+  $('#rename').disabled=any!==1;$('#moveto').disabled=!any;$('#del').disabled=!any;$('#linkto').disabled=!s.leaves.length||!!s.nodes.length;
+  $('#deep').checked=S.deep;
+}
+function render(){renderForest();renderCrumbs();renderList();renderStatus();renderButtons();renderInfo()}
+
+/* ---------- details ---------- */
+async function renderInfo(){
+  const el=$('#info'),token=++S.infoToken,L=S.listing;
+  if(!L){el.innerHTML='';return}
+  const s=selected();
+  if(s.items.length>1){el.innerHTML=`<h2>${s.items.length} selected</h2><p class="hint">${s.nodes.length} folder${s.nodes.length===1?'':'s'}, ${s.leaves.length} item${s.leaves.length===1?'':'s'}. Drag them onto a folder to move them; hold Alt (Option) while dropping to place items there too.</p>`;return}
+  if(!s.items.length){
+    const n=L.node,root=!n.parent_id;
+    el.innerHTML=`<svg class="ic big"><use href="#i-${root?'tree':'folder'}"/></svg><h2>${esc(n.name)}</h2><dl><dt>${root?'Tree':'Folder'}</dt><dd>${esc(L.path.map(c=>c.name).join(' / '))}</dd><dt>Contains</dt><dd>${n.child_count} folder${n.child_count===1?'':'s'}, ${n.leaf_count} item${n.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd></dl>
+    <div class="acts"><button class="btn" data-act="rencur">Rename ${root?'tree':'folder'}</button>${root?'<button class="btn" data-act="deltree">Delete tree</button>':''}</div>
+    <p class="hint">Double-click a folder to open it. Drag items onto folders here, in the path above or in the trees on the left. Hold Alt (Option) while dropping to place an item in a second folder instead of moving it.</p>`;
+    return;
+  }
+  const it=s.items[0];
+  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
+  el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}</dl>
+  <div class="acts"><button class="btn pri" data-act="open">Open</button></div><h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
+  try{
+    const P=await api('GET',`/objects/${it.object_id}/placements`);if(token!==S.infoToken)return;
+    $('#places').innerHTML=P.map(p=>`<li><a href="#${p.node_id}" data-goto="${p.node_id}" data-leaf="${p.leaf_id}" class="${p.leaf_id===it.id?'here':''}">${esc(p.path)}${p.leaf_name!==it.name?` <span class="hint">as “${esc(p.leaf_name)}”</span>`:''}</a></li>`).join('');
+  }catch(e){if(token===S.infoToken)$('#places').innerHTML=`<li class="hint">${esc(e.message)}</li>`}
+}
+$('#info').addEventListener('click',e=>{
+  const g=e.target.closest('[data-goto]');if(g){e.preventDefault();S.pendingSel='l:'+g.dataset.leaf;navigate(g.dataset.goto);return}
+  const a=e.target.closest('[data-act]');if(!a)return;
+  ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree})[a.dataset.act]?.();
+});
+
+/* ---------- selection and opening ---------- */
+const list=$('#list');
+list.addEventListener('click',e=>{
+  if(e.target.closest('.ren'))return;
+  const th=e.target.closest('th[data-sort]');
+  if(th){const k=th.dataset.sort;S.sort=S.sort.by===k?{by:k,dir:-S.sort.dir}:{by:k,dir:1};renderList();return}
+  const tr=e.target.closest('tr[data-k]');
+  if(!tr){S.sel.clear();S.anchor=null;paintSel();return}
+  const k=tr.dataset.k,order=rows().map(r=>r.k);
+  if(e.shiftKey&&S.anchor&&order.includes(S.anchor)){const a=order.indexOf(S.anchor),b=order.indexOf(k);if(!(e.metaKey||e.ctrlKey))S.sel.clear();for(let i=Math.min(a,b);i<=Math.max(a,b);i++)S.sel.add(order[i])}
+  else if(e.metaKey||e.ctrlKey){S.sel.has(k)?S.sel.delete(k):S.sel.add(k);S.anchor=k}
+  else{S.sel=new Set([k]);S.anchor=k}
+  paintSel();
+});
+list.addEventListener('dblclick',e=>{const tr=e.target.closest('tr[data-k]');if(tr&&!e.target.closest('.ren')){S.sel=new Set([tr.dataset.k]);openSel()}});
+function openSel(){
+  const s=selected();
+  if(s.nodes.length===1&&!s.leaves.length)return navigate(s.nodes[0]);
+  for(const l of s.items.filter(i=>i.object_id))window.open(`/api/objects/${l.object_id}/content`,'_blank','noopener');
+}
+function moveCursor(d,extend){
+  const order=rows().map(r=>r.k);if(!order.length)return;
+  const cur=S.anchor&&order.includes(S.anchor)?order.indexOf(S.anchor):-1;
+  const i=Math.max(0,Math.min(order.length-1,cur<0?0:cur+d)),k=order[i];
+  if(extend){S.sel.add(k)}else S.sel=new Set([k]);S.anchor=k;
+  paintSel();
+  list.querySelector(`tr[data-k="${k}"]`)?.scrollIntoView({block:'nearest'});
+}
+const goUp=()=>{const P=S.listing?.path;if(P&&P.length>1)navigate(P[P.length-2].id)};
+
+/* ---------- dialogs ---------- */
+const dlg=$('#dlg');
+function openDialog(html,onSubmit){
+  dlg.innerHTML=`<form method="dialog">${html}<p class="derr" id="derr"></p><div class="dacts"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok" id="dok">OK</button></div></form>`;
+  return new Promise(res=>{
+    const f=dlg.querySelector('form');
+    f.addEventListener('submit',e=>{if(e.submitter?.value!=='ok')return;try{const v=onSubmit?onSubmit(f):true;if(v===undefined)return;f.dataset.v=JSON.stringify(v)}catch(x){e.preventDefault();$('#derr').textContent=x.message}});
+    dlg.addEventListener('close',()=>{res(dlg.returnValue==='ok'&&f.dataset.v?JSON.parse(f.dataset.v):null)},{once:true});
+    dlg.showModal();
+  });
+}
+function ask(title,label,value,ok){
+  const p=openDialog(`<h2>${esc(title)}</h2><label>${esc(label)}<input name="v" value="${esc(value)}" required maxlength="255" autocomplete="off"></label>`,f=>{const v=f.elements.v.value.trim();if(!v)throw new Error('A name cannot be empty.');return v});
+  $('#dok').textContent=ok;const i=dlg.querySelector('input');i.focus();i.select();return p;
+}
+function confirmBox(title,html,ok){const p=openDialog(`<h2>${esc(title)}</h2>${html}`,()=>true);$('#dok').textContent=ok;return p}
+function pick(title,ok,lock,hint,exclude){
+  const ctx={open:new Set(S.open),sel:null,lock,exclude:new Set(exclude||[])};
+  const p=openDialog(`<h2>${esc(title)}</h2><div class="picker" id="pk"></div><p class="hint">${esc(hint)}</p>`,()=>{if(!ctx.sel)throw new Error('Pick a folder.');return ctx.sel});
+  $('#dok').textContent=ok;
+  const draw=()=>{$('#pk').innerHTML=forestHTML(ctx)};draw();
+  // Start with the current folder open: targets are usually near it.
+  if(S.cur){ctx.open.add(S.cur);(S.kids.has(S.cur)?Promise.resolve():loadKids(S.cur)).then(draw,fail)}
+  $('#pk').addEventListener('click',async e=>{
+    const tg=e.target.closest('[data-toggle]');if(tg){e.preventDefault();await toggle(tg.dataset.toggle,ctx).catch(fail);draw();return}
+    const n=e.target.closest('.tn');if(n&&!n.classList.contains('dis')){ctx.sel=n.dataset.node;draw()}
+  });
+  return p;
+}
+
+/* ---------- actions ---------- */
+async function act(fn,msg){try{const r=await fn();if(msg)toast(typeof msg==='function'?msg(r):msg)}catch(e){fail(e)}await refresh()}
+async function newFolder(){
+  let n;try{n=await api('POST','/nodes',{parent_id:S.cur,name:'New folder'})}catch(e){return fail(e)}
+  S.kids.delete(S.cur);await refresh();S.sel=new Set(['n:'+n.id]);S.anchor='n:'+n.id;render();startRename('n:'+n.id);
+}
+const TEMPLATES={note:'','workflow-definition':'def on_submit(data):\n    pass\n','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','form-data':'{}',acl:'{\n  "allow": []\n}','workflow-instance':'{}'};
+async function newItem(){
+  const opts=Object.keys(TEMPLATES).map(t=>`<option value="${t}">${esc(tlabel(t))}</option>`).join('');
+  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
+    const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='workflow-definition';
+    if(!name)throw new Error('A name cannot be empty.');
+    let content=F.content.value;if(!text){try{content=JSON.parse(content||'null')}catch(x){throw new Error('The content is not valid JSON: '+x.message)}}
+    return{type,name,kind:text?'text':'form',content};
+  });
+  $('#dok').textContent='Create';
+  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t];$('#nh').textContent=t==='note'||t==='workflow-definition'?'Stored as text.':'Stored as JSON form data.'};
+  $('#nt').addEventListener('change',sync);sync();dlg.querySelector('[name=name]').focus();
+  const v=await p;if(!v)return;
+  let l;try{l=await api('POST',`/nodes/${S.cur}/objects`,v)}catch(e){return fail(e)}
+  S.pendingSel='l:'+l.id;await refresh();
+}
+async function upload(target,files){
+  if(!files.length)return;
+  const fd=new FormData();for(const f of files)fd.append('file',f,f.name);
+  await act(()=>api('POST',`/nodes/${target}/upload`,fd),r=>`Uploaded ${r.length} file${r.length===1?'':'s'}.`);
+}
+function startRename(k){
+  const tr=list.querySelector(`tr[data-k="${k}"]`);if(!tr)return;
+  const span=tr.querySelector('.nm'),old=span.textContent;
+  const inp=document.createElement('input');inp.className='ren';inp.value=old;inp.setAttribute('aria-label','New name');span.replaceWith(inp);tr.draggable=false;inp.focus();inp.select();
+  let done=false;
+  const finish=async save=>{
+    if(done)return;done=true;const v=inp.value.trim();
+    if(save&&v&&v!==old){try{await api('PATCH',(k[0]==='n'?'/nodes/':'/leaves/')+k.slice(2),{name:v})}catch(e){fail(e)}}
+    await refresh();list.focus({preventScroll:true});
+  };
+  inp.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();finish(true)}else if(e.key==='Escape'){e.preventDefault();finish(false)}});
+  inp.addEventListener('blur',()=>finish(true));
+}
+async function renameCurrent(){
+  const n=S.listing?.node;if(!n)return;
+  const v=await ask(n.parent_id?'Rename folder':'Rename tree','Name',n.name,'Rename');
+  if(v)await act(()=>api('PATCH',`/nodes/${n.id}`,{name:v}));
+}
+async function deleteTree(){
+  const n=S.listing?.node;if(!n||n.parent_id)return;
+  const st=await api('GET',`/nodes/${n.id}/stats`).catch(fail);if(!st)return;
+  const ok=await confirmBox('Delete tree',`<p>Delete the tree <b>${esc(n.name)}</b> with its ${st.nodes} folder${st.nodes===1?'':'s'} and ${st.leaves} item${st.leaves===1?'':'s'}?</p><p class="hint">Only the tree is removed. The documents, files and forms stay in the system and in other trees.</p>`,'Delete tree');
+  if(!ok)return;S.cur=null;S.listing=null;
+  await act(()=>api('DELETE',`/trees/${n.tree_id}`),'Tree deleted.');
+}
+async function del(){
+  const s=selected();if(!s.items.length)return;
+  let inner={nodes:0,leaves:0};
+  try{for(const id of s.nodes){const st=await api('GET',`/nodes/${id}/stats`);inner.nodes+=st.nodes;inner.leaves+=st.leaves}}catch(e){return fail(e)}
+  const what=[s.nodes.length?`${s.nodes.length} folder${s.nodes.length===1?'':'s'}`:'',s.leaves.length?`${s.leaves.length} item${s.leaves.length===1?'':'s'}`:''].filter(Boolean).join(' and ');
+  const name=s.items.length===1?`<b>${esc(s.items[0].name)}</b>`:what;
+  const inside=inner.nodes+inner.leaves?` The folders contain ${inner.nodes} subfolder${inner.nodes===1?'':'s'} and ${inner.leaves} item${inner.leaves===1?'':'s'}, which go too.`:'';
+  const ok=await confirmBox('Delete',`<p>Delete ${name} from this tree?${inside}</p><p class="hint">Items are only removed from this folder. The documents, files and forms themselves stay in the system and in any other place they appear.</p>`,'Delete');
+  if(!ok)return;
+  await act(async()=>{for(const id of s.nodes)await api('DELETE',`/nodes/${id}`);for(const id of s.leaves)await api('DELETE',`/leaves/${id}`);S.sel.clear()},'Deleted.');
+}
+async function moveTo(target,nodes,leaves){
+  if(!nodes.length&&!leaves.length)return;
+  await act(()=>api('POST','/move',{target_id:target,node_ids:nodes,leaf_ids:leaves}),`Moved ${nodes.length+leaves.length} item${nodes.length+leaves.length===1?'':'s'}.`);
+}
+async function linkTo(target,leaves){
+  if(!leaves.length)return;
+  await act(()=>api('POST','/link',{target_id:target,leaf_ids:leaves}),r=>r.created?`Placed ${r.created} item${r.created===1?'':'s'} there too${r.skipped?`; ${r.skipped} already there`:''}.`:'Already there.');
+}
+async function moveDialog(){
+  const s=selected();if(!s.items.length)return;
+  const t=await pick('Move to…','Move here',s.nodes.length?treeOf():null,s.nodes.length?'Folders move only within their own tree.':'Items can move to any tree.',s.nodes);
+  if(t)await moveTo(t,s.nodes,s.leaves);
+}
+async function linkDialog(){
+  const s=selected();if(!s.leaves.length)return;
+  const t=await pick('Also place in…','Place here',null,'The items stay where they are and also appear in the folder you pick. Both places show the same document.');
+  if(t)await linkTo(t,s.leaves);
+}
+function clip(mode){
+  const s=selected();if(!s.items.length)return;
+  if(mode==='link'){if(!s.leaves.length){toast('Folders cannot be copied. Copy places items in a second folder.');return}if(s.nodes.length)toast('Only the items are copied; folders cannot be copied.')}
+  S.clip=mode==='move'?{mode,nodes:s.nodes,leaves:s.leaves}:{mode,nodes:[],leaves:s.leaves};
+  renderList();renderStatus();
+}
+async function paste(){
+  const c=S.clip;if(!c||!S.cur)return;
+  if(c.mode==='move'){S.clip=null;await moveTo(S.cur,c.nodes,c.leaves)}else await linkTo(S.cur,c.leaves);
+}
+
+$('#newtree').addEventListener('click',async()=>{const v=await ask('New tree','Name','','Create');if(!v)return;try{const t=await api('POST','/trees',{name:v});await refresh();navigate(t.root_id)}catch(e){fail(e)}});
+$('#up').addEventListener('click',goUp);
+$('#mkdir').addEventListener('click',newFolder);
+$('#mkitem').addEventListener('click',newItem);
+$('#upbtn').addEventListener('click',()=>$('#upfile').click());
+$('#upfile').addEventListener('change',e=>{upload(S.cur,[...e.target.files]);e.target.value=''});
+$('#rename').addEventListener('click',()=>{const k=[...S.sel][0];if(k)startRename(k)});
+$('#moveto').addEventListener('click',moveDialog);
+$('#linkto').addEventListener('click',linkDialog);
+$('#del').addEventListener('click',del);
+$('#deep').addEventListener('change',async e=>{S.deep=e.target.checked;S.sel.clear();await loadListing();render()});
+$('#crumbs').addEventListener('click',e=>{const a=e.target.closest('a[href]');if(a){e.preventDefault();navigate(a.getAttribute('href').slice(1))}});
+
+document.addEventListener('keydown',e=>{
+  if(dlg.open||e.target.closest('input,textarea,select'))return;
+  const mod=e.metaKey||e.ctrlKey,k=e.key;
+  if(k==='ArrowDown'||k==='ArrowUp'){if(e.altKey&&k==='ArrowUp'){e.preventDefault();goUp();return}e.preventDefault();moveCursor(k==='ArrowDown'?1:-1,e.shiftKey)}
+  else if(k==='Enter'){if(S.sel.size){e.preventDefault();openSel()}}
+  else if(k==='F2'){if(S.sel.size===1){e.preventDefault();startRename([...S.sel][0])}}
+  else if(k==='Delete'||(k==='Backspace'&&mod)){if(S.sel.size){e.preventDefault();del()}}
+  else if(k==='Backspace'){e.preventDefault();goUp()}
+  else if(k==='Escape'){S.sel.clear();S.clip=null;render()}
+  else if(mod&&k.toLowerCase()==='a'){e.preventDefault();S.sel=new Set(rows().map(r=>r.k));render()}
+  else if(mod&&k.toLowerCase()==='x'){e.preventDefault();clip('move')}
+  else if(mod&&k.toLowerCase()==='c'){e.preventDefault();clip('link')}
+  else if(mod&&k.toLowerCase()==='v'){e.preventDefault();paste()}
+});
+
+/* ---------- drag and drop ---------- */
+const isFiles=e=>[...(e.dataTransfer?.types||[])].includes('Files');
+function dropTarget(e){
+  const el=e.target.closest?.('[data-drop]');
+  if(el&&!el.closest('#pk'))return{id:el.dataset.drop,el,tree:el.dataset.tree||treeOf()};
+  if(e.target.closest?.('#list')&&S.cur)return{id:S.cur,el:list,tree:treeOf()};
+  return null;
+}
+const clearOver=()=>document.querySelectorAll('.over').forEach(x=>x.classList.remove('over'));
+document.addEventListener('dragstart',e=>{
+  const tr=e.target.closest?.('tr[data-k]'),tn=e.target.closest?.('#forest .tn[draggable]');
+  if(tr){if(!S.sel.has(tr.dataset.k)){S.sel=new Set([tr.dataset.k]);S.anchor=tr.dataset.k;paintSel()}const s=selected();S.drag={nodes:s.nodes,leaves:s.leaves,tree:treeOf()}}
+  else if(tn)S.drag={nodes:[tn.dataset.node],leaves:[],tree:tn.dataset.tree};
+  else return;
+  e.dataTransfer.effectAllowed='all';e.dataTransfer.setData('text/plain',`${S.drag.nodes.length+S.drag.leaves.length} item(s)`);
+});
+document.addEventListener('dragend',()=>{S.drag=null;clearOver()});
+document.addEventListener('dragover',e=>{
+  const t=dropTarget(e);const files=isFiles(e)&&!S.drag;
+  if(!t||(!S.drag&&!files)){clearOver();return}
+  if(S.drag&&(S.drag.nodes.includes(t.id)||(S.drag.nodes.length&&t.tree!==S.drag.tree&&!e.altKey))){clearOver();return}
+  e.preventDefault();e.dataTransfer.dropEffect=files?'copy':e.altKey?'link':'move';
+  if(!t.el.classList.contains('over')){clearOver();t.el.classList.add('over')}
+});
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)clearOver()});
+document.addEventListener('drop',async e=>{
+  const t=dropTarget(e);clearOver();if(!t)return;
+  if(isFiles(e)&&!S.drag){e.preventDefault();await upload(t.id,[...e.dataTransfer.files]);return}
+  const d=S.drag;S.drag=null;if(!d)return;
+  if(d.nodes.includes(t.id)||(d.nodes.length&&t.tree!==d.tree&&!e.altKey))return;
+  e.preventDefault();
+  if(e.altKey)await linkTo(t.id,d.leaves);else await moveTo(t.id,d.nodes,d.leaves);
+});
+
+/* ---------- start ---------- */
+window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id&&id!==S.cur)navigate(id)});
+(async()=>{
+  try{S.trees=await api('GET','/trees')}catch(e){$('#list').innerHTML=`<div class="empty">The tree API is not available: ${esc(e.message)}.<br>Start the server in development mode (OFFICIA_DEV=1).</div>`;return}
+  const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id).catch(()=>S.open.delete(id))));
+  S.cur=location.hash.slice(1)||S.trees[0]?.root_id||null;
+  await loadListing();render();
+})();
+}
+</script>
+</body>
+</html>

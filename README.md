@@ -8,7 +8,9 @@ a set of general services: users, rights, objects, forms, folders and inboxes.
 Each business adds its own duties on top of them in scripts.
 
 Status: early design. The server starts, sets up its database and serves the
-[form designer](web/form-designer/index.html). There is no login or API yet.
+[form designer](web/form-designer/index.html) and the [tree browser](web/trees/index.html)
+with its API. There is no login yet, so the data API runs only in development
+mode.
 
 ## Idea
 
@@ -72,6 +74,89 @@ docker context use rancher-desktop
 | Inbox | Each user has an inbox of objects waiting for them. |
 | Hand-over | A user can hand an object to another user, and it lands in that user's inbox. |
 | Folders | Objects live in a folder hierarchy that users navigate. |
+
+## Trees
+
+Objects are organised in **trees**, like folders on a disk. The database holds
+a whole forest of them. A tree is made of **nodes** (folders), and a node holds
+**leaves**: a leaf places one object in that folder under a name of its own.
+
+```
+trees ──< nodes ──< leaves >── objects
+          (parent_id: adjacency list)
+```
+
+- **Names are labels, not keys.** Two folders or leaves in the same place may
+  share a name. Everything is addressed by id.
+- **One object, many places.** Any number of leaves can point at the same
+  object, in the same tree or in different ones. The sample data shows this: the
+  ACME offer sits under *Company / Sales / Offers* and under
+  *Customers / ACME Ltd*, and both are the same document.
+- **Deleting removes structure, never content.** Deleting a leaf, a folder or a
+  whole tree removes the places, not the objects. An object no leaf points at
+  still exists.
+- **Every tree has one root node** that carries the tree's name, so items can
+  sit at the top of a tree.
+- **Folders stay in their tree; items travel.** A folder moves only within its
+  own tree. A leaf can move to any folder of any tree.
+- **The database guards the shape.** A folder's parent must be in the same tree
+  (a composite foreign key), each tree has exactly one root (a partial unique
+  index), and the `nodes_check_move` trigger refuses to move a folder into
+  itself or below itself, even when two moves run at the same time.
+- **Object types are open.** `objects.type` says what an object is for the
+  business, such as `form-definition`, `form-data`, `acl`, `file`,
+  `workflow-definition` or `workflow-instance`. It is free text, so scripts can
+  add types. `objects.kind` still says how the content is stored.
+
+The schema is in [`migrations/0002_trees.sql`](migrations/0002_trees.sql) and
+the queries in [`src/tree.rs`](src/tree.rs), with tests that run against a real
+PostgreSQL.
+
+### Tree browser
+
+[`/trees/`](web/trees/index.html) is a file manager over the API. The forest is
+on the left, the open folder in the middle and the selected item's details on
+the right.
+
+| To | Do |
+|---|---|
+| Open a folder | Double-click it, press Enter, or click it in the forest or the path |
+| Go up | Backspace, the ↑ button, or the browser's Back button |
+| Expand or collapse a subtree | The triangle in the forest |
+| List everything below a folder | Tick *Include subfolders* |
+| Select several | Ctrl/Cmd-click, Shift-click, Shift+arrows, Ctrl/Cmd+A |
+| Rename | F2, or *Rename* |
+| Move | Drag onto a folder in the list, the forest or the path; *Move to…*; or Ctrl/Cmd+X then Ctrl/Cmd+V |
+| Place an item in a second folder too | Hold Alt (Option) while dropping; *Also place in…*; or Ctrl/Cmd+C then Ctrl/Cmd+V |
+| Delete | Delete key or *Delete*; folders report what is inside before going |
+| Add | *New folder*, *New item*, *Upload*, or drop files from the desktop |
+
+The details panel lists every place the selected item appears, in all trees.
+
+### API
+
+All endpoints take and return JSON. Errors come back as `{"error": "..."}` with
+status 400, 404 or 409.
+
+| Method and path | Does |
+|---|---|
+| `GET /api/trees` | List trees |
+| `POST /api/trees` `{name}` | Create a tree with its root node |
+| `DELETE /api/trees/{id}` | Delete a tree with all its folders and leaves |
+| `GET /api/nodes/{id}?deep=true` | A folder: the node, its path, subfolders and leaves (`deep`: leaves of all subfolders too) |
+| `GET /api/nodes/{id}/children` | Subfolders only, for expanding the forest |
+| `GET /api/nodes/{id}/stats` | What deleting the folder would remove |
+| `POST /api/nodes` `{parent_id, name}` | Create a folder |
+| `PATCH /api/nodes/{id}` `{name}` | Rename a folder (renaming a root renames its tree) |
+| `DELETE /api/nodes/{id}` | Delete a folder with its subtree |
+| `POST /api/move` `{target_id, node_ids, leaf_ids}` | Move folders and leaves, all or nothing |
+| `POST /api/link` `{target_id, leaf_ids}` | Place the leaves' objects in another folder too |
+| `POST /api/nodes/{id}/objects` `{type, name, kind, content}` | Create a text or form object and place it |
+| `POST /api/nodes/{id}/upload` | Upload files (multipart) and place them |
+| `POST /api/leaves` `{node_id, object_id, name?}` | Place an existing object |
+| `GET`, `PATCH` `{name}`, `DELETE /api/leaves/{id}` | Read, rename or remove a leaf |
+| `GET /api/objects/{id}/content` | An object's content; served sandboxed, because uploads are untrusted |
+| `GET /api/objects/{id}/placements` | Every place an object appears |
 
 ## Form designer
 
@@ -149,7 +234,12 @@ is an object with `additionalProperties: false`.
   Keys should probably be frozen once a form has data, with changes made as a
   new version of the form.
 - **Storage of forms.** Form definitions are likely objects themselves, kept in
-  folders and protected by ACLs like everything else.
+  trees and protected by ACLs like everything else.
+- **Objects without a place.** Removing the last leaf of an object leaves the
+  object in the database with no way to reach it from the browser. It needs
+  either an "unfiled objects" view or a clean-up rule.
+- **Who may change a tree.** Until login and ACLs exist, the tree API acts as
+  the development user and is switched off outside development mode.
 - **Trademark.** "OFFICIA" is a registered US trademark of Officia Imaging, Inc.
   for office equipment and facilities services, not software. A Spanish-language
   scheduling product for small businesses runs at officia.app. Check the EU and
@@ -162,6 +252,7 @@ src/                      the server (axum, sqlx)
 migrations/               SQL migrations, applied at start-up
 web/                      static web client, served as is
 web/form-designer/        form schema designer
+web/trees/                tree browser
 compose.yaml              development database
 justfile                  development commands
 ```

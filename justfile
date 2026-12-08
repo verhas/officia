@@ -1,3 +1,7 @@
+# Load .env, so DATABASE_URL reaches cargo test and the server.
+set dotenv-load := true
+
+
 # List the recipes
 default:
     @just --list

@@ -10,14 +10,16 @@ publish = false
 [dependencies]
 anyhow = "1.0.105"
 argon2 = "0.6.0"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 data-encoding = "2.11.1"
 dotenvy = "0.15.7"
 getrandom = "0.4.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "json", "uuid", "time"] }
+time = { version = "0.3.55", features = ["serde-well-known"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tower-http = { version = "0.7.1", features = ["fs", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.29.3", features = ["serde", "v4"] }

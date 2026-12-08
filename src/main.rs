@@ -1,8 +1,11 @@
 //! Officia server: one process that holds the data, runs the scripts and
 //! serves the web client.
 
+mod api;
 mod config;
 mod dev;
+mod error;
+mod tree;
 
 use std::time::Duration;
 
@@ -14,8 +17,8 @@ use tower_http::{services::ServeDir, trace::TraceLayer};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Clone)]
-struct AppState {
-    db: PgPool,
+pub struct AppState {
+    pub db: PgPool,
 }
 
 #[tokio::main]
@@ -45,10 +48,17 @@ async fn main() -> anyhow::Result<()> {
 
     if cfg.dev {
         dev::ensure_admin(&db).await?;
+        dev::seed_trees(&db).await?;
     }
 
-    let app = Router::new()
-        .route("/api/health", get(health))
+    let mut app = Router::new().route("/api/health", get(health));
+    // No login yet, so the data API is only available in development mode.
+    if cfg.dev {
+        app = app.merge(api::router());
+    } else {
+        tracing::warn!("not in development mode: the data API is disabled until login exists");
+    }
+    let app = app
         .fallback_service(ServeDir::new(&cfg.web_dir))
         .layer(TraceLayer::new_for_http())
         .with_state(AppState { db });
