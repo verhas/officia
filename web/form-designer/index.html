@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Form Schema Designer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
+<style>
+/* VOICE work tool for office staff who design business forms, calm and exact
+   IDEA a paper form laid on a drafting desk: parts tray on the left, the sheet in the middle, a spec card on the right
+   PICTURE the form itself, drawn as the printed sheet it will become, live as fields are added
+   COLOUR oxford blue desk #0b1f4b, white sheets, magenta #e0115f marks the selected part; night #070f26
+   TYPE Red Hat Display 700 for titles + Red Hat Text, Red Hat Mono for the schema
+   LAYOUT laptop: tray | sheet | spec card; 720px: tray as a strip above the sheet, spec card as a bottom sheet; phone: same, one column */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--desk2:light-dark(#13306b,#0e1a3d);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--magsoft:light-dark(#fde7ef,#3a1430);--warn:light-dark(#a24b00,#ffb066);--ok:light-dark(#0b7a4b,#5fd49b)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:14px max(16px,2.5vw);color:#fff}
+.top h1{font-size:24px;margin-right:auto}
+.tabs{display:flex;gap:4px;background:var(--desk2);border-radius:10px;padding:4px}
+.tabs button{border:0;background:none;color:#c9d3f0;padding:8px 14px;border-radius:7px;cursor:pointer;min-height:40px;font-weight:600}
+.tabs button[aria-selected=true]{background:#fff;color:#0b1f4b}
+.acts{display:flex;gap:6px;flex-wrap:wrap}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;font-weight:500}
+.btn:hover{border-color:var(--mag)}
+.btn:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+.top .btn{background:transparent;color:#fff;border-color:#3a5294}
+.btn.pri{background:var(--mag);border-color:var(--mag);color:#fff}
+:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.view{display:none}
+.view.on{display:grid}
+#design{grid-template-columns:230px minmax(0,1fr) 340px;gap:16px;padding:0 max(16px,2.5vw) 24px;align-items:start}
+.tray,.spec{background:var(--panel);border-radius:12px;padding:14px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
+.tray h2,.spec h2{font-size:18px;margin-bottom:4px}
+.tray p.hint{margin:0 0 10px;color:var(--muted);font-size:14px}
+.tray h3{font:600 13px/1.3 "Red Hat Text",sans-serif;color:var(--muted);margin:14px 0 6px}
+.kinds{display:grid;gap:4px}
+.kind{display:flex;align-items:center;gap:10px;border:1px solid transparent;background:none;border-radius:8px;padding:6px 8px;cursor:grab;text-align:left;min-height:40px;width:100%}
+.kind:hover{background:var(--sunk);border-color:var(--line)}
+.kind:disabled{opacity:.35;cursor:not-allowed}
+.gl{flex:none;width:34px;height:28px;display:grid;place-items:center;border-radius:6px;background:var(--sunk);border:1px solid var(--line);font:600 12px/1 "Red Hat Mono",monospace;color:var(--ink)}
+.sheetwrap{display:grid;justify-items:center}
+.paper{background:var(--panel);border-radius:4px;width:100%;max-width:780px;padding:clamp(18px,4vw,44px);box-shadow:0 1px 0 #0003,0 18px 40px -24px #000a;min-height:420px}
+.phead{border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:10px;cursor:pointer;border-radius:4px}
+.phead.sel{outline:2px solid var(--mag);outline-offset:6px}
+.phead h2{font-size:clamp(26px,4vw,36px)}
+.phead p{margin:8px 0 0;color:var(--muted)}
+.target{font-size:13px;color:var(--muted);margin:0 0 6px}
+.target b{color:var(--mag);font-weight:600}
+.list{display:grid}
+.slot{height:8px;border-radius:4px;transition:height .12s}
+body.dragging .slot{height:22px;border:2px dashed var(--line);margin:2px 0}
+body.dragging .slot.over{border-color:var(--mag);background:var(--magsoft)}
+.card{position:relative;border:1px solid transparent;border-radius:8px;padding:10px 12px;cursor:pointer;background:var(--panel)}
+.card:hover{border-color:var(--line)}
+.card.sel{border-color:var(--mag);box-shadow:0 0 0 1px var(--mag)}
+.ch{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lab{font-weight:600}
+.lab b{color:var(--mag);margin-left:3px}
+.tag{font-size:13px;color:var(--muted)}
+.tag code{font-family:"Red Hat Mono",monospace;font-size:13px}
+.bad{font-size:13px;color:var(--warn);font-weight:600}
+.tools{margin-left:auto;display:none;gap:2px}
+.card.sel>.ch .tools{display:flex}
+.tools button{border:0;background:var(--sunk);border-radius:6px;width:34px;height:34px;cursor:pointer;font-size:15px}
+.tools button:hover{background:var(--magsoft);color:var(--mag)}
+@media (pointer:coarse){.tools button{width:44px;height:44px}}
+.mock{margin-top:6px;border:1px solid var(--line);border-radius:6px;padding:7px 10px;color:var(--muted);background:var(--sunk);font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mock.tall{height:64px}
+.pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.pills span{border:1px solid var(--line);border-radius:20px;padding:3px 10px;font-size:14px;color:var(--muted)}
+.help{font-size:14px;color:var(--muted);margin:4px 0 0}
+.kids{margin-top:8px;border-left:2px solid var(--line);padding-left:10px}
+.card.table>.kids{border-left:0;padding:8px;background:var(--sunk);border-radius:6px}
+.card.table>.kids>.card{background:var(--panel)}
+.empty{color:var(--muted);font-size:14px;padding:10px;border:1px dashed var(--line);border-radius:6px;text-align:center}
+.rootempty{padding:40px 16px}
+.spec .x{display:none}
+.fld{display:grid;gap:4px;margin:10px 0}
+.fld>span{font-size:14px;font-weight:600}
+.fld small{color:var(--muted);font-size:13px}
+.fld input,.fld select,.fld textarea,.pv input:not([type=checkbox]):not([type=radio]),.pv select,.pv textarea,.imp textarea{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:8px 10px;font-size:16px;width:100%;min-height:42px}
+.fld textarea{min-height:64px;resize:vertical}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.row2 .fld{margin:4px 0}
+.chk{display:flex;align-items:center;gap:8px;margin:10px 0;min-height:32px;cursor:pointer}
+.chk input{width:20px;height:20px;accent-color:var(--mag)}
+.sec{border-top:1px solid var(--line);margin-top:14px;padding-top:6px}
+.sec>h3{font:600 14px/1.3 "Red Hat Text",sans-serif;margin:8px 0 0}
+.opt{display:flex;gap:4px;margin:4px 0;align-items:center}
+.opt input{flex:1;border:1px solid var(--line);border-radius:6px;padding:7px 9px;font-size:16px;background:var(--panel);min-height:40px}
+.opt button{flex:none;border:0;background:var(--sunk);border-radius:6px;width:36px;height:40px;cursor:pointer}
+.warns{margin:10px 0 0;padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--warn) 12%,transparent);color:var(--warn);font-size:14px}
+.warns:empty{display:none}
+.warns div+div{margin-top:4px}
+details summary{cursor:pointer;font-size:14px;font-weight:600;margin:10px 0 4px}
+.kindsel{font-size:14px;color:var(--muted);margin:2px 0 0}
+#try,#json{grid-template-columns:minmax(0,1fr) minmax(0,400px);gap:16px;padding:0 max(16px,2.5vw) 24px;align-items:start}
+.pv .q{margin:0 0 18px}
+.pv .q>label,.pv legend{display:block;font-weight:600;margin-bottom:4px}
+.pv .q>label b,.pv legend b{color:var(--mag);margin-left:3px}
+.pv fieldset{border:1px solid var(--line);border-radius:8px;padding:12px 14px 2px;margin:0}
+.pv legend{padding:0 6px;font-family:"Red Hat Display",sans-serif;font-size:18px}
+.pv .opts{display:flex;flex-wrap:wrap;gap:4px 18px}
+.pv .opts label{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
+.pv .opts input,.pv .single input{width:20px;height:20px;accent-color:var(--mag)}
+.pv .single{display:flex;align-items:center;gap:8px;min-height:36px;font-weight:600;cursor:pointer}
+.pv .unit{display:flex;align-items:center;gap:6px}
+.pv .unit span{color:var(--muted);font-weight:600;white-space:nowrap}
+.pv .err{display:block;color:var(--mag);font-size:14px;min-height:0}
+.pv [aria-invalid=true]{border-color:var(--mag)!important}
+.trow{border:1px solid var(--line);border-radius:8px;padding:10px 12px 0;margin-bottom:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 12px;position:relative;padding-right:50px}
+.trow .q{margin-bottom:10px}
+.pv .inst{position:relative;margin-bottom:10px;padding-right:50px}
+.pv .inst>legend{font-size:16px}
+.pv .rm{position:absolute;right:6px;top:6px;border:0;background:var(--sunk);border-radius:6px;width:36px;height:36px;cursor:pointer}
+.status{margin:6px 0 0;font-weight:600}
+.status.okk{color:var(--ok)}
+.status.no{color:var(--mag)}
+.side{background:var(--panel);border-radius:12px;padding:16px;position:sticky;top:12px}
+.side h2{font-size:18px}
+.side p{color:var(--muted);font-size:14px;margin:6px 0 10px}
+pre{margin:0;overflow:auto;background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:12px;font:14px/1.5 "Red Hat Mono",monospace;max-height:70vh}
+.jk{color:light-dark(#1240a0,#8fb3ff)}
+.js{color:light-dark(#0b7a4b,#7fdcaa)}
+.jn{color:light-dark(#a3196b,#ff8fc4)}
+.paper.code{max-width:none}
+.map{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}
+.map td{border-top:1px solid var(--line);padding:6px 4px;vertical-align:top}
+.map td:last-child{font-family:"Red Hat Mono",monospace;font-size:13px;overflow-wrap:anywhere}
+.imp textarea{min-height:120px;font:14px/1.4 "Red Hat Mono",monospace}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#fff;color:#0b1f4b;border-radius:10px;padding:10px 16px;box-shadow:0 10px 30px #0006;display:none;gap:12px;align-items:center;z-index:20;max-width:calc(100vw - 32px)}
+.toast.on{display:flex}
+.toast button{border:0;background:none;color:#e0115f;font-weight:700;cursor:pointer;min-height:36px}
+.sample{font-size:13px;color:var(--muted);margin:14px 0 0}
+@media (max-width:1100px){#design{grid-template-columns:200px minmax(0,1fr) 300px}}
+@media (max-width:900px){
+#design{grid-template-columns:minmax(0,1fr)}
+.tray{position:static;max-height:none;padding:10px}
+.tray p.hint,.tray h3{display:none}
+.tray h2{display:none}
+.kinds.all{display:flex;overflow-x:auto;gap:6px;padding-bottom:4px}
+.kinds.all .kind{flex:none;width:auto;border-color:var(--line);white-space:nowrap}
+.spec{position:fixed;left:0;right:0;bottom:0;top:auto;max-height:58vh;border-radius:14px 14px 0 0;box-shadow:0 -12px 40px #0008;z-index:10;display:none;padding-bottom:max(14px,env(safe-area-inset-bottom))}
+.spec.open{display:block}
+.spec .x{display:block;position:absolute;right:10px;top:10px}
+body.sheet #design{padding-bottom:60vh}
+#try,#json{grid-template-columns:minmax(0,1fr)}
+.side{position:static}
+}
+@media (max-width:600px){.top h1{font-size:20px;width:100%}.tabs button{padding:8px 10px}.row2{grid-template-columns:minmax(0,1fr)}.paper{border-radius:4px}}
+@media (prefers-reduced-motion:reduce){.slot{transition:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Form designer</h1>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="t-design" data-tab="design" aria-selected="true">Design</button>
+    <button role="tab" id="t-try" data-tab="try" aria-selected="false">Try it</button>
+    <button role="tab" id="t-json" data-tab="json" aria-selected="false">JSON Schema</button>
+  </div>
+  <div class="acts">
+    <button class="btn" id="undo" title="Undo (Ctrl+Z)">Undo</button>
+    <button class="btn" id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+    <button class="btn" id="blank">New form</button>
+    <button class="btn" id="example">Example</button>
+  </div>
+</header>
+
+<main>
+  <section class="view on" id="design">
+    <aside class="tray" aria-label="Field types">
+      <h2>Add a field</h2>
+      <p class="hint">Click to add below the selected field, or drag onto the form.</p>
+      <div id="kinds"></div>
+    </aside>
+    <div class="sheetwrap">
+      <div class="paper" id="paper"></div>
+    </div>
+    <aside class="spec" id="spec" aria-label="Field settings"></aside>
+  </section>
+
+  <section class="view" id="try">
+    <div class="paper pv" id="pv"></div>
+    <aside class="side">
+      <h2>Saved data</h2>
+      <p>This is what the server stores as the form data object when someone submits.</p>
+      <pre id="pvdata"></pre>
+    </aside>
+  </section>
+
+  <section class="view" id="json">
+    <div class="paper code">
+      <div class="ch" style="margin-bottom:10px"><h2 style="font-size:24px;margin-right:auto">Generated schema</h2><button class="btn pri" id="copy">Copy JSON</button></div>
+      <pre id="schema"></pre>
+    </div>
+    <aside class="side">
+      <h2>How your fields are stored</h2>
+      <p>Each field becomes one property, named by its key. Settings the schema standard has no word for go under <code>x-ui</code>.</p>
+      <table class="map"><tbody id="map"></tbody></table>
+      <div class="imp">
+        <details>
+          <summary>Load an existing schema</summary>
+          <textarea id="imptext" aria-label="Schema to load" placeholder='{"type":"object","properties":{...}}'></textarea>
+          <p id="imperr" class="status no" role="status"></p>
+          <button class="btn" id="impgo">Load into designer</button>
+        </details>
+      </div>
+    </aside>
+  </section>
+</main>
+<div class="toast" id="toast" role="status"><span id="toastmsg"></span><button id="toastundo">Undo</button></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num=v=>v===''||v==null||!isFinite(+v)?undefined:+v;
+const nid=()=>'f'+Math.random().toString(36).slice(2,9);
+const VS='︎';
+const PHONE='^[+0-9 ()./-]{6,24}$';
+const KINDS={
+  text:{n:'Short text',g:'Aa'},textarea:{n:'Long text',g:'¶'},email:{n:'Email',g:'@'},phone:{n:'Phone',g:'+1'},url:{n:'Web link',g:'www'},
+  number:{n:'Number',g:'1.5'},integer:{n:'Whole number',g:'123'},money:{n:'Amount',g:'€'},
+  date:{n:'Date',g:'31'},datetime:{n:'Date and time',g:'9:00'},boolean:{n:'Yes / no',g:'✓'+VS},
+  choice:{n:'Pick one',g:'◉'+VS},multi:{n:'Pick several',g:'☑'+VS},
+  attachment:{n:'Attachment',g:'⎘'+VS},group:{n:'Section',g:'▭'+VS},table:{n:'Table',g:'▦'+VS}
+};
+const GROUPS=[['Text',['text','textarea','email','phone','url']],['Numbers',['number','integer','money']],['Dates and choices',['date','datetime','boolean','choice','multi']],['Structure',['attachment','group','table']]];
+const OBJT=[['file','File'],['blob','Binary object'],['text','Text'],['form','Form data']];
+const PATS=[['','Any text'],['^[0-9]*$','Digits only'],['^[A-Z0-9-]*$','Capital letters, digits and dashes'],['custom','Custom pattern']];
+const SAMPLE_OBJ=[{id:'obj_8812',name:'Quote ACME 2291.pdf',t:'file'},{id:'obj_8820',name:'Framework contract 2026',t:'text'},{id:'obj_8831',name:'Delivery photo.jpg',t:'blob'},{id:'obj_8840',name:'Vendor onboarding (form)',t:'form'}];
+
+const slug=s=>{let k=String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');if(!k)k='field';if(/^[0-9]/.test(k))k='f_'+k;return k.slice(0,40)};
+const uniqueKey=(base,sibs,self)=>{let k=base,n=2;while(sibs.some(s=>s!==self&&s.key===k))k=base+'_'+n++;return k};
+const opt=l=>({l,v:slug(l)});
+const k0=f=>f.kind;
+const kname=f=>f.kind==='group'&&f.repeat?'Repeating section':KINDS[f.kind].n;
+const rng=f=>{const a=num(f.minItems),b=num(f.maxItems);return a!==undefined&&b!==undefined?(a===b?`exactly ${a} times`:`${a} to ${b} times`):a!==undefined?`at least ${a} time${a===1?'':'s'}`:b!==undefined?`up to ${b} times`:'any number of times'};
+
+function mk(kind,label,extra={}){
+  const f={id:nid(),kind,label,key:slug(label),help:'',required:false,placeholder:''};
+  if(kind==='choice'||kind==='multi')f.options=['Option A','Option B','Option C'].map(opt);
+  if(kind==='choice')f.widget='select';
+  if(kind==='money')f.currency='EUR';
+  if(kind==='number')f.decimals='2';
+  if(kind==='attachment')f.objTypes=['file'];
+  if(kind==='group'||kind==='table')f.children=[];
+  return Object.assign(f,extra);
+}
+function example(){
+  return {title:'Purchase request',description:'Ask for approval before ordering goods or services.',fields:[
+    mk('text','Requested by',{required:true,placeholder:'Full name'}),
+    mk('choice','Department',{required:true,options:['Sales','Operations','Finance','IT'].map(opt)}),
+    mk('date','Needed by',{help:'Leave empty if there is no deadline.'}),
+    mk('group','Supplier',{children:[mk('text','Company name',{required:true}),mk('email','Contact email'),mk('text','VAT number',{pattern:'^[A-Z0-9-]*$',patternMsg:'Capital letters and digits, like HU12345678'})]}),
+    mk('table','Items',{required:true,minItems:'1',children:[mk('text','Description',{required:true}),mk('integer','Quantity',{required:true,min:'1',def:'1'}),mk('money','Unit price',{required:true,min:'0'})]}),
+    mk('group','Deliveries',{repeat:true,required:true,minItems:'1',maxItems:'3',help:'Split the order into up to three deliveries.',children:[mk('text','Address',{required:true}),mk('date','Delivery date'),mk('group','Contact on site',{children:[mk('text','Name'),mk('phone','Phone')]})]}),
+    mk('boolean','Urgent',{help:'Urgent requests skip the weekly approval round.'}),
+    mk('textarea','Justification',{required:true,minLength:'20'}),
+    mk('attachment','Supplier quote',{objTypes:['file','blob']})
+  ]};
+}
+const blank=()=>({title:'Untitled form',description:'',fields:[]});
+
+/* ---------- state ---------- */
+const KEY='erp-form-designer-v1';
+let model,sel=null,tab='design',showVals=false,drag=null,sheetOpen=false;
+let hist=[],fut=[],lastKey='',lastT=0;
+let pvData={},pvChecked=false;
+try{const s=JSON.parse(localStorage.getItem(KEY)||'null');if(s&&s.model)model=s.model,tab=s.tab||'design'}catch(e){}
+if(!model){model=example();sel=null}
+window.claude?.hot?.snapshot?.(()=>({model,tab}));
+
+function save(){try{localStorage.setItem(KEY,JSON.stringify({model,tab}))}catch(e){}}
+function commit(key){const now=Date.now();if(!(key&&key===lastKey&&now-lastT<1500)){hist.push(JSON.stringify(model));if(hist.length>120)hist.shift();fut=[]}lastKey=key||'';lastT=now}
+function undo(){if(!hist.length)return;fut.push(JSON.stringify(model));model=JSON.parse(hist.pop());lastKey='';after(true)}
+function redo(){if(!fut.length)return;hist.push(JSON.stringify(model));model=JSON.parse(fut.pop());lastKey='';after(true)}
+
+/* ---------- tree helpers ---------- */
+function walk(list,fn,parent=null){for(const f of list){fn(f,list,parent);if(f.children)walk(f.children,fn,f)}}
+function find(id){let r=null;walk(model.fields,(f,list,parent)=>{if(f.id===id)r={f,list,parent}});return r}
+function listOf(lid){return lid==='root'?model.fields:find(lid)?.f.children}
+function contains(f,id){let r=false;if(f.children)walk(f.children,x=>{if(x.id===id)r=true});return r}
+function allowed(kind,containerId){if(containerId==='root')return true;const c=find(containerId)?.f;return !(c&&c.kind==='table'&&(kind==='group'||kind==='table'))}
+function target(){
+  if(sel&&sel!=='form'){const r=find(sel);if(r){if(r.f.children)return{lid:r.f.id,i:r.f.children.length,name:r.f.label};return{lid:r.parent?r.parent.id:'root',i:r.list.indexOf(r.f)+1,name:r.parent?r.parent.label:''}}}
+  return{lid:'root',i:model.fields.length,name:''};
+}
+function insert(kind,lid,i){
+  if(!allowed(kind,lid)){toast('A table can only hold simple fields as its columns.');return}
+  const list=listOf(lid);commit();const f=mk(kind,KINDS[kind].n);f.key=uniqueKey(f.key,list,f);list.splice(i,0,f);sel=f.id;sheetOpen=true;after(true);
+}
+function move(id,lid,i){
+  const r=find(id);if(!r)return;if(lid===id||contains(r.f,lid)){return}
+  if(!allowed(r.f.kind,lid)){toast('A table can only hold simple fields as its columns.');return}
+  commit();const from=r.list.indexOf(r.f);const to=listOf(lid);r.list.splice(from,1);if(to===r.list&&from<i)i--;to.splice(i,0,r.f);r.f.key=uniqueKey(r.f.key,to,r.f);sel=id;after(true);
+}
+function clone(f){const c=JSON.parse(JSON.stringify(f));walk([c],x=>{x.id=nid()});return c}
+
+/* ---------- problems ---------- */
+function problems(f){
+  const p=[];const lo=(a,b,what)=>{if(num(a)!==undefined&&num(b)!==undefined&&+a>+b)p.push(`The smallest ${what} is larger than the largest.`)};
+  if(!f.label.trim())p.push('Give the field a label so people know what to enter.');
+  lo(f.min,f.max,'value');lo(f.minLength,f.maxLength,'length');lo(f.minItems,f.maxItems,'count');
+  if(f.options){if(f.options.length<2)p.push('Add at least two options.');const vs=f.options.map(o=>o.v);if(new Set(vs).size!==vs.length)p.push('Two options have the same stored value.');if(f.options.some(o=>!o.l.trim()))p.push('One option has no text.')}
+  if(f.children&&!f.children.length)p.push(f.kind==='table'?'Add at least one column to the table.':'This section has no fields yet.');
+  if(f.pattern){try{new RegExp(f.pattern,'u')}catch(e){p.push('The custom pattern is not a valid regular expression.')}}
+  if(f.kind==='attachment'&&!f.objTypes.length)p.push('Allow at least one kind of object.');
+  return p;
+}
+
+/* ---------- schema out ---------- */
+function objSchema(fields){
+  const o={type:'object',properties:{}};const req=[];
+  for(const f of fields){o.properties[f.key]=fieldSchema(f);if(f.required)req.push(f.key)}
+  if(req.length)o.required=req;o.additionalProperties=false;return o;
+}
+function fieldSchema(f){
+  const s={title:f.label};if(f.help)s.description=f.help;const ui={};
+  const put=(k,v)=>{if(v!==undefined&&v!=='')s[k]=v};
+  const choices=()=>f.options.map(o=>({const:o.v,title:o.l}));
+  switch(f.kind){
+    case 'text':case 'textarea':s.type='string';put('minLength',num(f.minLength));put('maxLength',num(f.maxLength));put('pattern',f.pattern||undefined);if(f.kind==='textarea')ui.widget='textarea';if(f.pattern&&f.patternMsg)ui.patternMessage=f.patternMsg;break;
+    case 'email':s.type='string';s.format='email';break;
+    case 'url':s.type='string';s.format='uri';break;
+    case 'phone':s.type='string';s.pattern=PHONE;ui.widget='phone';break;
+    case 'integer':case 'number':case 'money':
+      s.type=f.kind==='integer'?'integer':'number';put('minimum',num(f.min));put('maximum',num(f.max));
+      if(f.kind==='number'&&num(f.decimals)!==undefined&&+f.decimals>0)s.multipleOf=+(10**-f.decimals).toFixed(+f.decimals);
+      if(f.kind==='number'&&f.decimals==='0')s.type='integer';
+      if(f.kind==='money'){s.multipleOf=0.01;ui.widget='money';ui.currency=f.currency||'EUR'}break;
+    case 'boolean':s.type='boolean';break;
+    case 'date':s.type='string';s.format='date';break;
+    case 'datetime':s.type='string';s.format='date-time';break;
+    case 'choice':s.type='string';s.oneOf=choices();ui.widget=f.widget;break;
+    case 'multi':s.type='array';s.items={type:'string',oneOf:choices()};s.uniqueItems=true;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='checkboxes';break;
+    case 'attachment':s.type='string';s.format='x-object-ref';s['x-object-types']=[...f.objTypes];ui.widget='attachment';break;
+    case 'group':if(f.repeat){s.type='array';s.items=objSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems))}else Object.assign(s,objSchema(f.children));ui.widget='section';break;
+    case 'table':s.type='array';s.items=objSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='table';break;
+  }
+  if(f.def!==undefined&&f.def!==''){if(f.kind==='boolean')s.default=!!f.def;else if(['integer','number','money'].includes(f.kind)){if(num(f.def)!==undefined)s.default=+f.def}else if(f.kind!=='multi')s.default=f.def}
+  if(f.placeholder)ui.placeholder=f.placeholder;
+  if(Object.keys(ui).length)s['x-ui']=ui;
+  return s;
+}
+function toSchema(){const s={'$schema':'https://json-schema.org/draft/2020-12/schema',title:model.title};if(model.description)s.description=model.description;return Object.assign(s,objSchema(model.fields))}
+
+/* ---------- schema in ---------- */
+function fieldsFrom(o){const req=o.required||[];return Object.entries(o.properties||{}).map(([k,p])=>fieldFrom(k,p||{},req.includes(k)))}
+function fieldFrom(key,p,req){
+  const ui=p['x-ui']||{},w=ui.widget,it=p.items||{};let kind;
+  if(w==='textarea'||w==='money'||w==='phone'||w==='attachment')kind=w;
+  else if(p.format==='x-object-ref')kind='attachment';
+  else if(p.type==='object'||(p.type==='array'&&w==='section'))kind='group';
+  else if(p.type==='array')kind=it.type!=='object'?'multi':Object.values(it.properties||{}).some(x=>[].concat(x?.type).some(t=>t==='object'||t==='array'))?'group':'table';
+  else if(p.type==='boolean')kind='boolean';
+  else if(p.type==='integer')kind='integer';
+  else if(p.type==='number')kind='number';
+  else if(p.oneOf||p.enum)kind='choice';
+  else kind={email:'email',uri:'url',date:'date','date-time':'datetime'}[p.format]||'text';
+  const f=mk(kind,p.title||key,{key,help:p.description||'',required:req,placeholder:ui.placeholder||''});
+  const src=kind==='multi'?it:p;
+  if(f.options){const ch=src.oneOf||src.anyOf;f.options=ch?ch.map(c=>({l:String(c.title??c.const),v:String(c.const)})):(src.enum||[]).map(v=>({l:String(v),v:String(v)}))}
+  if(kind==='choice')f.widget=w==='radio'?'radio':'select';
+  const str=v=>v===undefined?'':String(v);
+  f.min=str(p.minimum);f.max=str(p.maximum);f.minLength=str(p.minLength);f.maxLength=str(p.maxLength);f.minItems=str(p.minItems);f.maxItems=str(p.maxItems);
+  if(kind==='text'||kind==='textarea'){f.pattern=p.pattern||'';f.patternMsg=ui.patternMessage||''}
+  if(kind==='number')f.decimals=p.multipleOf?String(Math.max(0,Math.round(-Math.log10(p.multipleOf)))):'';
+  if(kind==='money')f.currency=ui.currency||'EUR';
+  if(kind==='attachment')f.objTypes=p['x-object-types']||['file'];
+  if(kind==='group'){f.repeat=p.type==='array';f.children=fieldsFrom(f.repeat?it:p)}
+  if(kind==='table')f.children=fieldsFrom(it);
+  if(p.default!==undefined)f.def=kind==='boolean'?!!p.default:String(p.default);
+  return f;
+}
+
+/* ---------- design view ---------- */
+function renderKinds(){
+  const t=target();
+  $('#kinds').innerHTML=`<p class="target">Adds to: <b>${t.name?esc(t.name):'the form'}</b></p><div class="kinds all">`+GROUPS.map(([g,ks])=>`<h3>${g}</h3>`+ks.map(k=>`<button class="kind" draggable="true" data-add="${k}" ${allowed(k,t.lid)?'':'disabled'}><span class="gl">${KINDS[k].g}</span>${KINDS[k].n}</button>`).join('')).join('')+'</div>';
+}
+function mock(f){
+  const ph=esc(f.placeholder||'');
+  switch(f.kind){
+    case 'textarea':return`<div class="mock tall">${ph}</div>`;
+    case 'boolean':return`<div class="pills"><span>☐${VS} ${esc(f.label)}</span></div>`;
+    case 'choice':return f.widget==='radio'?`<div class="pills">${f.options.map(o=>`<span>○ ${esc(o.l)}</span>`).join('')}</div>`:`<div class="mock">${ph||'Choose…'} ▾</div>`;
+    case 'multi':return`<div class="pills">${f.options.map(o=>`<span>☐${VS} ${esc(o.l)}</span>`).join('')}</div>`;
+    case 'money':return`<div class="mock">${ph||'0.00'} ${esc(f.currency)}</div>`;
+    case 'date':return`<div class="mock">${ph||'yyyy-mm-dd'}</div>`;
+    case 'datetime':return`<div class="mock">${ph||'yyyy-mm-dd hh:mm'}</div>`;
+    case 'attachment':return`<div class="mock">⎘${VS} Choose ${f.objTypes.map(t=>OBJT.find(o=>o[0]===t)[1].toLowerCase()).join(' or ')||'object'}…</div>`;
+    case 'group':return f.repeat?`<p class="help">Repeats ${rng(f)}</p>`:'';
+    case 'table':return num(f.minItems)!==undefined||num(f.maxItems)!==undefined?`<p class="help">Rows: ${rng(f).replace(' times','').replace(' time','')}</p>`:'';
+    default:return`<div class="mock">${ph}&nbsp;</div>`;
+  }
+}
+function cards(list,lid){
+  if(!list.length)return`<div class="list" data-list="${lid}"><div class="slot" data-list="${lid}" data-i="0"></div><div class="empty${lid==='root'?' rootempty':''}">${lid==='root'?'This form is empty. Pick a field type to start.':'No fields here yet. Select this and pick a field type, or drag one in.'}</div></div>`;
+  return`<div class="list" data-list="${lid}">`+list.map((f,i)=>`<div class="slot" data-list="${lid}" data-i="${i}"></div>${card(f,i,list.length)}`).join('')+`<div class="slot" data-list="${lid}" data-i="${list.length}"></div></div>`;
+}
+function card(f,i,n){
+  const pr=problems(f).length;
+  return`<div class="card ${f.kind}${sel===f.id?' sel':''}" draggable="true" data-id="${f.id}">
+  <div class="ch"><span class="lab">${esc(f.label)||'<i>No label</i>'}${f.required?'<b aria-label="required">*</b>':''}</span><span class="tag">${kname(f)} · <code>${esc(f.key)}</code></span>${pr?`<span class="bad">${pr} to fix</span>`:''}
+  <span class="tools"><button data-act="up" aria-label="Move up" ${i?'':'disabled'}>↑</button><button data-act="down" aria-label="Move down" ${i<n-1?'':'disabled'}>↓</button><button data-act="dup" aria-label="Duplicate">⧉${VS}</button><button data-act="del" aria-label="Delete">✕</button></span></div>
+  ${mock(f)}${f.help?`<p class="help">${esc(f.help)}</p>`:''}${f.children?`<div class="kids">${f.kind==='table'?'<p class="help" style="margin:0 0 4px">Columns of each row</p>':''}${cards(f.children,f.id)}</div>`:''}</div>`;
+}
+function renderPaper(){
+  $('#paper').innerHTML=`<div class="phead${sel==='form'?' sel':''}" data-act="form"><h2>${esc(model.title)||'Untitled form'}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div>${cards(model.fields,'root')}`;
+}
+const inp=(p,l,v,a='')=>`<label class="fld"><span>${l}</span><input id="pp_${p}" data-prop="${p}" value="${esc(v??'')}" ${a}></label>`;
+const nump=(p,l,v)=>inp(p,l,v,'inputmode="decimal"');
+const chk=(p,l,v)=>`<label class="chk"><input type="checkbox" id="pp_${p}" data-prop="${p}" ${v?'checked':''}><span>${l}</span></label>`;
+const selp=(p,l,v,o)=>`<label class="fld"><span>${l}</span><select id="pp_${p}" data-prop="${p}">${o.map(([k,t])=>`<option value="${esc(k)}" ${k===v?'selected':''}>${esc(t)}</option>`).join('')}</select></label>`;
+function renderSpec(){
+  const sp=$('#spec');const close='<button class="btn x" data-act="close" aria-label="Close settings">Done</button>';
+  const open=sel!==null&&sheetOpen;sp.classList.toggle('open',open);document.body.classList.toggle('sheet',open&&matchMedia('(max-width:900px)').matches);
+  const r=sel&&sel!=='form'?find(sel):null;
+  if(!r){let n=0;walk(model.fields,()=>n++);
+    sp.innerHTML=`${close}<h2>Form settings</h2>${inp('title','Form title',model.title)}<label class="fld"><span>Introduction</span><textarea id="pp_description" data-prop="description">${esc(model.description)}</textarea><small>Shown under the title. Optional.</small></label><p class="help">${n} field${n===1?'':'s'}. Select a field on the sheet to change it.</p><p class="sample">The purchase request is a sample. Use New form to start empty; your work is kept in this browser.</p>`;return}
+  const f=r.f,k=f.kind;let h=`${close}<h2>${esc(kname(f))}</h2>`;
+  h+=selp('kind','Field type',k,Object.keys(KINDS).filter(x=>(x==='group'||x==='table')===(k==='group'||k==='table')).map(x=>[x,KINDS[x].n]));
+  h+=inp('label','Label',f.label)+`<label class="fld"><span>Help text</span><input id="pp_help" data-prop="help" value="${esc(f.help)}"><small>A short hint shown under the field.</small></label>`;
+  h+=chk('required',k==='table'?'At least one row is required':k==='group'?(f.repeat?'At least one is required':'Required'):k==='multi'?'At least one must be picked':k==='boolean'?'Must be answered':'Required',f.required);
+  if(!['boolean','group','table','multi','attachment'].includes(k)&&!(k==='choice'&&f.widget==='radio'))h+=inp('placeholder','Placeholder',f.placeholder,'placeholder="Grey example text inside the box"');
+  if(k==='text'||k==='textarea'){
+    const preset=PATS.some(p=>p[0]===(f.pattern||''))?(f.pattern||''):'custom';
+    h+=`<div class="sec"><h3>Length and format</h3><div class="row2">${nump('minLength','Fewest characters',f.minLength)}${nump('maxLength','Most characters',f.maxLength)}</div>`;
+    if(k==='text'){h+=selp('preset','Allowed characters',f._custom?'custom':preset,PATS);if(preset==='custom'||f._custom)h+=inp('pattern','Pattern (regular expression)',f.pattern,'spellcheck="false" autocapitalize="off"');if(f.pattern)h+=inp('patternMsg','Message when it does not match',f.patternMsg,'placeholder="Does not match the required format"')}
+    h+='</div>';
+  }
+  if(k==='number'||k==='integer'||k==='money'){
+    h+=`<div class="sec"><h3>Allowed values</h3><div class="row2">${nump('min','Smallest',f.min)}${nump('max','Largest',f.max)}</div>`;
+    if(k==='number')h+=selp('decimals','Decimal places',f.decimals??'',[['','Any'],['0','None'],['1','1'],['2','2'],['3','3'],['4','4']]);
+    if(k==='money')h+=inp('currency','Currency code',f.currency,'maxlength="3" autocapitalize="characters" style="text-transform:uppercase"');
+    h+='</div>';
+  }
+  if(k==='choice'||k==='multi'){
+    h+=`<div class="sec"><h3>Options</h3>${f.options.map((o,i)=>`<div class="opt"><input data-opt="${i}" id="op_${i}" value="${esc(o.l)}" aria-label="Option ${i+1}">${showVals?`<input data-optv="${i}" id="ov_${i}" value="${esc(o.v)}" aria-label="Stored value ${i+1}" spellcheck="false">`:''}<button data-act="optup" data-i="${i}" aria-label="Move option up" ${i?'':'disabled'}>↑</button><button data-act="optdel" data-i="${i}" aria-label="Remove option">✕</button></div>`).join('')}
+    <button class="btn" data-act="optadd">Add option</button>
+    <details><summary>Add many at once</summary><textarea id="bulk" aria-label="Options, one per line" style="width:100%;min-height:90px;border:1px solid var(--line);border-radius:6px;padding:8px;font-size:16px;background:var(--panel)" placeholder="One option per line"></textarea><button class="btn" data-act="bulk">Add these</button></details>
+    <label class="chk"><input type="checkbox" id="pp_showvals" data-ui="showvals" ${showVals?'checked':''}><span>Show stored values</span></label>`;
+    if(k==='choice')h+=selp('widget','Show as',f.widget,[['select','Dropdown list'],['radio','Radio buttons']]);
+    if(k==='multi')h+=`<div class="row2">${nump('minItems','Pick at least',f.minItems)}${nump('maxItems','Pick at most',f.maxItems)}</div>`;
+    h+='</div>';
+  }
+  if(k==='group')h+=`<div class="sec"><h3>Repeating</h3>${chk('repeat','People can fill this section in more than once',f.repeat)}${f.repeat?`<div class="row2">${nump('minItems','At least',f.minItems)}${nump('maxItems','At most',f.maxItems)}</div><p class="help">Leave a box empty for no limit. A repeating section can hold any field, including other sections, repeating or not.</p>`:'<p class="help">Tick this for things like several addresses, contacts or deliveries.</p>'}</div>`;
+  if(k==='table')h+=`<div class="sec"><h3>Rows</h3><div class="row2">${nump('minItems','At least',f.minItems)}${nump('maxItems','At most',f.maxItems)}</div></div>`;
+  if(k==='attachment')h+=`<div class="sec"><h3>What can be attached</h3>${OBJT.map(([t,l])=>`<label class="chk"><input type="checkbox" id="pp_ot_${t}" data-objt="${t}" ${f.objTypes.includes(t)?'checked':''}><span>${l}</span></label>`).join('')}<p class="help">The form stores a reference to an object already in the system.</p></div>`;
+  if(k==='boolean')h+=`<div class="sec"><h3>Starting value</h3>${chk('def','Ticked when the form opens',f.def)}</div>`;
+  else if(!['group','table','multi','attachment'].includes(k)){
+    const t={date:'date',datetime:'datetime-local'}[k]||'text';
+    h+=`<div class="sec"><h3>Starting value</h3>`+(k==='choice'?selp('def','Pre-selected option',f.def||'',[['','None'],...f.options.map(o=>[o.v,o.l])]):inp('def','Value when the form opens',f.def,`type="${t}"`))+'</div>';
+  }
+  h+=`<details><summary>Developer details</summary>${inp('key','Key (property name)',f.key,'spellcheck="false" autocapitalize="off"')}<p class="help">Used in the saved data and in Starlark scripts. Follows the label until you change it here.</p></details>`;
+  h+=`<div class="warns" id="warns">${problems(f).map(p=>`<div>${esc(p)}</div>`).join('')}</div>`;
+  sp.innerHTML=h;
+}
+function refreshWarn(){const r=find(sel);const w=$('#warns');if(r&&w)w.innerHTML=problems(r.f).map(p=>`<div>${esc(p)}</div>`).join('')}
+function after(full){
+  if(sel&&sel!=='form'&&!find(sel))sel=null;
+  renderPaper();renderKinds();if(full)renderSpec();
+  $('#undo').disabled=!hist.length;$('#redo').disabled=!fut.length;
+  if(tab==='json')renderJson();if(tab==='try'&&full)renderTry();
+  save();
+}
+
+/* ---------- design events ---------- */
+$('#kinds').addEventListener('click',e=>{const b=e.target.closest('[data-add]');if(!b)return;const t=target();insert(b.dataset.add,t.lid,t.i)});
+$('#paper').addEventListener('click',e=>{
+  const a=e.target.closest('[data-act]');const c=e.target.closest('.card');
+  if(a&&a.dataset.act==='form'){sel='form';sheetOpen=true;after(true);return}
+  if(a&&c){const r=find(c.dataset.id);const i=r.list.indexOf(r.f);const act=a.dataset.act;
+    if(act==='up'&&i>0){commit();r.list.splice(i-1,0,r.list.splice(i,1)[0])}
+    else if(act==='down'&&i<r.list.length-1){commit();r.list.splice(i+1,0,r.list.splice(i,1)[0])}
+    else if(act==='dup'){commit();const cp=clone(r.f);cp.label+=' (copy)';cp.key=uniqueKey(slug(cp.label),r.list,cp);r.list.splice(i+1,0,cp);sel=cp.id}
+    else if(act==='del'){commit();r.list.splice(i,1);sel=r.parent?r.parent.id:null;toast(`Deleted “${r.f.label}”.`,true)}
+    after(true);return}
+  if(c){if(sel!==c.dataset.id){sel=c.dataset.id;sheetOpen=true;after(true)}else if(!sheetOpen){sheetOpen=true;renderSpec()}return}
+  sel=null;after(true);
+});
+const spec=$('#spec');
+spec.addEventListener('input',e=>{
+  const el=e.target;const r=sel&&sel!=='form'?find(sel):null;
+  if(el.dataset.ui==='showvals'){showVals=el.checked;renderSpec();return}
+  if(el.id==='bulk')return;
+  if(!r){const p=el.dataset.prop;if(!p)return;commit('form'+p);model[p]=el.value;after(false);return}
+  const f=r.f;
+  if(el.dataset.opt!==undefined){commit('opt'+sel+el.dataset.opt);const o=f.options[+el.dataset.opt];const auto=o.v===slug(o.l);o.l=el.value;if(auto){o.v=slug(el.value);const v=$('#ov_'+el.dataset.opt);if(v)v.value=o.v}refreshWarn();after(false);return}
+  if(el.dataset.optv!==undefined){commit('optv'+sel+el.dataset.optv);f.options[+el.dataset.optv].v=el.value.trim();refreshWarn();after(false);return}
+  if(el.dataset.objt){commit();const t=el.dataset.objt;f.objTypes=el.checked?[...f.objTypes,t]:f.objTypes.filter(x=>x!==t);refreshWarn();after(false);return}
+  const p=el.dataset.prop;if(!p)return;
+  if(p==='kind'){if(el.value==='table'&&f.children.some(c=>c.children)){toast('Move the inner sections or tables out first: a table can only hold simple fields.');el.value=k0(f);return}commit();const n=mk(el.value,f.label);for(const k of ['id','label','key','help','required','placeholder','children','minItems','maxItems'])if(f[k]!==undefined)n[k]=f[k];if(f.kind==='table'&&n.kind==='group')n.repeat=true;if(f.options&&n.options)n.options=f.options;r.list[r.list.indexOf(f)]=n;after(true);return}
+  if(p==='preset'){commit();if(el.value==='custom'){f._custom=true}else{f._custom=false;f.pattern=el.value}renderSpec();after(false);return}
+  if(p==='widget'||p==='decimals'||p==='required'||p==='repeat'){commit();f[p]=el.type==='checkbox'?el.checked:el.value;after(true);return}
+  commit(p+sel);
+  if(el.type==='checkbox')f[p]=el.checked;
+  else if(p==='key'){f.key=el.value;f.keyLocked=true}
+  else if(p==='label'){f.label=el.value;if(!f.keyLocked){f.key=uniqueKey(slug(el.value),r.list,f);const k=$('#pp_key');if(k)k.value=f.key}}
+  else if(p==='currency')f.currency=el.value.toUpperCase();
+  else f[p]=el.value;
+  refreshWarn();after(false);
+});
+spec.addEventListener('change',e=>{const el=e.target;if(el.dataset.prop==='key'){const r=find(sel);if(r){r.f.key=uniqueKey(slug(el.value),r.list,r.f);el.value=r.f.key;after(false)}}});
+spec.addEventListener('click',e=>{
+  const a=e.target.closest('[data-act]');if(!a)return;const act=a.dataset.act;
+  if(act==='close'){sheetOpen=false;renderSpec();return}
+  const f=find(sel)?.f;if(!f)return;const i=+a.dataset.i;commit();
+  if(act==='optadd'){f.options.push(opt('Option '+String.fromCharCode(65+f.options.length%26)));after(true);const n=$('#op_'+(f.options.length-1));n&&n.focus();n&&n.select();return}
+  if(act==='optdel')f.options.splice(i,1);
+  if(act==='optup'&&i>0)f.options.splice(i-1,0,f.options.splice(i,1)[0]);
+  if(act==='bulk'){const ls=$('#bulk').value.split('\n').map(s=>s.trim()).filter(Boolean);f.options.push(...ls.map(opt))}
+  after(true);
+});
+
+/* drag and drop */
+document.addEventListener('dragstart',e=>{
+  const a=e.target.closest?.('[data-add]'),c=e.target.closest?.('.card');
+  if(a)drag={add:a.dataset.add};else if(c)drag={move:c.dataset.id};else return;
+  e.dataTransfer.effectAllowed='copyMove';e.dataTransfer.setData('text/plain',a?a.dataset.add:c.dataset.id);
+  requestAnimationFrame(()=>document.body.classList.add('dragging'));
+});
+document.addEventListener('dragend',()=>{drag=null;document.body.classList.remove('dragging');document.querySelectorAll('.slot.over').forEach(s=>s.classList.remove('over'))});
+$('#paper').addEventListener('dragover',e=>{const s=e.target.closest('.slot');if(!drag||!s)return;e.preventDefault();document.querySelectorAll('.slot.over').forEach(x=>x!==s&&x.classList.remove('over'));s.classList.add('over')});
+$('#paper').addEventListener('drop',e=>{const s=e.target.closest('.slot');if(!drag||!s)return;e.preventDefault();const d=drag;drag=null;document.body.classList.remove('dragging');
+  if(d.add)insert(d.add,s.dataset.list,+s.dataset.i);else move(d.move,s.dataset.list,+s.dataset.i)});
+
+/* ---------- try it ---------- */
+const getAt=(o,p)=>p.split('/').reduce((a,k)=>a==null?undefined:a[k],o);
+function setAt(o,p,v){const ks=p.split('/');let a=o;for(let i=0;i<ks.length-1;i++){if(a[ks[i]]==null)a[ks[i]]=/^\d+$/.test(ks[i+1])?[]:{};a=a[ks[i]]}const l=ks[ks.length-1];if(v===undefined)delete a[l];else a[l]=v}
+function seed(fields,o){for(const f of fields){if(f.kind==='group'&&!f.repeat){o[f.key]=seed(f.children,{})}else if(f.kind==='table'||f.kind==='group'){o[f.key]=Array.from({length:Math.max(1,num(f.minItems)||0)},()=>seed(f.children,{}))}else if(f.kind==='boolean')o[f.key]=!!f.def;else if(f.def!==undefined&&f.def!==''&&f.kind!=='multi')o[f.key]=['integer','number','money'].includes(f.kind)?+f.def:f.def}return o}
+const pid=p=>'pv_'+p.replace(/\W/g,'_');
+const tz=v=>{const d=new Date(v);if(!v||isNaN(d))return v;const o=-d.getTimezoneOffset(),a=Math.abs(o);return v+(v.length===16?':00':'')+(o<0?'-':'+')+String(a/60|0).padStart(2,'0')+':'+String(a%60).padStart(2,'0')};
+function q(f,p){
+  const v=getAt(pvData,p),id=pid(p),req=f.required?'<b aria-label="required">*</b>':'',hp=f.help?`<small class="help" style="display:block">${esc(f.help)}</small>`:'';
+  const err=`<small class="err" data-err="${esc(p)}" id="${id}_e"></small>`;const ph=f.placeholder?` placeholder="${esc(f.placeholder)}"`:'';
+  const at=`id="${id}" data-p="${esc(p)}" data-k="${f.kind}" aria-describedby="${id}_e"`;
+  const lab=`<label for="${id}">${esc(f.label)}${req}</label>`;
+  switch(f.kind){
+    case 'group':if(f.repeat){const rows=Array.isArray(v)?v:[],mx=num(f.maxItems);return`<div class="q"><label>${esc(f.label)}${req} <small class="help">(${rng(f)})</small></label>${hp}${rows.map((r,i)=>`<fieldset class="q inst"><legend>${esc(f.label)} ${i+1}</legend><button type="button" class="rm" data-act="delrow" data-p="${esc(p)}" data-i="${i}" aria-label="Remove ${esc(f.label)} ${i+1}">✕</button>${f.children.map(c=>q(c,p+'/'+i+'/'+c.key)).join('')}</fieldset>`).join('')}<button type="button" class="btn" data-act="addrow" data-p="${esc(p)}" ${mx!==undefined&&rows.length>=mx?'disabled':''}>Add ${rows.length?'another':'a'} ${esc(f.label.toLowerCase())}</button>${err}</div>`}
+      return`<fieldset class="q"><legend>${esc(f.label)}${req}</legend>${hp}${f.children.map(c=>q(c,p+'/'+c.key)).join('')}</fieldset>`;
+    case 'table':{const rows=Array.isArray(v)?v:[];return`<div class="q"><label>${esc(f.label)}${req}</label>${hp}${rows.map((r,i)=>`<div class="trow">${f.children.map(c=>q(c,p+'/'+i+'/'+c.key)).join('')}<button type="button" class="rm" data-act="delrow" data-p="${esc(p)}" data-i="${i}" aria-label="Remove row ${i+1}">✕</button></div>`).join('')}<button type="button" class="btn" data-act="addrow" data-p="${esc(p)}" ${num(f.maxItems)!==undefined&&rows.length>=num(f.maxItems)?'disabled':''}>Add row</button>${err}</div>`}
+    case 'textarea':return`<div class="q">${lab}${hp}<textarea ${at}${ph} rows="4">${esc(v)}</textarea>${err}</div>`;
+    case 'boolean':return`<div class="q"><label class="single"><input type="checkbox" ${at} ${v?'checked':''}>${esc(f.label)}${req}</label>${hp}${err}</div>`;
+    case 'choice':if(f.widget==='radio')return`<fieldset class="q" style="border:0;padding:0"><legend style="font:600 16px 'Red Hat Text',sans-serif;padding:0">${esc(f.label)}${req}</legend>${hp}<div class="opts">${f.options.map((o,i)=>`<label><input type="radio" name="${id}" id="${id}_${i}" data-p="${esc(p)}" data-k="choice" value="${esc(o.v)}" ${v===o.v?'checked':''}>${esc(o.l)}</label>`).join('')}</div>${err}</fieldset>`;
+      return`<div class="q">${lab}${hp}<select ${at}><option value="">${esc(f.placeholder||'Choose…')}</option>${f.options.map(o=>`<option value="${esc(o.v)}" ${v===o.v?'selected':''}>${esc(o.l)}</option>`).join('')}</select>${err}</div>`;
+    case 'multi':return`<fieldset class="q" style="border:0;padding:0"><legend style="font:600 16px 'Red Hat Text',sans-serif;padding:0">${esc(f.label)}${req}</legend>${hp}<div class="opts">${f.options.map((o,i)=>`<label><input type="checkbox" id="${id}_${i}" data-p="${esc(p)}" data-k="multi" value="${esc(o.v)}" ${(v||[]).includes(o.v)?'checked':''}>${esc(o.l)}</label>`).join('')}</div>${err}</fieldset>`;
+    case 'attachment':{const ok=SAMPLE_OBJ.filter(o=>f.objTypes.includes(o.t));return`<div class="q">${lab}${hp}<select ${at}><option value="">Nothing attached</option>${ok.map(o=>`<option value="${o.id}" ${v===o.id?'selected':''}>${esc(o.name)}</option>`).join('')}</select>${err}</div>`}
+    case 'money':return`<div class="q">${lab}${hp}<div class="unit"><input ${at}${ph} inputmode="decimal" value="${esc(v)}"><span>${esc(f.currency)}</span></div>${err}</div>`;
+    case 'integer':case 'number':return`<div class="q">${lab}${hp}<input ${at}${ph} inputmode="${f.kind==='integer'?'numeric':'decimal'}" value="${esc(v)}">${err}</div>`;
+    case 'date':return`<div class="q">${lab}${hp}<input type="date" ${at} value="${esc(v)}">${err}</div>`;
+    case 'datetime':return`<div class="q">${lab}${hp}<input type="datetime-local" ${at} value="${esc(String(v??'').slice(0,16))}">${err}</div>`;
+    default:{const t={email:'email',phone:'tel',url:'url'}[f.kind]||'text';return`<div class="q">${lab}${hp}<input type="${t}" ${at}${ph} value="${esc(v)}">${err}</div>`}
+  }
+}
+function renderTry(keep){
+  if(!keep){pvData=seed(model.fields,{});pvChecked=false}
+  $('#pv').innerHTML=`<div class="phead" style="cursor:default"><h2>${esc(model.title)}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div><form id="pvform" novalidate>${model.fields.map(f=>q(f,f.key)).join('')||'<p class="empty">Add fields on the Design tab first.</p>'}<div class="ch"><button class="btn pri" type="submit">Check and submit</button><button class="btn" type="button" data-act="reset">Clear</button></div><p class="status" id="pvstatus" role="status"></p></form><p class="sample">Attachment choices are sample objects.</p>`;
+  showData();if(pvChecked)runCheck();
+}
+function check(fields,obj,base,errs){
+  for(const f of fields){
+    const p=base?base+'/'+f.key:f.key;const v=obj?obj[f.key]:undefined;
+    if(f.kind==='group'&&!f.repeat){check(f.children,v||{},p,errs);continue}
+    if(f.kind==='table'||f.kind==='group'){const u=f.kind==='table'?'rows':'entries';const rows=Array.isArray(v)?v:[];const mn=num(f.minItems),mx=num(f.maxItems);
+      if(f.required&&!rows.length)errs[p]=f.kind==='table'?'Add at least one row.':'Add at least one.';else if(mn!==undefined&&rows.length<mn)errs[p]=`Add at least ${mn} ${u}.`;else if(mx!==undefined&&rows.length>mx)errs[p]=`No more than ${mx} ${u}.`;
+      rows.forEach((r,i)=>check(f.children,r,p+'/'+i,errs));continue}
+    const empty=v===undefined||v===''||(Array.isArray(v)&&!v.length);
+    if(empty){if(f.required)errs[p]=f.kind==='multi'?'Pick at least one.':'This is required.';continue}
+    const e=checkValue(f,v);if(e)errs[p]=e;
+  }
+  return errs;
+}
+function checkValue(f,v){
+  const mn=num(f.min),mx=num(f.max);
+  switch(f.kind){
+    case 'text':case 'textarea':{if(num(f.minLength)!==undefined&&v.length<+f.minLength)return`At least ${f.minLength} characters (now ${v.length}).`;if(num(f.maxLength)!==undefined&&v.length>+f.maxLength)return`At most ${f.maxLength} characters.`;if(f.pattern){try{if(!new RegExp(f.pattern,'u').test(v))return f.patternMsg||'Does not match the required format.'}catch(e){}}return''}
+    case 'email':return/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)?'':'Enter an address like name@company.com.';
+    case 'phone':return new RegExp(PHONE).test(v)?'':'Use digits, spaces and + ( ) - only.';
+    case 'url':try{new URL(v);return''}catch(e){return'Enter a full address starting with https://.'}
+    case 'number':case 'integer':case 'money':{if(typeof v!=='number')return'Enter a number.';const d=f.kind==='money'?2:f.kind==='integer'?0:num(f.decimals);if(d!==undefined){const x=v*10**d;if(Math.abs(x-Math.round(x))>1e-6)return d?`At most ${d} decimal places.`:'Whole numbers only.'}if(mn!==undefined&&v<mn)return`Must be at least ${mn}.`;if(mx!==undefined&&v>mx)return`Must be at most ${mx}.`;return''}
+    case 'multi':{const a=num(f.minItems),b=num(f.maxItems);if(a!==undefined&&v.length<a)return`Pick at least ${a}.`;if(b!==undefined&&v.length>b)return`Pick at most ${b}.`;return''}
+  }
+  return'';
+}
+function runCheck(){
+  const errs=check(model.fields,pvData,'',{});
+  document.querySelectorAll('#pv [data-err]').forEach(s=>{const m=errs[s.dataset.err]||'';s.textContent=m;const c=document.getElementById(s.id.slice(0,-2));if(c)c.setAttribute('aria-invalid',m?'true':'false')});
+  const n=Object.keys(errs).length,st=$('#pvstatus');st.className='status '+(n?'no':'okk');st.textContent=n?`${n} thing${n>1?'s':''} to fix before this can be saved.`:'Everything checks out. This data would be accepted.';
+  return n;
+}
+function hl(json){return esc(json).replace(/(&quot;(?:\\.|[^&\\]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|(-?\d+\.?\d*(?:e[+-]?\d+)?)/g,(m,s,c,b,n)=>s?(c?`<span class="jk">${s}</span>${c}`:`<span class="js">${s}</span>`):`<span class="jn">${m}</span>`)}
+function showData(){$('#pvdata').innerHTML=hl(JSON.stringify(pvData,null,2))}
+const pv=$('#pv');
+pv.addEventListener('input',e=>{
+  const el=e.target,p=el.dataset.p,k=el.dataset.k;if(!p)return;let v;
+  if(k==='multi')v=[...pv.querySelectorAll(`input[data-k=multi][data-p="${CSS.escape(p)}"]:checked`)].map(x=>x.value);
+  else if(k==='boolean')v=el.checked;
+  else if(['integer','number','money'].includes(k)){const t=el.value.trim();v=t===''?undefined:isFinite(+t)?+t:t}
+  else if(k==='datetime')v=el.value?tz(el.value):undefined;
+  else v=el.value===''?undefined:el.value;
+  setAt(pvData,p,v);showData();if(pvChecked)runCheck();
+});
+pv.addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(!a)return;const p=a.dataset.p;
+  if(a.dataset.act==='addrow'){const f=fieldByPath(p);const arr=getAt(pvData,p)||[];arr.push(seed(f.children,{}));setAt(pvData,p,arr);renderTry(true)}
+  if(a.dataset.act==='delrow'){getAt(pvData,p).splice(+a.dataset.i,1);renderTry(true)}
+  if(a.dataset.act==='reset')renderTry(false);
+});
+pv.addEventListener('submit',e=>{e.preventDefault();pvChecked=true;const n=runCheck();if(n){const b=pv.querySelector('[aria-invalid=true]');b&&b.focus()}});
+function fieldByPath(p){let list=model.fields,f=null;for(const k of p.split('/')){if(/^\d+$/.test(k))continue;f=list.find(x=>x.key===k);list=f?.children||[]}return f}
+
+/* ---------- json ---------- */
+const MAP=[['Short text','"type": "string"'],['Long text','string + x-ui.widget textarea'],['Number, Whole number','"number" / "integer", minimum, maximum'],['Amount','number, multipleOf 0.01, x-ui.currency'],['Date, Date and time','format "date" / "date-time"'],['Pick one','string with oneOf [{const, title}]'],['Pick several','array, uniqueItems, items.oneOf'],['Attachment','string, format "x-object-ref"'],['Section','nested "object"'],['Repeating section','array of objects, minItems, maxItems'],['Table','array of objects']];
+function renderJson(){$('#schema').innerHTML=hl(JSON.stringify(toSchema(),null,2));$('#map').innerHTML=MAP.map(([a,b])=>`<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join('')}
+$('#copy').addEventListener('click',async e=>{try{await navigator.clipboard.writeText(JSON.stringify(toSchema(),null,2));e.target.textContent='Copied'}catch(x){e.target.textContent='Select the text to copy'}setTimeout(()=>e.target.textContent='Copy JSON',1800)});
+$('#impgo').addEventListener('click',()=>{const er=$('#imperr');try{const s=JSON.parse($('#imptext').value);if(!s||typeof s!=='object'||!s.properties)throw new Error('This has no "properties", so there are no fields to load.');commit();model={title:s.title||'Imported form',description:s.description||'',fields:fieldsFrom(s)};sel=null;er.textContent='';setTab('design');toast('Schema loaded.',true)}catch(x){er.textContent=x instanceof SyntaxError?'This is not valid JSON: '+x.message:x.message}});
+
+/* ---------- shell ---------- */
+function setTab(t){tab=t;document.querySelectorAll('.tabs button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===t)));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id===t));after(true)}
+document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.closest('[data-tab]');if(b)setTab(b.dataset.tab)});
+$('#undo').addEventListener('click',undo);$('#redo').addEventListener('click',redo);
+$('#blank').addEventListener('click',()=>{commit();model=blank();sel='form';sheetOpen=false;after(true);toast('Started a blank form.',true)});
+$('#example').addEventListener('click',()=>{commit();model=example();sel=null;after(true);toast('Loaded the purchase request example.',true)});
+document.addEventListener('keydown',e=>{if(!(e.metaKey||e.ctrlKey))return;if(e.target.closest('input,textarea,select'))return;const k=e.key.toLowerCase();if(k==='z'){e.preventDefault();e.shiftKey?redo():undo()}else if(k==='y'){e.preventDefault();redo()}});
+let tt;function toast(m,u){$('#toastmsg').textContent=m;$('#toastundo').style.display=u?'':'none';$('#toast').classList.add('on');clearTimeout(tt);tt=setTimeout(()=>$('#toast').classList.remove('on'),5000)}
+$('#toastundo').addEventListener('click',()=>{undo();$('#toast').classList.remove('on')});
+const mq=matchMedia('(max-width:900px)');mq.addEventListener?.('change',()=>renderSpec());
+
+const start=()=>{if(!model.fields.length&&!sel)sel='form';else if(!sel&&model.fields[5])sel=model.fields[5].id;sheetOpen=!mq.matches;setTab(tab)};
+const boot=d=>{if(d&&d.model){model=d.model;tab=d.tab||tab}start()};
+window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data??{});
+}
+</script>
+</body>
+</html>
