@@ -68,12 +68,12 @@ docker context use rancher-desktop
 | Feature | What it covers |
 |---|---|
 | Authentication | Username and password login with a second factor (2FA). |
-| Authorization | Access control lists (ACL) on objects and folders. |
+| Authorization | Access policies (ACL) of users, groups and roles on every object, folder and tree entry. |
 | Objects | Everything stored is an object with a type: **file**, **binary object (BLOB)**, **text** or **form data** (arbitrary JSON). |
 | Forms | Form definitions are JSON Schema documents. Form data objects are validated against them. |
 | Inbox | Each user has an inbox of objects waiting for them. |
 | Hand-over | A user can hand an object to another user, and it lands in that user's inbox. |
-| Folders | Objects live in a folder hierarchy that users navigate. |
+| Trees | Objects are placed in trees of folders that users navigate; one object can appear in many places. |
 
 ## Trees
 
@@ -92,25 +92,49 @@ trees ──< nodes ──< leaves >── objects
   object, in the same tree or in different ones. The sample data shows this: the
   ACME offer sits under *Company / Sales / Offers* and under
   *Customers / ACME Ltd*, and both are the same document.
-- **Deleting removes structure, never content.** Deleting a leaf, a folder or a
-  whole tree removes the places, not the objects. An object no leaf points at
-  still exists.
-- **Every tree has one root node** that carries the tree's name, so items can
-  sit at the top of a tree.
+- **Deleting a leaf never deletes the object.** Deleting a leaf, a folder or a
+  whole tree removes places only. Deleting an object will be a separate
+  operation.
 - **Folders stay in their tree; items travel.** A folder moves only within its
   own tree. A leaf can move to any folder of any tree.
-- **The database guards the shape.** A folder's parent must be in the same tree
-  (a composite foreign key), each tree has exactly one root (a partial unique
-  index), and the `nodes_check_move` trigger refuses to move a folder into
-  itself or below itself, even when two moves run at the same time.
-- **Object types are open.** `objects.type` says what an object is for the
-  business, such as `form-definition`, `form-data`, `acl`, `file`,
-  `workflow-definition` or `workflow-instance`. It is free text, so scripts can
-  add types. `objects.kind` still says how the content is stored.
+- **The database guards the shape:** a parent in the same tree, one root per
+  tree, no cycles.
 
-The schema is in [`migrations/0002_trees.sql`](migrations/0002_trees.sql) and
-the queries in [`src/tree.rs`](src/tree.rs), with tests that run against a real
-PostgreSQL.
+[docs/forest.md](docs/forest.md) describes the storage in full: every table and
+constraint, the access rules, the queries and why it is an adjacency list.
+
+## Access control
+
+Every object, folder and leaf has a controlling **access policy** (ACL). An
+access policy is an object too, kept in a tree like everything else (the sample
+data has a tree *Access policies*), and has its own controlling policy. A
+policy has a name and a list of nameless entries; each entry gives a user,
+group or role some of the rights **read**, **write** and **delete**. Rights only
+add up; there is no deny.
+
+| Right | Folder or tree | Leaf | Object |
+|---|---|---|---|
+| read | see it, list what is inside | see the entry | open it |
+| write | add and remove things inside, rename | rename the entry | change it |
+| delete | remove it | remove the entry from its folder | delete it (to come) |
+
+What a user may not read does not appear at all. A user who may read a leaf but
+not its object sees the leaf's name and nothing about the object. The full rules
+are in [docs/forest.md](docs/forest.md#access-policies).
+
+Until login exists, the development server lets you act as any user: pick one
+under **Acting as** in the tree browser, or send the header
+`X-Officia-User: <name>` to the API. The sample users are:
+
+| User | Member of | Sees |
+|---|---|---|
+| `admin` | Administrators | Everything, and may create trees |
+| `anna` | group Sales | Company (without Finance and HR), Customers; writes in Sales and Customers |
+| `frank` | group Finance | Company without Sales and HR; writes in Finance |
+| `mia` | role Managers | Reads Sales, Finance and Customers, writes nothing |
+
+In *Customers / Globex*, anna sees the entry *Invoice approval #1042* but cannot
+open it: the entry is Sales', the invoice is Finance's.
 
 ### Tree browser
 
@@ -129,14 +153,18 @@ the right.
 | Move | Drag onto a folder in the list, the forest or the path; *Move to…*; or Ctrl/Cmd+X then Ctrl/Cmd+V |
 | Place an item in a second folder too | Hold Alt (Option) while dropping; *Also place in…*; or Ctrl/Cmd+C then Ctrl/Cmd+V |
 | Delete | Delete key or *Delete*; folders report what is inside before going |
+| Change who has access | *Change…* next to the access policy in the details panel |
+| Edit an access policy | Open it (double-click), or *Edit policy* in the details panel |
 | Add | *New folder*, *New item*, *Upload*, or drop files from the desktop |
 
-The details panel lists every place the selected item appears, in all trees.
+The details panel lists every place the selected item appears, in all trees,
+its access policies and what you may do with it. Buttons for actions you may
+not take are disabled.
 
 ### API
 
 All endpoints take and return JSON. Errors come back as `{"error": "..."}` with
-status 400, 404 or 409.
+status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 
 | Method and path | Does |
 |---|---|
@@ -156,7 +184,17 @@ status 400, 404 or 409.
 | `POST /api/leaves` `{node_id, object_id, name?}` | Place an existing object |
 | `GET`, `PATCH` `{name}`, `DELETE /api/leaves/{id}` | Read, rename or remove a leaf |
 | `GET /api/objects/{id}/content` | An object's content; served sandboxed, because uploads are untrusted |
-| `GET /api/objects/{id}/placements` | Every place an object appears |
+| `GET /api/objects/{id}/placements` | Every place an object appears that you may see |
+| `GET /api/me` | The acting user and their rights on the forest |
+| `GET /api/principals` | Users, groups and roles |
+| `GET /api/acls` | The access policies you may read |
+| `GET /api/acls/{id}` | A policy with its entries |
+| `PUT /api/acls/{id}` `{name?, aces: [{principal_id, rights}]}` | Replace a policy's entries |
+| `PUT /api/nodes/{id}/acl` `{acl_id, recursive?}` | Put a folder (with `recursive`, everything inside it too) under a policy |
+| `PUT /api/leaves/{id}/acl`, `PUT /api/objects/{id}/acl` `{acl_id}` | Put a leaf or an object under a policy |
+
+`POST /api/nodes/{id}/objects` with `kind: "acl"`, `type: "acl"` and a list of
+entries as `content` creates an access policy.
 
 ## Form designer
 
@@ -238,8 +276,18 @@ is an object with `additionalProperties: false`.
 - **Objects without a place.** Removing the last leaf of an object leaves the
   object in the database with no way to reach it from the browser. It needs
   either an "unfiled objects" view or a clean-up rule.
-- **Who may change a tree.** Until login and ACLs exist, the tree API acts as
-  the development user and is switched off outside development mode.
+- **Acting user.** Until login exists, the API acts as the user in the
+  `X-Officia-User` header and is switched off outside development mode.
+- **Managing groups.** Users, groups and memberships exist in the database, but
+  there is no API or page to manage them yet; development mode seeds them.
+- **Who controls access to access.** Changing a thing's policy needs only write
+  on the thing and read on the new policy. A separate right for that (often
+  called *change permissions*) may be needed.
+- **Applying a policy to a folder's objects.** *Also for everything inside*
+  changes folders and leaves, not the objects the leaves point at. Objects take
+  their folder's policy only when they are created.
+- **The first administrator** in production: development mode puts `admin` into
+  Administrators; a real installation needs a setup step for that.
 - **Trademark.** "OFFICIA" is a registered US trademark of Officia Imaging, Inc.
   for office equipment and facilities services, not software. A Spanish-language
   scheduling product for small businesses runs at officia.app. Check the EU and
@@ -253,6 +301,7 @@ migrations/               SQL migrations, applied at start-up
 web/                      static web client, served as is
 web/form-designer/        form schema designer
 web/trees/                tree browser
+docs/                     design documents
 compose.yaml              development database
 justfile                  development commands
 ```

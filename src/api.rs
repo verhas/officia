@@ -1,7 +1,8 @@
 //! JSON API for trees, nodes, leaves and object content.
 //!
-//! There is no login yet: every change is made as the development user
-//! `admin`, and `main` mounts this API only in development mode.
+//! There is no login yet: requests act as the user named in the
+//! `X-Officia-User` header, `admin` by default (see [`Actor`]), and `main`
+//! mounts this API only in development mode.
 
 use axum::{
     Json, Router,
@@ -17,6 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
+    access::{self, Ace, Actor, Target},
     error::{AppError, AppResult},
     tree::{self, Content},
 };
@@ -49,14 +51,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/link", post(link_leaves))
         .route("/api/objects/{id}/content", get(content))
         .route("/api/objects/{id}/placements", get(placements))
-}
-
-/// The user changes are made as. Replaced by the session user once login exists.
-async fn acting_user(s: &AppState) -> AppResult<Uuid> {
-    sqlx::query_scalar("select id from users where username = 'admin'")
-        .fetch_optional(&s.db)
-        .await?
-        .ok_or_else(|| AppError::Unauthorized("there is no development user `admin`".into()))
+        .route("/api/me", get(me))
+        .route("/api/principals", get(principals))
+        .route("/api/acls", get(list_acls))
+        .route("/api/acls/{id}", get(get_acl).put(put_acl))
+        .route("/api/nodes/{id}/acl", axum::routing::put(set_node_acl))
+        .route("/api/leaves/{id}/acl", axum::routing::put(set_leaf_acl))
+        .route("/api/objects/{id}/acl", axum::routing::put(set_object_acl))
 }
 
 #[derive(Deserialize)]
@@ -103,81 +104,106 @@ struct NewObject {
     #[serde(rename = "type")]
     object_type: String,
     name: String,
-    /// "text" or "form".
+    /// "text", "form" or "acl".
     kind: String,
-    /// A string for text, any JSON value for form data.
+    /// A string for text, any JSON value for form data, a list of entries
+    /// `{principal_id, rights}` for an access policy.
     content: Value,
 }
 
-async fn list_trees(State(s): State<AppState>) -> AppResult<impl IntoResponse> {
-    Ok(Json(tree::list_trees(&s.db).await?))
+async fn list_trees(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(tree::list_trees(&s.db, &who).await?))
 }
 
 async fn create_tree(
     State(s): State<AppState>,
+    who: Actor,
     Json(b): Json<NameBody>,
 ) -> AppResult<impl IntoResponse> {
     Ok((
         StatusCode::CREATED,
-        Json(tree::create_tree(&s.db, &b.name).await?),
+        Json(tree::create_tree(&s.db, &who, &b.name).await?),
     ))
 }
 
-async fn delete_tree(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
-    tree::delete_tree(&s.db, id).await?;
+async fn delete_tree(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    tree::delete_tree(&s.db, &who, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn listing(
     State(s): State<AppState>,
+    who: Actor,
     Path(id): Path<Uuid>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<impl IntoResponse> {
-    Ok(Json(tree::listing(&s.db, id, q.deep).await?))
+    Ok(Json(tree::listing(&s.db, &who, id, q.deep).await?))
 }
 
-async fn children(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<impl IntoResponse> {
-    tree::node(&s.db, id).await?;
-    Ok(Json(tree::children(&s.db, id).await?))
+async fn children(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(tree::children(&s.db, &who, id).await?))
 }
 
-async fn stats(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<impl IntoResponse> {
-    Ok(Json(tree::stats(&s.db, id).await?))
+async fn stats(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(tree::stats(&s.db, &who, id).await?))
 }
 
 async fn create_node(
     State(s): State<AppState>,
+    who: Actor,
     Json(b): Json<NewNode>,
 ) -> AppResult<impl IntoResponse> {
     Ok((
         StatusCode::CREATED,
-        Json(tree::create_node(&s.db, b.parent_id, &b.name).await?),
+        Json(tree::create_node(&s.db, &who, b.parent_id, &b.name).await?),
     ))
 }
 
 async fn rename_node(
     State(s): State<AppState>,
+    who: Actor,
     Path(id): Path<Uuid>,
     Json(b): Json<NameBody>,
 ) -> AppResult<impl IntoResponse> {
-    Ok(Json(tree::rename_node(&s.db, id, &b.name).await?))
+    Ok(Json(tree::rename_node(&s.db, &who, id, &b.name).await?))
 }
 
-async fn delete_node(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
-    tree::delete_node(&s.db, id).await?;
+async fn delete_node(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    tree::delete_node(&s.db, &who, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn move_items(State(s): State<AppState>, Json(b): Json<MoveBody>) -> AppResult<StatusCode> {
-    tree::move_items(&s.db, b.target_id, &b.node_ids, &b.leaf_ids).await?;
+async fn move_items(
+    State(s): State<AppState>,
+    who: Actor,
+    Json(b): Json<MoveBody>,
+) -> AppResult<StatusCode> {
+    tree::move_items(&s.db, &who, b.target_id, &b.node_ids, &b.leaf_ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn link_leaves(
     State(s): State<AppState>,
+    who: Actor,
     Json(b): Json<LinkBody>,
 ) -> AppResult<impl IntoResponse> {
-    let created = tree::link_leaves(&s.db, b.target_id, &b.leaf_ids).await?;
+    let created = tree::link_leaves(&s.db, &who, b.target_id, &b.leaf_ids).await?;
     Ok(Json(
         json!({ "created": created, "skipped": b.leaf_ids.len() as u64 - created }),
     ))
@@ -185,56 +211,70 @@ async fn link_leaves(
 
 async fn link_object(
     State(s): State<AppState>,
+    who: Actor,
     Json(b): Json<LinkObject>,
 ) -> AppResult<impl IntoResponse> {
-    let leaf = tree::link_object(&s.db, b.node_id, b.object_id, b.name.as_deref()).await?;
+    let leaf = tree::link_object(&s.db, &who, b.node_id, b.object_id, b.name.as_deref()).await?;
     Ok((StatusCode::CREATED, Json(leaf)))
 }
 
-async fn get_leaf(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<impl IntoResponse> {
-    Ok(Json(tree::leaf(&s.db, id).await?))
+async fn get_leaf(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(tree::leaf(&s.db, &who, id).await?))
 }
 
 async fn rename_leaf(
     State(s): State<AppState>,
+    who: Actor,
     Path(id): Path<Uuid>,
     Json(b): Json<NameBody>,
 ) -> AppResult<impl IntoResponse> {
-    Ok(Json(tree::rename_leaf(&s.db, id, &b.name).await?))
+    Ok(Json(tree::rename_leaf(&s.db, &who, id, &b.name).await?))
 }
 
-async fn delete_leaf(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
-    tree::delete_leaf(&s.db, id).await?;
+async fn delete_leaf(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    tree::delete_leaf(&s.db, &who, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn add_object(
     State(s): State<AppState>,
+    who: Actor,
     Path(node_id): Path<Uuid>,
     Json(b): Json<NewObject>,
 ) -> AppResult<impl IntoResponse> {
-    let owner = acting_user(&s).await?;
     let content = match (b.kind.as_str(), b.content) {
         ("text", Value::String(t)) => Content::Text(t),
         ("text", _) => return Err(AppError::BadRequest("text content must be a string".into())),
         ("form", v) => Content::Form(v),
+        ("acl", v) => Content::Acl(
+            serde_json::from_value(v)
+                .map_err(|e| AppError::BadRequest(format!("bad access entries: {e}")))?,
+        ),
         _ => {
             return Err(AppError::BadRequest(
-                "kind must be \"text\" or \"form\"".into(),
+                "kind must be \"text\", \"form\" or \"acl\"".into(),
             ));
         }
     };
-    let leaf = tree::add_object(&s.db, node_id, owner, &b.object_type, &b.name, content).await?;
+    let leaf = tree::add_object(&s.db, &who, node_id, &b.object_type, &b.name, content).await?;
     Ok((StatusCode::CREATED, Json(leaf)))
 }
 
 /// Stores each uploaded file as a `file` object placed into the node.
 async fn upload(
     State(s): State<AppState>,
+    who: Actor,
     Path(node_id): Path<Uuid>,
     mut form: Multipart,
 ) -> AppResult<impl IntoResponse> {
-    let owner = acting_user(&s).await?;
     let mut created = Vec::new();
     while let Some(field) = form
         .next_field()
@@ -254,7 +294,7 @@ async fn upload(
             content_type,
             bytes,
         };
-        created.push(tree::add_object(&s.db, node_id, owner, "file", &name, content).await?);
+        created.push(tree::add_object(&s.db, &who, node_id, "file", &name, content).await?);
     }
     if created.is_empty() {
         return Err(AppError::BadRequest("the upload contained no files".into()));
@@ -264,7 +304,12 @@ async fn upload(
 
 /// Serves an object's content. Uploaded files are untrusted, so the response
 /// is sandboxed: an HTML file cannot run script with the application's origin.
-async fn content(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<Response> {
+async fn content(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
+    tree::object_rights(&s.db, &who, id).await?;
     type Row = (
         String,
         String,
@@ -282,6 +327,11 @@ async fn content(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<R
     .ok_or_else(|| AppError::NotFound("no such object".into()))?;
 
     let (body, ctype) = match kind.as_str() {
+        "acl" => (
+            serde_json::to_vec_pretty(&access::acl(&s.db, &who, id).await?)
+                .map_err(anyhow::Error::from)?,
+            "application/json".to_string(),
+        ),
         "text" => (
             text.unwrap_or_default().into_bytes(),
             "text/plain; charset=utf-8".to_string(),
@@ -309,9 +359,102 @@ async fn content(State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<R
 
 async fn placements(
     State(s): State<AppState>,
+    who: Actor,
     Path(id): Path<Uuid>,
 ) -> AppResult<impl IntoResponse> {
-    Ok(Json(tree::placements(&s.db, id).await?))
+    Ok(Json(tree::placements(&s.db, &who, id).await?))
+}
+
+/// The acting user and whether they may create trees.
+async fn me(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    let name: String = sqlx::query_scalar("select username from users where id = $1")
+        .bind(who.user_id)
+        .fetch_one(&s.db)
+        .await?;
+    let forest = who
+        .rights_on(&s.db, access::forest_acl(&s.db).await?)
+        .await?;
+    Ok(Json(
+        json!({ "id": who.user_id, "username": name, "forest_rights": forest }),
+    ))
+}
+
+async fn principals(State(s): State<AppState>) -> AppResult<impl IntoResponse> {
+    Ok(Json(access::principals(&s.db).await?))
+}
+
+async fn list_acls(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(access::list_acls(&s.db, &who).await?))
+}
+
+async fn get_acl(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(access::acl(&s.db, &who, id).await?))
+}
+
+#[derive(Deserialize)]
+struct AcesBody {
+    name: Option<String>,
+    aces: Vec<Ace>,
+}
+
+async fn put_acl(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<AcesBody>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        access::set_aces(&s.db, &who, id, b.name.as_deref(), &b.aces).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct SetAcl {
+    acl_id: Uuid,
+    #[serde(default)]
+    recursive: bool,
+}
+
+async fn set_acl(
+    s: &AppState,
+    who: &Actor,
+    t: Target,
+    id: Uuid,
+    b: SetAcl,
+) -> AppResult<StatusCode> {
+    access::set_acl(&s.db, who, t, id, b.acl_id, b.recursive).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_node_acl(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<SetAcl>,
+) -> AppResult<StatusCode> {
+    set_acl(&s, &who, Target::Node, id, b).await
+}
+
+async fn set_leaf_acl(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<SetAcl>,
+) -> AppResult<StatusCode> {
+    set_acl(&s, &who, Target::Leaf, id, b).await
+}
+
+async fn set_object_acl(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<SetAcl>,
+) -> AppResult<StatusCode> {
+    set_acl(&s, &who, Target::Object, id, b).await
 }
 
 /// RFC 5987 encoding for a file name in Content-Disposition.

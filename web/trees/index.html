@@ -98,6 +98,20 @@ dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-s
 .dacts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .picker{border:1px solid var(--line);border-radius:8px;max-height:50vh;overflow:auto;padding:4px}
 .derr{color:var(--mag);font-size:14px;min-height:1em;margin:4px 0 0}
+.who{display:flex;align-items:center;gap:6px;color:#c9d3f0;font-size:14px}
+.who select{background:transparent;color:#fff;border:1px solid #3a5294;border-radius:7px;padding:6px 8px;min-height:36px}
+.who option{color:#0e1530;background:#fff}
+.lock{color:var(--muted);font-style:italic}
+.aces{width:100%;border-collapse:collapse;font-size:14px;margin:4px 0}
+.aces td,.aces th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}
+.aces th{color:var(--muted);font-weight:600}
+.aces td.c,.aces th.c{text-align:center;width:56px}
+.aces input[type=checkbox]{width:17px;height:17px;accent-color:var(--mag)}
+.aces select{padding:5px 6px}
+.rm{border:0;background:none;color:var(--muted);cursor:pointer;font-size:18px;padding:0 6px}
+.rm:hover{color:var(--mag)}
+dialog .row{display:flex;align-items:center;gap:8px;font-weight:400}
+dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
 .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#fff;color:#0b1f4b;border-radius:10px;padding:10px 16px;box-shadow:0 10px 30px #0006;display:none;z-index:30;max-width:calc(100vw - 32px)}
 .toast.on{display:block}
 .toast.err{background:#e0115f;color:#fff}
@@ -109,6 +123,7 @@ dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-s
 <header class="top">
   <a class="brand" href="/">Officia</a>
   <h1>Trees</h1>
+  <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
   <button class="btn" id="newtree">New tree</button>
 </header>
 <div class="app">
@@ -155,17 +170,21 @@ const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 const TYPES={note:'Note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run'};
-const tlabel=t=>TYPES[t]||t;
+const tlabel=t=>t?TYPES[t]||t:'Hidden';
+const can=(it,r)=>!!it?.rights?.includes(r);
+const RIGHTS=['read','write','delete'];
 const icon=t=>TYPES[t]?t:'other';
 const OPEN_KEY='officia.trees.open';
 
-const S={trees:[],kids:new Map(),open:new Set(),cur:null,listing:null,sel:new Set(),anchor:null,deep:false,clip:null,drag:null,sort:{by:'name',dir:1},infoToken:0,pendingSel:null};
+const USER_KEY='officia.user';
+const S={me:null,user:localStorage.getItem(USER_KEY)||'',trees:[],kids:new Map(),open:new Set(),cur:null,listing:null,sel:new Set(),anchor:null,deep:false,clip:null,drag:null,sort:{by:'name',dir:1},infoToken:0,pendingSel:null};
 try{S.open=new Set(JSON.parse(localStorage.getItem(OPEN_KEY)||'[]'))}catch(e){}
 const saveOpen=()=>{try{localStorage.setItem(OPEN_KEY,JSON.stringify([...S.open]))}catch(e){}};
 
 async function api(method,path,body){
   const form=body instanceof FormData;
-  const r=await fetch('/api'+path,{method,headers:body&&!form?{'content-type':'application/json'}:{},body:form?body:body?JSON.stringify(body):undefined});
+  const headers=body&&!form?{'content-type':'application/json'}:{};if(S.user)headers['x-officia-user']=S.user;
+  const r=await fetch('/api'+path,{method,headers,body:form?body:body?JSON.stringify(body):undefined});
   if(r.status===204)return null;
   const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
   if(!r.ok)throw new Error(d?.error||t||r.statusText);
@@ -253,14 +272,14 @@ function renderList(){
   el.innerHTML=`<table class="grid"><thead><tr>${th('name','Name')}${th('type','Type')}${th('size','Size','num hide-s')}${th('date','Modified','hide-s')}${th('places','Places','num hide-s')}</tr></thead><tbody>`+
     R.map(r=>{const it=r.it,cls=(S.sel.has(r.k)?'sel ':'')+(cut.has(r.k)?'cut':'');
       if(r.f)return`<tr data-k="${r.k}" class="${cls}" draggable="true" data-drop="${it.id}"><td><div class="nmc"><svg class="ic f"><use href="#i-folder"/></svg><span class="nm">${esc(it.name)}</span></div></td><td>Folder</td><td class="num hide-s">${it.child_count+it.leaf_count} item${it.child_count+it.leaf_count===1?'':'s'}</td><td class="hide-s">${when(it.created_at)}</td><td class="hide-s"></td></tr>`;
-      return`<tr data-k="${r.k}" class="${cls}" draggable="true"><td><div class="nmc"><svg class="ic"><use href="#i-${icon(it.object_type)}"/></svg><span class="nm">${esc(it.name)}</span>${it.folder?`<small>in ${esc(it.folder)}</small>`:''}</div></td><td>${esc(tlabel(it.object_type))}</td><td class="num hide-s">${size(it.size)}</td><td class="hide-s">${when(it.updated_at)}</td><td class="num hide-s">${it.link_count>1?`<span class="multi" title="Appears in ${it.link_count} places">${it.link_count}</span>`:''}</td></tr>`;
+      return`<tr data-k="${r.k}" class="${cls}" draggable="true"><td><div class="nmc"><svg class="ic"><use href="#i-${icon(it.object_type)}"/></svg><span class="nm">${esc(it.name)}</span>${it.folder?`<small>in ${esc(it.folder)}</small>`:''}</div></td><td${it.object_readable?'':' class="lock" title="You may see this entry but not open what it points to"'}>${esc(tlabel(it.object_type))}</td><td class="num hide-s">${size(it.size)}</td><td class="hide-s">${when(it.updated_at)}</td><td class="num hide-s">${it.link_count>1?`<span class="multi" title="Appears in ${it.link_count} places">${it.link_count}</span>`:''}</td></tr>`;
     }).join('')+'</tbody></table>'+(R.length?'':'<div class="empty">This folder is empty.<br>Drop files here, or use New folder and New item.</div>');
 }
 /* Selection changes repaint rows in place, so a double-click lands on the same row. */
 function paintSel(){for(const tr of list.querySelectorAll('tr[data-k]'))tr.classList.toggle('sel',S.sel.has(tr.dataset.k));renderStatus();renderButtons();renderInfo()}
 function renderCrumbs(){
   const P=S.listing?.path||[];
-  $('#crumbs').innerHTML=P.map((c,i)=>(i?'<span class="sl">/</span>':'')+`<a href="#${c.id}" data-drop="${c.id}">${esc(c.name)}</a>`).join('');
+  $('#crumbs').innerHTML=P.map((c,i)=>(i?'<span class="sl">/</span>':'')+(c.readable===false?`<span class="sl" title="A folder you may not see">${esc(c.name)}</span>`:`<a href="#${c.id}" data-drop="${c.id}">${esc(c.name)}</a>`)).join('');
 }
 function renderStatus(){
   const L=S.listing;if(!L){$('#status').textContent='';return}
@@ -278,8 +297,10 @@ function selected(){
 function renderButtons(){
   const s=selected(),any=s.nodes.length+s.leaves.length,has=!!S.listing;
   $('#up').disabled=!S.listing||S.listing.path.length<2;
-  for(const id of ['mkdir','mkitem','upbtn'])$('#'+id).disabled=!has;
-  $('#rename').disabled=any!==1;$('#moveto').disabled=!any;$('#del').disabled=!any;$('#linkto').disabled=!s.leaves.length||!!s.nodes.length;
+  const w=can(S.listing?.node,'write'),dels=any&&s.items.every(i=>can(i,'delete'));
+  for(const id of ['mkdir','mkitem','upbtn'])$('#'+id).disabled=!has||!w;
+  $('#rename').disabled=any!==1||!can(s.items[0],'write');$('#moveto').disabled=!dels||!w;$('#del').disabled=!dels||!w;$('#linkto').disabled=!s.leaves.length||!!s.nodes.length;
+  $('#newtree').disabled=!S.me?.forest_rights?.includes('write');
   $('#deep').checked=S.deep;
 }
 function render(){renderForest();renderCrumbs();renderList();renderStatus();renderButtons();renderInfo()}
@@ -292,15 +313,17 @@ async function renderInfo(){
   if(s.items.length>1){el.innerHTML=`<h2>${s.items.length} selected</h2><p class="hint">${s.nodes.length} folder${s.nodes.length===1?'':'s'}, ${s.leaves.length} item${s.leaves.length===1?'':'s'}. Drag them onto a folder to move them; hold Alt (Option) while dropping to place items there too.</p>`;return}
   if(!s.items.length){
     const n=L.node,root=!n.parent_id;
-    el.innerHTML=`<svg class="ic big"><use href="#i-${root?'tree':'folder'}"/></svg><h2>${esc(n.name)}</h2><dl><dt>${root?'Tree':'Folder'}</dt><dd>${esc(L.path.map(c=>c.name).join(' / '))}</dd><dt>Contains</dt><dd>${n.child_count} folder${n.child_count===1?'':'s'}, ${n.leaf_count} item${n.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd></dl>
-    <div class="acts"><button class="btn" data-act="rencur">Rename ${root?'tree':'folder'}</button>${root?'<button class="btn" data-act="deltree">Delete tree</button>':''}</div>
+    el.innerHTML=`<svg class="ic big"><use href="#i-${root?'tree':'folder'}"/></svg><h2>${esc(n.name)}</h2><dl><dt>${root?'Tree':'Folder'}</dt><dd>${esc(L.path.map(c=>c.name).join(' / '))}</dd><dt>Contains</dt><dd>${n.child_count} folder${n.child_count===1?'':'s'}, ${n.leaf_count} item${n.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd>${accessRow(n,'node')}<dt>You may</dt><dd>${mayText(n,true)}</dd></dl>
+    <div class="acts">${can(n,'write')?`<button class="btn" data-act="rencur">Rename ${root?'tree':'folder'}</button>`:''}${root&&can(n,'delete')&&S.me?.forest_rights?.includes('write')?'<button class="btn" data-act="deltree">Delete tree</button>':''}</div>
     <p class="hint">Double-click a folder to open it. Drag items onto folders here, in the path above or in the trees on the left. Hold Alt (Option) while dropping to place an item in a second folder instead of moving it.</p>`;
     return;
   }
   const it=s.items[0];
-  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
-  el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}</dl>
-  <div class="acts"><button class="btn pri" data-act="open">Open</button></div><h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
+  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
+  if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
+  el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}</dl>
+  <div class="acts"><button class="btn pri" data-act="open">${it.object_type==='acl'?(can({rights:it.object_rights},'write')?'Edit policy':'View policy'):'Open'}</button></div>${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
+  if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces)},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
   try{
     const P=await api('GET',`/objects/${it.object_id}/placements`);if(token!==S.infoToken)return;
     $('#places').innerHTML=P.map(p=>`<li><a href="#${p.node_id}" data-goto="${p.node_id}" data-leaf="${p.leaf_id}" class="${p.leaf_id===it.id?'here':''}">${esc(p.path)}${p.leaf_name!==it.name?` <span class="hint">as “${esc(p.leaf_name)}”</span>`:''}</a></li>`).join('');
@@ -309,6 +332,7 @@ async function renderInfo(){
 $('#info').addEventListener('click',e=>{
   const g=e.target.closest('[data-goto]');if(g){e.preventDefault();S.pendingSel='l:'+g.dataset.leaf;navigate(g.dataset.goto);return}
   const a=e.target.closest('[data-act]');if(!a)return;
+  if(a.dataset.act==='acl')return changeAcl(a.dataset.target,a.dataset.id,a.dataset.cur);
   ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree})[a.dataset.act]?.();
 });
 
@@ -330,7 +354,8 @@ list.addEventListener('dblclick',e=>{const tr=e.target.closest('tr[data-k]');if(
 function openSel(){
   const s=selected();
   if(s.nodes.length===1&&!s.leaves.length)return navigate(s.nodes[0]);
-  for(const l of s.items.filter(i=>i.object_id))window.open(`/api/objects/${l.object_id}/content`,'_blank','noopener');
+  if(s.items.length===1&&s.items[0].object_type==='acl')return editAcl(s.items[0].object_id);
+  for(const l of s.items.filter(i=>i.object_id&&i.object_readable))window.open(`/api/objects/${l.object_id}/content`,'_blank','noopener');
 }
 function moveCursor(d,extend){
   const order=rows().map(r=>r.k);if(!order.length)return;
@@ -372,27 +397,75 @@ function pick(title,ok,lock,hint,exclude){
   return p;
 }
 
+/* ---------- access ---------- */
+function mayText(it,folder){
+  const r=it.rights||[],w=folder?['see what is inside','add and remove things','delete it']:['see it','rename it','remove it'];
+  const out=RIGHTS.map((x,i)=>r.includes(x)?w[i]:null).filter(Boolean);
+  return out.length?esc(out.join(', ')):'nothing';
+}
+function accessRow(it,target){
+  const label={node:'Access',leaf:'Entry access',object:'Document access'}[target];
+  return`<dt>${label}</dt><dd>${esc(it.acl_name??'')}${can(it,'write')?` <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="acl" data-target="${target}" data-id="${it.id}" data-cur="${esc(it.acl_id||'')}">Change…</button>`:''}</dd>`;
+}
+const acesTable=aces=>aces.length?`<table class="aces"><thead><tr><th>Who</th>${RIGHTS.map(r=>`<th class="c">${r[0].toUpperCase()+r.slice(1)}</th>`).join('')}</tr></thead><tbody>${aces.map(a=>`<tr><td>${esc(a.principal_name)} <span class="hint">${esc(a.principal_kind)}</span></td>${RIGHTS.map(r=>`<td class="c">${a.rights.includes(r)?'✓':''}</td>`).join('')}</tr>`).join('')}</tbody></table>`:'<p class="hint">No entries: nobody has any right through this policy.</p>';
+async function changeAcl(target,id,cur){
+  let acls;try{acls=await api('GET','/acls')}catch(e){return fail(e)}
+  if(!acls.length)return toast('You may not read any access policy, so there is none you can choose.',true);
+  const what={node:'this folder',leaf:'this entry',object:'the document'}[target];
+  const p=openDialog(`<h2>Who has access</h2><label>Access policy for ${what}<select name="acl">${acls.map(a=>`<option value="${a.id}"${a.id===cur?' selected':''}>${esc(a.name)}</option>`).join('')}</select></label>${target==='node'?'<label class="row"><input type="checkbox" name="rec"> Also for every folder and entry inside</label>':''}<p class="hint">${target==='object'?'This decides who may open, change and delete the document wherever it appears.':target==='leaf'?'This decides who sees this entry here, renames it and removes it. The document has its own policy.':'This decides who sees the folder, lists it and adds or removes things in it. New things inside start with the same policy.'}</p>`,f=>({acl_id:f.elements.acl.value,recursive:!!f.elements.rec?.checked}));
+  $('#dok').textContent='Apply';
+  const v=await p;if(!v)return;
+  const path={node:'nodes',leaf:'leaves',object:'objects'}[target];
+  await act(()=>api('PUT',`/${path}/${id}/acl`,v),'Access changed.');
+}
+async function editAcl(id){
+  let acl,people;
+  try{[acl,people]=await Promise.all([api('GET',`/acls/${id}`),api('GET','/principals')])}catch(e){return fail(e)}
+  const w=can(acl,'write'),kinds={group:'Groups',role:'Roles',user:'Users'};
+  const opts=sel=>Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k).map(p=>`<option value="${p.id}"${p.id===sel?' selected':''}>${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
+  const row=a=>`<tr><td><select ${w?'':'disabled'}>${opts(a.principal_id)}</select></td>${RIGHTS.map(r=>`<td class="c"><input type="checkbox" data-r="${r}"${a.rights.includes(r)?' checked':''}${w?'':' disabled'} aria-label="${r}"></td>`).join('')}<td>${w?'<button type="button" class="rm" aria-label="Remove entry">×</button>':''}</td></tr>`;
+  const p=openDialog(`<h2>${w?'Edit':'View'} access policy</h2><label>Name<input name="name" value="${esc(acl.name)}" maxlength="255" ${w?'required':'readonly'}></label>
+    <table class="aces"><thead><tr><th>Who</th>${RIGHTS.map(r=>`<th class="c">${r[0].toUpperCase()+r.slice(1)}</th>`).join('')}<th></th></tr></thead><tbody id="ab">${acl.aces.map(row).join('')}</tbody></table>
+    ${w?'<button type="button" class="btn" id="aadd">Add entry</button>':''}
+    <p class="hint">Each entry gives a user, group or role rights on everything this policy controls. Read: see it (a folder: list it). Write: change it (a folder: add and remove things in it). Delete: remove it. Rights add up; there is no deny. This policy itself is controlled by <b>${esc(acl.acl_name)}</b>.</p>`,f=>{
+      if(!w)return null;
+      const aces=[...f.querySelectorAll('#ab tr')].map(tr=>({principal_id:tr.querySelector('select').value,rights:[...tr.querySelectorAll('[data-r]:checked')].map(c=>c.dataset.r)}));
+      if(aces.some(a=>!a.rights.length))throw new Error('Every entry needs at least one right. Remove the entries without any.');
+      const name=f.elements.name.value.trim();if(!name)throw new Error('A name cannot be empty.');
+      return{name,aces};
+    });
+  $('#dok').textContent=w?'Save':'Close';
+  if(w){
+    $('#aadd').addEventListener('click',()=>{$('#ab').insertAdjacentHTML('beforeend',row({principal_id:'',rights:['read']}))});
+    $('#ab').addEventListener('click',e=>{const b=e.target.closest('.rm');if(b)b.closest('tr').remove()});
+  }
+  const v=await p;if(!v)return;
+  await act(()=>api('PUT',`/acls/${id}`,v),'Access policy saved.');
+}
+
 /* ---------- actions ---------- */
 async function act(fn,msg){try{const r=await fn();if(msg)toast(typeof msg==='function'?msg(r):msg)}catch(e){fail(e)}await refresh()}
 async function newFolder(){
   let n;try{n=await api('POST','/nodes',{parent_id:S.cur,name:'New folder'})}catch(e){return fail(e)}
   S.kids.delete(S.cur);await refresh();S.sel=new Set(['n:'+n.id]);S.anchor='n:'+n.id;render();startRename('n:'+n.id);
 }
-const TEMPLATES={note:'','workflow-definition':'def on_submit(data):\n    pass\n','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','form-data':'{}',acl:'{\n  "allow": []\n}','workflow-instance':'{}'};
+const TEMPLATES={note:'','workflow-definition':'def on_submit(data):\n    pass\n','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','form-data':'{}',acl:'','workflow-instance':'{}'};
 async function newItem(){
   const opts=Object.keys(TEMPLATES).map(t=>`<option value="${t}">${esc(tlabel(t))}</option>`).join('');
   const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
     const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='workflow-definition';
     if(!name)throw new Error('A name cannot be empty.');
+    if(type==='acl')return{type,name,kind:'acl',content:[]};
     let content=F.content.value;if(!text){try{content=JSON.parse(content||'null')}catch(x){throw new Error('The content is not valid JSON: '+x.message)}}
     return{type,name,kind:text?'text':'form',content};
   });
   $('#dok').textContent='Create';
-  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t];$('#nh').textContent=t==='note'||t==='workflow-definition'?'Stored as text.':'Stored as JSON form data.'};
+  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t];$('#nc').parentElement.hidden=t==='acl';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='note'||t==='workflow-definition'?'Stored as text.':'Stored as JSON form data.'};
   $('#nt').addEventListener('change',sync);sync();dlg.querySelector('[name=name]').focus();
   const v=await p;if(!v)return;
   let l;try{l=await api('POST',`/nodes/${S.cur}/objects`,v)}catch(e){return fail(e)}
   S.pendingSel='l:'+l.id;await refresh();
+  if(v.kind==='acl')editAcl(l.object_id);
 }
 async function upload(target,files){
   if(!files.length)return;
@@ -528,7 +601,19 @@ document.addEventListener('drop',async e=>{
 
 /* ---------- start ---------- */
 window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id&&id!==S.cur)navigate(id)});
+async function loadMe(){
+  try{S.me=await api('GET','/me')}catch(e){if(S.user){S.user='';localStorage.removeItem(USER_KEY);S.me=await api('GET','/me').catch(()=>null)}}
+  const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');
+  $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');
+}
+$('#who').addEventListener('change',async e=>{
+  S.user=e.target.value;localStorage.setItem(USER_KEY,S.user);
+  S.kids.clear();S.sel.clear();S.clip=null;await loadMe();
+  const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id)));
+  await refresh();toast(`Now acting as ${S.user}.`);
+});
 (async()=>{
+  await loadMe();
   try{S.trees=await api('GET','/trees')}catch(e){$('#list').innerHTML=`<div class="empty">The tree API is not available: ${esc(e.message)}.<br>Start the server in development mode (OFFICIA_DEV=1).</div>`;return}
   const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id).catch(()=>S.open.delete(id))));
   S.cur=location.hash.slice(1)||S.trees[0]?.root_id||null;

@@ -5,7 +5,10 @@ use argon2::{Argon2, PasswordHasher};
 use serde_json::json;
 use sqlx::PgPool;
 
-use crate::tree::{self, Content};
+use crate::{
+    access::{self, ADMINISTRATORS, Ace, Actor, EVERYONE, SYSTEM_ACL, Target},
+    tree::{self, Content},
+};
 
 const ADMIN_USER: &str = "admin";
 const ADMIN_PASSWORD: &str = "admin";
@@ -38,6 +41,12 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
         .execute(db)
         .await?;
 
+    let id: uuid::Uuid = sqlx::query_scalar("select id from users where username = $1")
+        .bind(ADMIN_USER)
+        .fetch_one(db)
+        .await?;
+    access::add_member(db, ADMINISTRATORS, id).await?;
+
     tracing::warn!(
         "development user created: {ADMIN_USER} / {ADMIN_PASSWORD}\n  \
          2FA secret: {secret}\n  \
@@ -46,18 +55,101 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// On a database without trees, creates two sample trees that share objects:
-/// "Company" arranged by department and "Customers" arranged by customer.
-pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
-    if !tree::list_trees(db).await?.is_empty() {
-        return Ok(());
-    }
-    let owner: uuid::Uuid = sqlx::query_scalar("select id from users where username = $1")
-        .bind(ADMIN_USER)
+/// Development users without 2FA, each the password of their own name, to
+/// see what other people see: anna in Sales, frank in Finance, mia in the
+/// Managers role. Adds what is missing on every start.
+pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
+    let sales = access::ensure_principal(db, "group", "Sales").await?;
+    let finance = access::ensure_principal(db, "group", "Finance").await?;
+    let managers = access::ensure_principal(db, "role", "Managers").await?;
+    for (name, group) in [("anna", sales), ("frank", finance), ("mia", managers)] {
+        let hash = Argon2::default()
+            .hash_password(name.as_bytes())
+            .map_err(|e| anyhow!("cannot hash password: {e}"))?
+            .to_string();
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "insert into users (username, password_hash) values ($1, $2) \
+             on conflict (username) do update set username = excluded.username returning id",
+        )
+        .bind(name)
+        .bind(&hash)
         .fetch_one(db)
         .await?;
+        access::add_member(db, group, id).await?;
+    }
+    Ok(())
+}
+
+fn ace(principal: uuid::Uuid, rights: &[&str]) -> Ace {
+    Ace {
+        principal_id: principal,
+        principal_kind: None,
+        principal_name: None,
+        rights: rights.iter().map(|r| r.to_string()).collect(),
+    }
+}
+
+/// On a database without trees, creates sample trees that share objects and
+/// show access control: "Access policies" holds the ACLs, "Company" is
+/// arranged by department and "Customers" by customer.
+pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
+    let sys = Actor::system();
+    if !tree::list_trees(db, &sys).await?.is_empty() {
+        return Ok(());
+    }
+    let sys = &sys;
+    let group = |name: &'static str| async move {
+        sqlx::query_scalar::<_, uuid::Uuid>(
+            "select id from principals where name = $1 and kind <> 'user'",
+        )
+        .bind(name)
+        .fetch_one(db)
+        .await
+    };
+    let (sales_g, finance_g, managers) = (
+        group("Sales").await?,
+        group("Finance").await?,
+        group("Managers").await?,
+    );
+    const ALL: &[&str] = &["read", "write", "delete"];
+
+    // The policies live in a tree of their own, controlled by the system ACL.
+    let policies = tree::create_tree(db, sys, "Access policies").await?;
+    tree::link_object(db, sys, policies.root_id, SYSTEM_ACL, None).await?;
+    let acl = |name: &'static str, aces: Vec<Ace>| async move {
+        tree::add_object(db, sys, policies.root_id, "acl", name, Content::Acl(aces))
+            .await
+            .map(|l| l.object_id)
+    };
+    let everyone_reads = acl(
+        "Everyone reads",
+        vec![ace(EVERYONE, &["read"]), ace(ADMINISTRATORS, ALL)],
+    )
+    .await?;
+    let sales_acl = acl(
+        "Sales team",
+        vec![
+            ace(sales_g, ALL),
+            ace(managers, &["read"]),
+            ace(ADMINISTRATORS, ALL),
+        ],
+    )
+    .await?;
+    let finance_acl = acl(
+        "Finance team",
+        vec![
+            ace(finance_g, ALL),
+            ace(managers, &["read"]),
+            ace(ADMINISTRATORS, ALL),
+        ],
+    )
+    .await?;
+    // New folders and items take their folder's ACL, so setting a folder's ACL
+    // before filling it is enough.
+    let set = |id, acl| access::set_acl(db, sys, Target::Node, id, acl, false);
+
     let add = |node, ty: &'static str, name: &'static str, content| async move {
-        tree::add_object(db, node, owner, ty, name, content).await
+        tree::add_object(db, sys, node, ty, name, content).await
     };
     let text = |s: &str| Content::Text(s.to_string());
     let file = |ctype: &str, s: &str| Content::File {
@@ -65,18 +157,24 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         bytes: s.as_bytes().to_vec(),
     };
 
-    let company = tree::create_tree(db, "Company").await?;
+    let company = tree::create_tree(db, sys, "Company").await?;
     let root = company.root_id;
-    let sales = tree::create_node(db, root, "Sales").await?.id;
-    let offers = tree::create_node(db, sales, "Offers").await?.id;
-    let contracts = tree::create_node(db, sales, "Contracts").await?.id;
-    let finance = tree::create_node(db, root, "Finance").await?.id;
-    let invoices = tree::create_node(db, finance, "Invoices 2026").await?.id;
-    let forms = tree::create_node(db, root, "Forms").await?.id;
-    let workflows = tree::create_node(db, root, "Workflows").await?.id;
-    tree::create_node(db, root, "HR").await?;
+    set(root, everyone_reads).await?;
+    let sales = tree::create_node(db, sys, root, "Sales").await?.id;
+    set(sales, sales_acl).await?;
+    let offers = tree::create_node(db, sys, sales, "Offers").await?.id;
+    let contracts = tree::create_node(db, sys, sales, "Contracts").await?.id;
+    let finance = tree::create_node(db, sys, root, "Finance").await?.id;
+    set(finance, finance_acl).await?;
+    let invoices = tree::create_node(db, sys, finance, "Invoices 2026")
+        .await?
+        .id;
+    let forms = tree::create_node(db, sys, root, "Forms").await?.id;
+    let workflows = tree::create_node(db, sys, root, "Workflows").await?.id;
+    let hr = tree::create_node(db, sys, root, "HR").await?.id;
+    set(hr, SYSTEM_ACL).await?;
 
-    add(root, "note", "Read me", text("Sample data, created on the first start in development mode.\nRun `just reset` to start over.")).await?;
+    add(root, "note", "Read me", text("Sample data, created on the first start in development mode.\nRun `just reset` to start over.\n\nSwitch the user at the top right to see what anna (Sales), frank (Finance) and mia (Managers) see.")).await?;
     add(forms, "form-definition", "Purchase request", Content::Form(json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Purchase request", "type": "object",
@@ -105,7 +203,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let acme_contract = add(contracts, "file", "Framework contract ACME.txt", file("text/plain", "Framework contract between ACME Ltd and the Company.\nValid 2026-01-01 to 2027-12-31.\n")).await?;
-    add(invoices, "workflow-instance", "Invoice approval #1042", Content::Form(json!({ "workflow": "invoice-approval", "step": "manager", "invoice": "2026-1042", "amount": 3120 }))).await?;
+    let invoice = add(invoices, "workflow-instance", "Invoice approval #1042", Content::Form(json!({ "workflow": "invoice-approval", "step": "manager", "invoice": "2026-1042", "amount": 3120 }))).await?;
     add(
         invoices,
         "file",
@@ -113,18 +211,30 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         file("text/csv", "item,price\nChair,129.00\nDesk,349.00\n"),
     )
     .await?;
-    add(finance, "acl", "Finance team access", Content::Form(json!({ "allow": [{ "group": "finance", "rights": ["read", "write"] }, { "group": "managers", "rights": ["read"] }] }))).await?;
+    add(
+        hr,
+        "note",
+        "Salaries 2026",
+        text("Visible to Administrators only."),
+    )
+    .await?;
     add(workflows, "workflow-definition", "Invoice approval", text("def on_submit(invoice):\n    if invoice.amount > 1000:\n        return route_to(\"manager\")\n    return approve()\n")).await?;
 
-    let customers = tree::create_tree(db, "Customers").await?;
-    let acme = tree::create_node(db, customers.root_id, "ACME Ltd")
+    let customers = tree::create_tree(db, sys, "Customers").await?;
+    set(customers.root_id, sales_acl).await?;
+    let acme = tree::create_node(db, sys, customers.root_id, "ACME Ltd")
         .await?
         .id;
-    let globex = tree::create_node(db, customers.root_id, "Globex").await?.id;
-    tree::create_node(db, customers.root_id, "Initech").await?;
-    tree::link_leaves(db, acme, &[acme_offer.id, acme_contract.id]).await?;
-    tree::link_leaves(db, globex, &[globex_offer.id]).await?;
+    let globex = tree::create_node(db, sys, customers.root_id, "Globex")
+        .await?
+        .id;
+    tree::create_node(db, sys, customers.root_id, "Initech").await?;
+    tree::link_leaves(db, sys, acme, &[acme_offer.id, acme_contract.id]).await?;
+    tree::link_leaves(db, sys, globex, &[globex_offer.id]).await?;
+    // Sales sees this leaf, but the invoice itself is Finance's: anna sees the
+    // name and cannot open it.
+    tree::link_leaves(db, sys, globex, &[invoice.id]).await?;
 
-    tracing::info!("sample trees created: Company and Customers");
+    tracing::info!("sample trees created: Access policies, Company and Customers");
     Ok(())
 }

@@ -13,6 +13,8 @@ pub enum AppError {
     BadRequest(String),
     Conflict(String),
     Unauthorized(String),
+    /// The user can see the thing but may not do this to it.
+    Forbidden(String),
     Internal(anyhow::Error),
 }
 
@@ -24,7 +26,8 @@ impl std::fmt::Display for AppError {
             AppError::NotFound(m)
             | AppError::BadRequest(m)
             | AppError::Conflict(m)
-            | AppError::Unauthorized(m) => f.write_str(m),
+            | AppError::Unauthorized(m)
+            | AppError::Forbidden(m) => f.write_str(m),
             AppError::Internal(e) => write!(f, "{e:#}"),
         }
     }
@@ -42,6 +45,8 @@ impl From<sqlx::Error> for AppError {
             match db.code().as_deref() {
                 // Raised by the nodes_check_move trigger.
                 Some("OF001" | "OF002" | "OF003") => return AppError::Conflict(msg),
+                // Raised by memberships_check and acl_id_check.
+                Some("OF004" | "OF005") => return AppError::BadRequest(msg),
                 Some("23505") => {
                     return AppError::Conflict("that item is already in the target folder".into());
                 }
@@ -71,6 +76,7 @@ impl IntoResponse for AppError {
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            AppError::Forbidden(_) => StatusCode::FORBIDDEN,
             AppError::Internal(e) => {
                 tracing::error!("internal error: {e:#}");
                 StatusCode::INTERNAL_SERVER_ERROR

@@ -5,34 +5,89 @@
 //! paths and subtrees come from recursive queries. The database guards the
 //! structure: a node's parent is in the same tree, each tree has one root, and
 //! a node cannot move into its own subtree (trigger `nodes_check_move`).
+//!
+//! Every function takes the acting user ([`Actor`]) and applies the rules in
+//! `docs/forest.md`: rows the user may not read are left out of every result,
+//! asking for one by id answers 404, and a missing right on a visible thing
+//! answers 403. A tree's rights are its root node's rights.
 
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    access::{self, Ace, Actor, DELETE, READ, WRITE, has, need},
+    can,
+    error::{AppError, AppResult},
+    rights,
+};
 
-/// Columns of a [`Node`], for a query over `nodes n`.
-macro_rules! node_cols {
-    () => {
-        "n.id, n.tree_id, n.parent_id, n.name, n.created_at, \
-         (select count(*) from nodes c where c.parent_id = n.id) as child_count, \
-         (select count(*) from leaves x where x.node_id = n.id) as leaf_count"
+/// Columns of a [`Node`] for the principals in `$p`, followed by its FROM
+/// clause over `nodes n`.
+macro_rules! node_sql {
+    ($p:literal) => {
+        concat!(
+            "select n.id, n.tree_id, n.parent_id, n.name, n.created_at, \
+             n.acl_id, na.name as acl_name, ",
+            rights!("n.acl_id", $p),
+            " as rights, \
+             (select count(*) from nodes c where c.parent_id = n.id and ",
+            can!("c.acl_id", "read", $p),
+            ") as child_count, \
+             (select count(*) from leaves x where x.node_id = n.id and ",
+            can!("x.acl_id", "read", $p),
+            ") as leaf_count \
+             from nodes n join objects na on na.id = n.acl_id"
+        )
     };
 }
 
-/// Columns of a [`Leaf`], for a query over `leaves l join objects o`.
-macro_rules! leaf_cols {
-    () => {
-        "l.id, l.node_id, l.object_id, l.name, o.type as object_type, o.kind::text as kind, \
-         o.content_type, \
-         coalesce(octet_length(o.bytes), octet_length(o.text_content), \
-                  octet_length(o.form_data::text))::bigint as size, \
-         o.updated_at, \
-         (select count(*) from leaves x where x.object_id = l.object_id) as link_count"
+/// Columns of a [`Leaf`] for the principals in `$p`, followed by its FROM
+/// clause over `leaves l`. The object's details are null when the user may
+/// read the leaf but not the object.
+macro_rules! leaf_sql {
+    ($p:literal) => {
+        concat!(
+            "select l.id, l.node_id, l.object_id, l.name, l.acl_id, la.name as acl_name, ",
+            rights!("l.acl_id", $p),
+            " as rights, \
+             v.ok as object_readable, ",
+            rights!("o.acl_id", $p),
+            " as object_rights, \
+             case when v.ok then o.type end as object_type, \
+             case when v.ok then o.kind::text end as kind, \
+             case when v.ok then o.content_type end as content_type, \
+             case when v.ok then coalesce(octet_length(o.bytes), octet_length(o.text_content), \
+                  octet_length(o.form_data::text))::bigint end as size, \
+             case when v.ok then o.updated_at end as updated_at, \
+             case when v.ok then o.acl_id end as object_acl_id, \
+             case when v.ok then oa.name end as object_acl_name, \
+             (select count(*) from leaves x where x.object_id = l.object_id and ",
+            can!("x.acl_id", "read", $p),
+            ") as link_count \
+             from leaves l join objects o on o.id = l.object_id \
+             join objects la on la.id = l.acl_id join objects oa on oa.id = o.acl_id \
+             cross join lateral (select ",
+            can!("o.acl_id", "read", $p),
+            " as ok) v"
+        )
     };
 }
+
+/// Counts what in the subtree of node `$1`, without the node itself, the
+/// principals in `$2` may not delete.
+const UNDELETABLE: &str = concat!(
+    "with recursive sub as ( \
+         select id, acl_id from nodes where id = $1 \
+         union all \
+         select n.id, n.acl_id from nodes n join sub on n.parent_id = sub.id \
+     ), items as ( \
+         select acl_id from sub where id <> $1 \
+         union all select l.acl_id from leaves l join sub on sub.id = l.node_id \
+     ) select count(*) from items i where not ",
+    can!("i.acl_id", "delete", "$2")
+);
 
 #[derive(Debug, Serialize, FromRow)]
 pub struct Tree {
@@ -41,6 +96,8 @@ pub struct Tree {
     pub name: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// The user's rights on the root node.
+    pub rights: Vec<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -51,6 +108,11 @@ pub struct Node {
     pub name: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    pub acl_id: Uuid,
+    pub acl_name: String,
+    /// What the user may do: read lists it, write adds and removes children.
+    pub rights: Vec<String>,
+    /// Children the user may read.
     pub child_count: i64,
     pub leaf_count: i64,
 }
@@ -61,22 +123,35 @@ pub struct Leaf {
     pub node_id: Uuid,
     pub object_id: Uuid,
     pub name: String,
-    pub object_type: String,
-    pub kind: String,
+    pub acl_id: Uuid,
+    pub acl_name: String,
+    /// Rights on the leaf: read sees it, write renames it, delete removes it.
+    pub rights: Vec<String>,
+    /// False when the user sees the leaf but may not read its object; the
+    /// object fields below are then null.
+    pub object_readable: bool,
+    pub object_rights: Vec<String>,
+    pub object_type: Option<String>,
+    pub kind: Option<String>,
     pub content_type: Option<String>,
     pub size: Option<i64>,
-    #[serde(with = "time::serde::rfc3339")]
-    pub updated_at: OffsetDateTime,
-    /// How many leaves, in any tree, point at the same object.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub updated_at: Option<OffsetDateTime>,
+    pub object_acl_id: Option<Uuid>,
+    pub object_acl_name: Option<String>,
+    /// How many leaves the user can see, in any tree, point at the same object.
     pub link_count: i64,
     /// Path of the leaf's folder below the listed node, in deep listings.
+    #[sqlx(default)]
     pub folder: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
 pub struct Crumb {
     pub id: Uuid,
+    /// "…" when the user may not read that folder.
     pub name: String,
+    pub readable: bool,
 }
 
 /// One folder as a file manager shows it.
@@ -89,11 +164,14 @@ pub struct Listing {
     pub leaves: Vec<Leaf>,
 }
 
-/// What deleting a node would remove: its subfolders and the leaves in them.
+/// What deleting a node would remove, as far as the user can see.
 #[derive(Debug, Serialize, FromRow)]
 pub struct Stats {
     pub nodes: i64,
     pub leaves: i64,
+    /// Folders and items inside, visible or not, the user may not delete. A
+    /// delete is refused while this is not zero.
+    pub undeletable: i64,
 }
 
 /// One place where an object appears.
@@ -115,6 +193,8 @@ pub enum Content {
         content_type: Option<String>,
         bytes: Vec<u8>,
     },
+    /// An access policy with its entries.
+    Acl(Vec<Ace>),
 }
 
 /// Trims a user-given name and rejects empty, overlong or control characters.
@@ -136,175 +216,272 @@ pub fn clean_name(name: &str) -> AppResult<String> {
     Ok(name.to_string())
 }
 
-pub async fn list_trees(db: &PgPool) -> AppResult<Vec<Tree>> {
-    Ok(sqlx::query_as(
-        "select t.id, r.id as root_id, r.name, t.created_at \
-         from trees t join nodes r on r.tree_id = t.id and r.parent_id is null \
-         order by lower(r.name), r.name, t.id",
-    )
+/// The trees whose root the user may read.
+pub async fn list_trees(db: &PgPool, who: &Actor) -> AppResult<Vec<Tree>> {
+    Ok(sqlx::query_as(concat!(
+        "select t.id, r.id as root_id, r.name, t.created_at, ",
+        rights!("r.acl_id", "$1"),
+        " as rights from trees t join nodes r on r.tree_id = t.id and r.parent_id is null \
+         where ",
+        can!("r.acl_id", "read", "$1"),
+        " order by lower(r.name), r.name, t.id"
+    ))
+    .bind(who.p())
     .fetch_all(db)
     .await?)
 }
 
-pub async fn create_tree(db: &PgPool, name: &str) -> AppResult<Tree> {
+/// Creates a tree. Needs write on the forest; the root gets the forest's ACL.
+pub async fn create_tree(db: &PgPool, who: &Actor, name: &str) -> AppResult<Tree> {
     let name = clean_name(name)?;
+    let forest = access::forest_acl(db).await?;
+    need(&who.rights_on(db, forest).await?, WRITE, "create trees")?;
     let mut tx = db.begin().await?;
     let (id, created_at): (Uuid, OffsetDateTime) =
         sqlx::query_as("insert into trees default values returning id, created_at")
             .fetch_one(&mut *tx)
             .await?;
-    let root_id: Uuid =
-        sqlx::query_scalar("insert into nodes (tree_id, name) values ($1, $2) returning id")
-            .bind(id)
-            .bind(&name)
-            .fetch_one(&mut *tx)
-            .await?;
+    let root_id: Uuid = sqlx::query_scalar(
+        "insert into nodes (tree_id, name, acl_id) values ($1, $2, $3) returning id",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(forest)
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Tree {
         id,
         root_id,
         name,
         created_at,
+        rights: who.rights_on(db, forest).await?,
     })
 }
 
-/// Deletes a tree with all its nodes and leaves. Objects stay.
-pub async fn delete_tree(db: &PgPool, id: Uuid) -> AppResult<()> {
-    let done = sqlx::query("delete from trees where id = $1")
+/// Deletes a tree with all its nodes and leaves. Objects stay. Needs write on
+/// the forest and delete on the root and on everything in the tree.
+pub async fn delete_tree(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
+    let root: Uuid =
+        sqlx::query_scalar("select id from nodes where tree_id = $1 and parent_id is null")
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("no such tree".into()))?;
+    let r = node(db, who, root)
+        .await
+        .map_err(|_| AppError::NotFound("no such tree".into()))?;
+    need(&r.rights, DELETE, "delete this tree")?;
+    let forest = access::forest_acl(db).await?;
+    need(&who.rights_on(db, forest).await?, WRITE, "delete trees")?;
+    check_subtree_deletable(db, who, root).await?;
+    sqlx::query("delete from trees where id = $1")
         .bind(id)
         .execute(db)
         .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound("no such tree".into()));
+    Ok(())
+}
+
+async fn check_subtree_deletable(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
+    let blocked: i64 = sqlx::query_scalar(UNDELETABLE)
+        .bind(id)
+        .bind(who.p())
+        .fetch_one(db)
+        .await?;
+    if blocked > 0 {
+        return Err(AppError::Forbidden(format!(
+            "it contains {blocked} folder{s} or item{s} you may not delete",
+            s = if blocked == 1 { "" } else { "s" }
+        )));
     }
     Ok(())
 }
 
-pub async fn node(db: &PgPool, id: Uuid) -> AppResult<Node> {
-    sqlx::query_as(concat!(
-        "select ",
-        node_cols!(),
-        " from nodes n where n.id = $1"
-    ))
-    .bind(id)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("no such folder".into()))
+/// A node the user may read, with their rights on it; 404 otherwise.
+pub async fn node(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Node> {
+    let n: Option<Node> = sqlx::query_as(concat!(node_sql!("$2"), " where n.id = $1"))
+        .bind(id)
+        .bind(who.p())
+        .fetch_optional(db)
+        .await?;
+    match n {
+        Some(n) if has(&n.rights, READ) => Ok(n),
+        _ => Err(AppError::NotFound("no such folder".into())),
+    }
 }
 
-/// The subfolders of a node, sorted by name.
-pub async fn children(db: &PgPool, id: Uuid) -> AppResult<Vec<Node>> {
+/// The subfolders of a node the user may read, sorted by name.
+pub async fn children(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<Node>> {
+    node(db, who, id).await?;
     Ok(sqlx::query_as(concat!(
-        "select ",
-        node_cols!(),
-        " from nodes n where n.parent_id = $1 order by lower(n.name), n.name, n.id"
+        node_sql!("$2"),
+        " where n.parent_id = $1 and ",
+        can!("n.acl_id", "read", "$2"),
+        " order by lower(n.name), n.name, n.id"
     ))
     .bind(id)
+    .bind(who.p())
     .fetch_all(db)
     .await?)
 }
 
-/// Names from the root down to and including the node.
-pub async fn path(db: &PgPool, id: Uuid) -> AppResult<Vec<Crumb>> {
-    Ok(sqlx::query_as(
+/// Names from the root down to and including the node. Folders the user may
+/// not read show as "…".
+pub async fn path(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<Crumb>> {
+    Ok(sqlx::query_as(concat!(
         "with recursive up as ( \
-             select id, parent_id, name, 0 as depth from nodes where id = $1 \
+             select id, parent_id, name, acl_id, 0 as depth from nodes where id = $1 \
              union all \
-             select n.id, n.parent_id, n.name, up.depth + 1 from nodes n join up on n.id = up.parent_id \
-         ) select id, name from up order by depth desc",
-    )
+             select n.id, n.parent_id, n.name, n.acl_id, up.depth + 1 \
+             from nodes n join up on n.id = up.parent_id \
+         ) select id, case when ok then name else '…' end as name, ok as readable \
+           from up cross join lateral (select ",
+        can!("up.acl_id", "read", "$2"),
+        " as ok) v order by depth desc"
+    ))
     .bind(id)
+    .bind(who.p())
     .fetch_all(db)
     .await?)
 }
 
-/// The leaves of a node; with `deep`, also those of all its subfolders.
-pub async fn leaves(db: &PgPool, id: Uuid, deep: bool) -> AppResult<Vec<Leaf>> {
+/// The leaves of a node the user may read; with `deep`, also those of all
+/// subfolders reachable through folders the user may read.
+pub async fn leaves(db: &PgPool, who: &Actor, id: Uuid, deep: bool) -> AppResult<Vec<Leaf>> {
+    node(db, who, id).await?;
     let q = if deep {
         concat!(
             "with recursive sub as ( \
                  select id, null::text as folder from nodes where id = $1 \
                  union all \
                  select n.id, coalesce(sub.folder || ' / ', '') || n.name \
-                 from nodes n join sub on n.parent_id = sub.id \
-             ) select ",
-            leaf_cols!(),
-            ", sub.folder from leaves l join sub on sub.id = l.node_id \
-             join objects o on o.id = l.object_id \
+                 from nodes n join sub on n.parent_id = sub.id where ",
+            can!("n.acl_id", "read", "$2"),
+            ") select l.*, sub.folder from (",
+            leaf_sql!("$2"),
+            ") l join sub on sub.id = l.node_id where 'read' = any(l.rights) \
              order by sub.folder nulls first, lower(l.name), l.name, l.id"
         )
     } else {
         concat!(
-            "select ",
-            leaf_cols!(),
-            ", null::text as folder from leaves l join objects o on o.id = l.object_id \
-             where l.node_id = $1 order by lower(l.name), l.name, l.id"
+            leaf_sql!("$2"),
+            " where l.node_id = $1 and ",
+            can!("l.acl_id", "read", "$2"),
+            " order by lower(l.name), l.name, l.id"
         )
     };
-    Ok(sqlx::query_as(q).bind(id).fetch_all(db).await?)
+    Ok(sqlx::query_as(q)
+        .bind(id)
+        .bind(who.p())
+        .fetch_all(db)
+        .await?)
 }
 
-pub async fn listing(db: &PgPool, id: Uuid, deep: bool) -> AppResult<Listing> {
-    let node = node(db, id).await?;
+pub async fn listing(db: &PgPool, who: &Actor, id: Uuid, deep: bool) -> AppResult<Listing> {
+    let node = node(db, who, id).await?;
     Ok(Listing {
-        path: path(db, id).await?,
-        nodes: children(db, id).await?,
-        leaves: leaves(db, id, deep).await?,
+        path: path(db, who, id).await?,
+        nodes: children(db, who, id).await?,
+        leaves: leaves(db, who, id, deep).await?,
         node,
     })
 }
 
-pub async fn stats(db: &PgPool, id: Uuid) -> AppResult<Stats> {
-    node(db, id).await?;
-    Ok(sqlx::query_as(
+pub async fn stats(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Stats> {
+    node(db, who, id).await?;
+    let (nodes, leaves): (i64, i64) = sqlx::query_as(concat!(
         "with recursive sub as ( \
              select id from nodes where id = $1 \
              union all \
-             select n.id from nodes n join sub on n.parent_id = sub.id \
-         ) select (select count(*) from sub) - 1 as nodes, \
-                  (select count(*) from leaves where node_id in (select id from sub)) as leaves",
-    )
+             select n.id from nodes n join sub on n.parent_id = sub.id where ",
+        can!("n.acl_id", "read", "$2"),
+        ") select (select count(*) from sub) - 1, \
+                  (select count(*) from leaves l where l.node_id in (select id from sub) and ",
+        can!("l.acl_id", "read", "$2"),
+        ")"
+    ))
     .bind(id)
+    .bind(who.p())
     .fetch_one(db)
-    .await?)
+    .await?;
+    let undeletable = sqlx::query_scalar(UNDELETABLE)
+        .bind(id)
+        .bind(who.p())
+        .fetch_one(db)
+        .await?;
+    Ok(Stats {
+        nodes,
+        leaves,
+        undeletable,
+    })
 }
 
-pub async fn create_node(db: &PgPool, parent_id: Uuid, name: &str) -> AppResult<Node> {
+/// Creates a folder. Needs write on the parent; the folder gets its ACL.
+pub async fn create_node(db: &PgPool, who: &Actor, parent_id: Uuid, name: &str) -> AppResult<Node> {
     let name = clean_name(name)?;
-    let parent = node(db, parent_id).await?;
+    let parent = node(db, who, parent_id).await?;
+    need(&parent.rights, WRITE, "add folders here")?;
     let id: Uuid = sqlx::query_scalar(
-        "insert into nodes (tree_id, parent_id, name) values ($1, $2, $3) returning id",
+        "insert into nodes (tree_id, parent_id, name, acl_id) values ($1, $2, $3, $4) returning id",
     )
     .bind(parent.tree_id)
     .bind(parent_id)
     .bind(&name)
+    .bind(parent.acl_id)
     .fetch_one(db)
     .await?;
-    node(db, id).await
+    node(db, who, id).await
 }
 
-/// Renames a node. Renaming a root renames its tree.
-pub async fn rename_node(db: &PgPool, id: Uuid, name: &str) -> AppResult<Node> {
+/// Renames a node; renaming a root renames its tree. Needs write on the node.
+pub async fn rename_node(db: &PgPool, who: &Actor, id: Uuid, name: &str) -> AppResult<Node> {
     let name = clean_name(name)?;
-    let done = sqlx::query("update nodes set name = $2 where id = $1")
+    need(
+        &node(db, who, id).await?.rights,
+        WRITE,
+        "rename this folder",
+    )?;
+    sqlx::query("update nodes set name = $2 where id = $1")
         .bind(id)
         .bind(&name)
         .execute(db)
         .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound("no such folder".into()));
-    }
-    node(db, id).await
+    node(db, who, id).await
 }
 
-/// Deletes a node with its subtree and leaves. Objects stay.
-pub async fn delete_node(db: &PgPool, id: Uuid) -> AppResult<()> {
-    let n = node(db, id).await?;
+/// Write on the parent of node `n`, which is removing a child from it.
+async fn need_parent_write(db: &PgPool, who: &Actor, n: &Node, what: &str) -> AppResult<()> {
+    let Some(parent) = n.parent_id else {
+        return Ok(());
+    };
+    let r: Vec<String> = sqlx::query_scalar(concat!(
+        "select ",
+        rights!("x.acl_id", "$2"),
+        " from nodes x where x.id = $1"
+    ))
+    .bind(parent)
+    .bind(who.p())
+    .fetch_one(db)
+    .await?;
+    need(&r, WRITE, what)
+}
+
+/// Deletes a node with its subtree and leaves. Objects stay. Needs delete on
+/// the node and everything below it, and write on its parent.
+pub async fn delete_node(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
+    let n = node(db, who, id).await?;
     if n.parent_id.is_none() {
         return Err(AppError::Conflict(
             "the root of a tree cannot be deleted; delete the tree instead".into(),
         ));
     }
+    need(
+        &n.rights,
+        DELETE,
+        &format!("delete the folder “{}”", n.name),
+    )?;
+    need_parent_write(db, who, &n, "remove folders from here").await?;
+    check_subtree_deletable(db, who, id).await?;
     sqlx::query("delete from nodes where id = $1")
         .bind(id)
         .execute(db)
@@ -312,35 +489,72 @@ pub async fn delete_node(db: &PgPool, id: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+/// A leaf with the rights on it and on its folder, for checks.
+#[derive(FromRow)]
+struct LeafCheck {
+    name: String,
+    node_id: Uuid,
+    rights: Vec<String>,
+    node_rights: Vec<String>,
+}
+
+async fn leaf_checks(db: &PgPool, who: &Actor, ids: &[Uuid]) -> AppResult<Vec<LeafCheck>> {
+    let rows: Vec<LeafCheck> = sqlx::query_as(concat!(
+        "select l.name, l.node_id, ",
+        rights!("l.acl_id", "$2"),
+        " as rights, ",
+        rights!("n.acl_id", "$2"),
+        " as node_rights from leaves l join nodes n on n.id = l.node_id where l.id = any($1)"
+    ))
+    .bind(ids)
+    .bind(who.p())
+    .fetch_all(db)
+    .await?;
+    let visible = rows.iter().filter(|r| has(&r.rights, READ)).count();
+    if visible < ids.len() {
+        return Err(AppError::NotFound("an item no longer exists".into()));
+    }
+    Ok(rows)
+}
+
 /// Moves nodes and leaves into `target`, all or nothing.
 ///
-/// Leaves can move to any tree. Nodes move only within their own tree.
+/// Moving takes an item out of one folder and into another: it needs delete
+/// on the item, write on the folder it leaves and write on the target. Leaves
+/// can move to any tree. Nodes move only within their own tree. A moved item
+/// keeps its ACL.
 pub async fn move_items(
     db: &PgPool,
+    who: &Actor,
     target: Uuid,
     node_ids: &[Uuid],
     leaf_ids: &[Uuid],
 ) -> AppResult<()> {
-    let target_tree = node(db, target).await?.tree_id;
+    let t = node(db, who, target).await?;
+    need(&t.rights, WRITE, "put things into this folder")?;
+    for id in node_ids {
+        let n = node(db, who, *id)
+            .await
+            .map_err(|_| AppError::NotFound("a folder to move no longer exists".into()))?;
+        if n.tree_id != t.tree_id {
+            return Err(AppError::Conflict(
+                "folders can only be moved within their own tree".into(),
+            ));
+        }
+        if n.parent_id != Some(target) {
+            need(&n.rights, DELETE, &format!("move the folder “{}”", n.name))?;
+            need_parent_write(db, who, &n, "take folders out of their folder").await?;
+        }
+    }
+    for l in leaf_checks(db, who, leaf_ids).await? {
+        if l.node_id != target {
+            need(&l.rights, DELETE, &format!("move “{}”", l.name))?;
+            need(&l.node_rights, WRITE, "take items out of their folder")?;
+        }
+    }
+
     let mut tx = db.begin().await?;
     for id in node_ids {
-        let tree: Option<Uuid> = sqlx::query_scalar("select tree_id from nodes where id = $1")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        match tree {
-            None => {
-                return Err(AppError::NotFound(
-                    "a folder to move no longer exists".into(),
-                ));
-            }
-            Some(t) if t != target_tree => {
-                return Err(AppError::Conflict(
-                    "folders can only be moved within their own tree".into(),
-                ));
-            }
-            Some(_) => {}
-        }
         sqlx::query(
             "update nodes set parent_id = $1 where id = $2 and parent_id is distinct from $1",
         )
@@ -370,97 +584,133 @@ pub async fn move_items(
 }
 
 /// Places the objects of the given leaves into `target` as well, under the
-/// same names. Objects already in `target` are skipped. Returns how many new
-/// leaves were made.
-pub async fn link_leaves(db: &PgPool, target: Uuid, leaf_ids: &[Uuid]) -> AppResult<u64> {
-    node(db, target).await?;
+/// same names. Needs read on the leaves and write on the target; the new
+/// leaves get the target's ACL. Objects already in `target` are skipped.
+/// Returns how many new leaves were made.
+pub async fn link_leaves(
+    db: &PgPool,
+    who: &Actor,
+    target: Uuid,
+    leaf_ids: &[Uuid],
+) -> AppResult<u64> {
+    let t = node(db, who, target).await?;
+    need(&t.rights, WRITE, "put things into this folder")?;
+    leaf_checks(db, who, leaf_ids).await?;
     let done = sqlx::query(
-        "insert into leaves (node_id, object_id, name) \
-         select $1, object_id, name from leaves where id = any($2) \
+        "insert into leaves (node_id, object_id, name, acl_id) \
+         select $1, object_id, name, $3 from leaves where id = any($2) \
          on conflict (node_id, object_id) do nothing",
     )
     .bind(target)
     .bind(leaf_ids)
+    .bind(t.acl_id)
     .execute(db)
     .await?;
     Ok(done.rows_affected())
 }
 
-pub async fn leaf(db: &PgPool, id: Uuid) -> AppResult<Leaf> {
-    sqlx::query_as(concat!(
+/// A leaf the user may read, whether or not they may read its object.
+pub async fn leaf(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Leaf> {
+    let l: Option<Leaf> = sqlx::query_as(concat!(leaf_sql!("$2"), " where l.id = $1"))
+        .bind(id)
+        .bind(who.p())
+        .fetch_optional(db)
+        .await?;
+    match l {
+        Some(l) if has(&l.rights, READ) => Ok(l),
+        _ => Err(AppError::NotFound("no such item".into())),
+    }
+}
+
+/// The user's rights on an object; 404 unless they include read.
+pub async fn object_rights(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<String>> {
+    let r: Option<Vec<String>> = sqlx::query_scalar(concat!(
         "select ",
-        leaf_cols!(),
-        ", null::text as folder from leaves l join objects o on o.id = l.object_id where l.id = $1"
+        rights!("x.acl_id", "$2"),
+        " from objects x where x.id = $1"
     ))
     .bind(id)
+    .bind(who.p())
     .fetch_optional(db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("no such item".into()))
+    .await?;
+    match r {
+        Some(r) if has(&r, READ) => Ok(r),
+        _ => Err(AppError::NotFound("no such object".into())),
+    }
 }
 
 /// Places an existing object into a node. The name defaults to the object's.
+/// Needs write on the node and read on the object.
 pub async fn link_object(
     db: &PgPool,
+    who: &Actor,
     node_id: Uuid,
     object_id: Uuid,
     name: Option<&str>,
 ) -> AppResult<Leaf> {
-    node(db, node_id).await?;
+    let n = node(db, who, node_id).await?;
+    need(&n.rights, WRITE, "put things into this folder")?;
+    object_rights(db, who, object_id).await?;
     let name = match name {
         Some(n) => clean_name(n)?,
-        None => sqlx::query_scalar("select name from objects where id = $1")
-            .bind(object_id)
-            .fetch_optional(db)
-            .await?
-            .ok_or_else(|| AppError::NotFound("no such object".into()))?,
+        None => {
+            sqlx::query_scalar("select name from objects where id = $1")
+                .bind(object_id)
+                .fetch_one(db)
+                .await?
+        }
     };
     let id: Uuid = sqlx::query_scalar(
-        "insert into leaves (node_id, object_id, name) values ($1, $2, $3) returning id",
+        "insert into leaves (node_id, object_id, name, acl_id) values ($1, $2, $3, $4) returning id",
     )
     .bind(node_id)
     .bind(object_id)
     .bind(&name)
+    .bind(n.acl_id)
     .fetch_one(db)
     .await?;
-    leaf(db, id).await
+    leaf(db, who, id).await
 }
 
-pub async fn rename_leaf(db: &PgPool, id: Uuid, name: &str) -> AppResult<Leaf> {
+/// Renames a leaf. Needs write on the leaf; the object is not renamed.
+pub async fn rename_leaf(db: &PgPool, who: &Actor, id: Uuid, name: &str) -> AppResult<Leaf> {
     let name = clean_name(name)?;
-    let done = sqlx::query("update leaves set name = $2 where id = $1")
+    need(&leaf(db, who, id).await?.rights, WRITE, "rename this item")?;
+    sqlx::query("update leaves set name = $2 where id = $1")
         .bind(id)
         .bind(&name)
         .execute(db)
         .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound("no such item".into()));
-    }
-    leaf(db, id).await
+    leaf(db, who, id).await
 }
 
-/// Removes a leaf. The object stays, even if no other leaf points at it.
-pub async fn delete_leaf(db: &PgPool, id: Uuid) -> AppResult<()> {
-    let done = sqlx::query("delete from leaves where id = $1")
+/// Removes a leaf from its node. The object stays, even if no other leaf
+/// points at it. Needs delete on the leaf and write on the node.
+pub async fn delete_leaf(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
+    let l = leaf_checks(db, who, &[id]).await?.remove(0);
+    need(&l.rights, DELETE, &format!("remove “{}”", l.name))?;
+    need(&l.node_rights, WRITE, "remove items from this folder")?;
+    sqlx::query("delete from leaves where id = $1")
         .bind(id)
         .execute(db)
         .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound("no such item".into()));
-    }
     Ok(())
 }
 
-/// Creates an object and places it into a node, in one transaction.
+/// Creates an object and places it into a node, in one transaction. Needs
+/// write on the node; the object and its leaf both get the node's ACL.
 pub async fn add_object(
     db: &PgPool,
+    who: &Actor,
     node_id: Uuid,
-    owner_id: Uuid,
     object_type: &str,
     name: &str,
     content: Content,
 ) -> AppResult<Leaf> {
     let name = clean_name(name)?;
-    node(db, node_id).await?;
+    let n = node(db, who, node_id).await?;
+    need(&n.rights, WRITE, "put things into this folder")?;
+    let mut aces = None;
     let (kind, content_type, bytes, text, form) = match content {
         Content::Text(t) => (
             "text",
@@ -480,50 +730,70 @@ pub async fn add_object(
             content_type,
             bytes,
         } => ("file", content_type, Some(bytes), None, None),
+        Content::Acl(a) => {
+            aces = Some(access::clean_aces(&a)?);
+            ("acl", None, None, None, None)
+        }
     };
+    if (kind == "acl") != (object_type == "acl") {
+        return Err(AppError::BadRequest(
+            "access policies are made with kind \"acl\" and type \"acl\"".into(),
+        ));
+    }
     let mut tx = db.begin().await?;
     let object_id: Uuid = sqlx::query_scalar(
-        "insert into objects (kind, type, name, owner_id, content_type, bytes, text_content, form_data) \
-         values ($1::object_kind, $2, $3, $4, $5, $6, $7, $8) returning id",
+        "insert into objects (kind, type, name, owner_id, content_type, bytes, text_content, form_data, acl_id) \
+         values ($1::object_kind, $2, $3, $4, $5, $6, $7, $8, $9) returning id",
     )
     .bind(kind)
     .bind(object_type)
     .bind(&name)
-    .bind(owner_id)
+    .bind(who.user_id)
     .bind(content_type)
     .bind(bytes)
     .bind(text)
     .bind(form)
+    .bind(n.acl_id)
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(aces) = aces {
+        access::write_aces(&mut tx, object_id, &aces).await?;
+    }
     let leaf_id: Uuid = sqlx::query_scalar(
-        "insert into leaves (node_id, object_id, name) values ($1, $2, $3) returning id",
+        "insert into leaves (node_id, object_id, name, acl_id) values ($1, $2, $3, $4) returning id",
     )
     .bind(node_id)
     .bind(object_id)
     .bind(&name)
+    .bind(n.acl_id)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    leaf(db, leaf_id).await
+    leaf(db, who, leaf_id).await
 }
 
-/// Every place, in every tree, where an object appears.
-pub async fn placements(db: &PgPool, object_id: Uuid) -> AppResult<Vec<Placement>> {
-    Ok(sqlx::query_as(
+/// Every place, in every tree, where an object appears and the user may read
+/// the leaf. Folders on the way the user may not read show as "…".
+pub async fn placements(db: &PgPool, who: &Actor, object_id: Uuid) -> AppResult<Vec<Placement>> {
+    Ok(sqlx::query_as(concat!(
         "with recursive up as ( \
-             select l.id as leaf_id, n.id as node_id, n.parent_id, n.name, n.tree_id, 0 as depth \
-             from leaves l join nodes n on n.id = l.node_id where l.object_id = $1 \
-             union all \
-             select up.leaf_id, p.id, p.parent_id, p.name, up.tree_id, up.depth + 1 \
+             select l.id as leaf_id, n.id as node_id, n.parent_id, n.name, n.acl_id, n.tree_id, 0 as depth \
+             from leaves l join nodes n on n.id = l.node_id where l.object_id = $1 and ",
+        can!("l.acl_id", "read", "$2"),
+        " union all \
+             select up.leaf_id, p.id, p.parent_id, p.name, p.acl_id, up.tree_id, up.depth + 1 \
              from up join nodes p on p.id = up.parent_id \
          ), paths as ( \
-             select leaf_id, tree_id, string_agg(name, ' / ' order by depth desc) as path \
+             select leaf_id, tree_id, \
+                    string_agg(case when ",
+        can!("up.acl_id", "read", "$2"),
+        " then name else '…' end, ' / ' order by depth desc) as path \
              from up group by leaf_id, tree_id \
          ) select l.id as leaf_id, l.name as leaf_name, l.node_id, p.tree_id, p.path \
-           from paths p join leaves l on l.id = p.leaf_id order by p.path, l.name",
-    )
+           from paths p join leaves l on l.id = p.leaf_id order by p.path, l.name"
+    ))
     .bind(object_id)
+    .bind(who.p())
     .fetch_all(db)
     .await?)
 }
@@ -532,31 +802,21 @@ pub async fn placements(db: &PgPool, object_id: Uuid) -> AppResult<Vec<Placement
 mod tests {
     use super::*;
 
-    async fn owner(db: &PgPool) -> Uuid {
-        sqlx::query_scalar(
-            "insert into users (username, password_hash) values ('tester', 'x') returning id",
+    async fn note(db: &PgPool, node: Uuid, name: &str) -> Leaf {
+        add_object(
+            db,
+            &sys(),
+            node,
+            "note",
+            name,
+            Content::Text("hello".into()),
         )
-        .fetch_one(db)
         .await
         .unwrap()
     }
 
-    async fn note(db: &PgPool, node: Uuid, name: &str) -> Leaf {
-        let me = owner_or_existing(db).await;
-        add_object(db, node, me, "note", name, Content::Text("hello".into()))
-            .await
-            .unwrap()
-    }
-
-    async fn owner_or_existing(db: &PgPool) -> Uuid {
-        let existing: Option<Uuid> = sqlx::query_scalar("select id from users limit 1")
-            .fetch_optional(db)
-            .await
-            .unwrap();
-        match existing {
-            Some(id) => id,
-            None => owner(db).await,
-        }
+    fn sys() -> Actor {
+        Actor::system()
     }
 
     fn is_conflict(r: AppResult<impl std::fmt::Debug>) -> bool {
@@ -565,25 +825,25 @@ mod tests {
 
     #[sqlx::test]
     async fn listing_sorts_by_name_and_counts(db: PgPool) {
-        let t = create_tree(&db, "Company").await.unwrap();
-        let b = create_node(&db, t.root_id, "beta").await.unwrap();
-        create_node(&db, t.root_id, "Alpha").await.unwrap();
-        create_node(&db, b.id, "inner").await.unwrap();
+        let t = create_tree(&db, &sys(), "Company").await.unwrap();
+        let b = create_node(&db, &sys(), t.root_id, "beta").await.unwrap();
+        create_node(&db, &sys(), t.root_id, "Alpha").await.unwrap();
+        create_node(&db, &sys(), b.id, "inner").await.unwrap();
         note(&db, b.id, "x").await;
         note(&db, t.root_id, "readme").await;
 
-        let l = listing(&db, t.root_id, false).await.unwrap();
+        let l = listing(&db, &sys(), t.root_id, false).await.unwrap();
         let names: Vec<_> = l.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "beta"]);
         assert_eq!((l.nodes[1].child_count, l.nodes[1].leaf_count), (1, 1));
         assert_eq!(l.leaves.len(), 1);
         assert_eq!(l.path.len(), 1);
 
-        let deep = leaves(&db, t.root_id, true).await.unwrap();
+        let deep = leaves(&db, &sys(), t.root_id, true).await.unwrap();
         assert_eq!(deep.len(), 2);
         assert_eq!(deep[1].folder.as_deref(), Some("beta"));
 
-        let p = path(&db, b.id).await.unwrap();
+        let p = path(&db, &sys(), b.id).await.unwrap();
         assert_eq!(
             p.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             ["Company", "beta"]
@@ -592,101 +852,337 @@ mod tests {
 
     #[sqlx::test]
     async fn names_need_not_be_unique(db: PgPool) {
-        let t = create_tree(&db, "T").await.unwrap();
-        create_node(&db, t.root_id, "Same").await.unwrap();
-        create_node(&db, t.root_id, "Same").await.unwrap();
+        let t = create_tree(&db, &sys(), "T").await.unwrap();
+        create_node(&db, &sys(), t.root_id, "Same").await.unwrap();
+        create_node(&db, &sys(), t.root_id, "Same").await.unwrap();
         note(&db, t.root_id, "same").await;
         note(&db, t.root_id, "same").await;
-        let l = listing(&db, t.root_id, false).await.unwrap();
+        let l = listing(&db, &sys(), t.root_id, false).await.unwrap();
         assert_eq!((l.nodes.len(), l.leaves.len()), (2, 2));
         assert!(matches!(
-            create_node(&db, t.root_id, "   ").await,
+            create_node(&db, &sys(), t.root_id, "   ").await,
             Err(AppError::BadRequest(_))
         ));
     }
 
     #[sqlx::test]
     async fn cannot_move_a_folder_into_itself_or_below(db: PgPool) {
-        let t = create_tree(&db, "T").await.unwrap();
-        let a = create_node(&db, t.root_id, "a").await.unwrap();
-        let b = create_node(&db, a.id, "b").await.unwrap();
-        let c = create_node(&db, b.id, "c").await.unwrap();
-        assert!(is_conflict(move_items(&db, a.id, &[a.id], &[]).await));
-        assert!(is_conflict(move_items(&db, c.id, &[a.id], &[]).await));
+        let t = create_tree(&db, &sys(), "T").await.unwrap();
+        let a = create_node(&db, &sys(), t.root_id, "a").await.unwrap();
+        let b = create_node(&db, &sys(), a.id, "b").await.unwrap();
+        let c = create_node(&db, &sys(), b.id, "c").await.unwrap();
+        assert!(is_conflict(
+            move_items(&db, &sys(), a.id, &[a.id], &[]).await
+        ));
+        assert!(is_conflict(
+            move_items(&db, &sys(), c.id, &[a.id], &[]).await
+        ));
         // Moving c up is fine.
-        move_items(&db, t.root_id, &[c.id], &[]).await.unwrap();
-        assert_eq!(node(&db, c.id).await.unwrap().parent_id, Some(t.root_id));
+        move_items(&db, &sys(), t.root_id, &[c.id], &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            node(&db, &sys(), c.id).await.unwrap().parent_id,
+            Some(t.root_id)
+        );
         // The root cannot move.
-        assert!(is_conflict(move_items(&db, a.id, &[t.root_id], &[]).await));
+        assert!(is_conflict(
+            move_items(&db, &sys(), a.id, &[t.root_id], &[]).await
+        ));
     }
 
     #[sqlx::test]
     async fn folders_stay_in_their_tree_but_leaves_can_travel(db: PgPool) {
-        let t1 = create_tree(&db, "One").await.unwrap();
-        let t2 = create_tree(&db, "Two").await.unwrap();
-        let f = create_node(&db, t1.root_id, "f").await.unwrap();
+        let t1 = create_tree(&db, &sys(), "One").await.unwrap();
+        let t2 = create_tree(&db, &sys(), "Two").await.unwrap();
+        let f = create_node(&db, &sys(), t1.root_id, "f").await.unwrap();
         let l = note(&db, f.id, "doc").await;
-        assert!(is_conflict(move_items(&db, t2.root_id, &[f.id], &[]).await));
-        move_items(&db, t2.root_id, &[], &[l.id]).await.unwrap();
-        assert_eq!(leaf(&db, l.id).await.unwrap().node_id, t2.root_id);
+        assert!(is_conflict(
+            move_items(&db, &sys(), t2.root_id, &[f.id], &[]).await
+        ));
+        move_items(&db, &sys(), t2.root_id, &[], &[l.id])
+            .await
+            .unwrap();
+        assert_eq!(leaf(&db, &sys(), l.id).await.unwrap().node_id, t2.root_id);
     }
 
     #[sqlx::test]
     async fn a_failed_move_changes_nothing(db: PgPool) {
-        let t = create_tree(&db, "T").await.unwrap();
-        let a = create_node(&db, t.root_id, "a").await.unwrap();
-        let b = create_node(&db, t.root_id, "b").await.unwrap();
+        let t = create_tree(&db, &sys(), "T").await.unwrap();
+        let a = create_node(&db, &sys(), t.root_id, "a").await.unwrap();
+        let b = create_node(&db, &sys(), t.root_id, "b").await.unwrap();
         let l = note(&db, t.root_id, "doc").await;
         // b moves fine, then a into its own child fails: nothing may change.
-        let child = create_node(&db, a.id, "child").await.unwrap();
-        let r = move_items(&db, child.id, &[b.id, a.id], &[l.id]).await;
+        let child = create_node(&db, &sys(), a.id, "child").await.unwrap();
+        let r = move_items(&db, &sys(), child.id, &[b.id, a.id], &[l.id]).await;
         assert!(is_conflict(r));
-        assert_eq!(node(&db, b.id).await.unwrap().parent_id, Some(t.root_id));
-        assert_eq!(leaf(&db, l.id).await.unwrap().node_id, t.root_id);
+        assert_eq!(
+            node(&db, &sys(), b.id).await.unwrap().parent_id,
+            Some(t.root_id)
+        );
+        assert_eq!(leaf(&db, &sys(), l.id).await.unwrap().node_id, t.root_id);
     }
 
     #[sqlx::test]
     async fn one_object_in_many_places(db: PgPool) {
-        let t1 = create_tree(&db, "Company").await.unwrap();
-        let t2 = create_tree(&db, "Customers").await.unwrap();
-        let acme = create_node(&db, t2.root_id, "ACME").await.unwrap();
+        let t1 = create_tree(&db, &sys(), "Company").await.unwrap();
+        let t2 = create_tree(&db, &sys(), "Customers").await.unwrap();
+        let acme = create_node(&db, &sys(), t2.root_id, "ACME").await.unwrap();
         let l = note(&db, t1.root_id, "Offer").await;
-        assert_eq!(link_leaves(&db, acme.id, &[l.id]).await.unwrap(), 1);
+        assert_eq!(link_leaves(&db, &sys(), acme.id, &[l.id]).await.unwrap(), 1);
         // Linking again into the same folder is skipped, moving there conflicts.
-        assert_eq!(link_leaves(&db, acme.id, &[l.id]).await.unwrap(), 0);
-        assert!(is_conflict(move_items(&db, acme.id, &[], &[l.id]).await));
+        assert_eq!(link_leaves(&db, &sys(), acme.id, &[l.id]).await.unwrap(), 0);
+        assert!(is_conflict(
+            move_items(&db, &sys(), acme.id, &[], &[l.id]).await
+        ));
 
-        let places = placements(&db, l.object_id).await.unwrap();
+        let places = placements(&db, &sys(), l.object_id).await.unwrap();
         let paths: Vec<_> = places.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(paths, ["Company", "Customers / ACME"]);
-        assert_eq!(leaf(&db, l.id).await.unwrap().link_count, 2);
+        assert_eq!(leaf(&db, &sys(), l.id).await.unwrap().link_count, 2);
     }
 
     #[sqlx::test]
     async fn deleting_removes_structure_but_keeps_objects(db: PgPool) {
-        let t = create_tree(&db, "T").await.unwrap();
-        let a = create_node(&db, t.root_id, "a").await.unwrap();
-        let b = create_node(&db, a.id, "b").await.unwrap();
+        let t = create_tree(&db, &sys(), "T").await.unwrap();
+        let a = create_node(&db, &sys(), t.root_id, "a").await.unwrap();
+        let b = create_node(&db, &sys(), a.id, "b").await.unwrap();
         let l = note(&db, b.id, "doc").await;
         note(&db, a.id, "doc2").await;
-        let s = stats(&db, a.id).await.unwrap();
+        let s = stats(&db, &sys(), a.id).await.unwrap();
         assert_eq!((s.nodes, s.leaves), (1, 2));
 
-        assert!(is_conflict(delete_node(&db, t.root_id).await));
-        delete_node(&db, a.id).await.unwrap();
-        assert!(matches!(node(&db, b.id).await, Err(AppError::NotFound(_))));
-        assert!(matches!(leaf(&db, l.id).await, Err(AppError::NotFound(_))));
-        let objects: i64 = sqlx::query_scalar("select count(*) from objects")
+        assert!(is_conflict(delete_node(&db, &sys(), t.root_id).await));
+        delete_node(&db, &sys(), a.id).await.unwrap();
+        assert!(matches!(
+            node(&db, &sys(), b.id).await,
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            leaf(&db, &sys(), l.id).await,
+            Err(AppError::NotFound(_))
+        ));
+        let objects: i64 = sqlx::query_scalar("select count(*) from objects where kind <> 'acl'")
             .fetch_one(&db)
             .await
             .unwrap();
         assert_eq!(objects, 2);
 
-        delete_tree(&db, t.id).await.unwrap();
+        delete_tree(&db, &sys(), t.id).await.unwrap();
         let nodes: i64 = sqlx::query_scalar("select count(*) from nodes")
             .fetch_one(&db)
             .await
             .unwrap();
         assert_eq!(nodes, 0);
+    }
+
+    // ---- access control, on the development sample data ----
+
+    async fn seeded(db: &PgPool) {
+        crate::dev::ensure_admin(db).await.unwrap();
+        crate::dev::ensure_demo_users(db).await.unwrap();
+        crate::dev::seed_trees(db).await.unwrap();
+    }
+
+    async fn as_user(db: &PgPool, name: &str) -> Actor {
+        let id: Uuid = sqlx::query_scalar("select id from users where username = $1")
+            .bind(name)
+            .fetch_one(db)
+            .await
+            .unwrap();
+        Actor::user(db, id).await.unwrap()
+    }
+
+    async fn tree_root(db: &PgPool, who: &Actor, name: &str) -> Uuid {
+        list_trees(db, who)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == name)
+            .unwrap()
+            .root_id
+    }
+
+    fn names<T>(items: &[T], f: impl Fn(&T) -> &str) -> Vec<String> {
+        items.iter().map(|i| f(i).to_string()).collect()
+    }
+
+    #[sqlx::test]
+    async fn users_see_only_what_they_may_read(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let anna = as_user(&db, "anna").await;
+        let mia = as_user(&db, "mia").await;
+
+        let trees = list_trees(&db, &admin).await.unwrap();
+        assert_eq!(
+            names(&trees, |t| &t.name),
+            ["Access policies", "Company", "Customers"]
+        );
+        let trees = list_trees(&db, &anna).await.unwrap();
+        assert_eq!(names(&trees, |t| &t.name), ["Company", "Customers"]);
+
+        let company = tree_root(&db, &anna, "Company").await;
+        let l = listing(&db, &anna, company, false).await.unwrap();
+        assert_eq!(
+            names(&l.nodes, |n| &n.name),
+            ["Forms", "Sales", "Workflows"]
+        );
+        assert_eq!(l.node.child_count, 3);
+        let l = listing(&db, &mia, company, false).await.unwrap();
+        assert_eq!(
+            names(&l.nodes, |n| &n.name),
+            ["Finance", "Forms", "Sales", "Workflows"]
+        );
+
+        // HR is hidden from mia: asking for it by id is "not found".
+        let all = listing(&db, &admin, company, false).await.unwrap();
+        let hr = all.nodes.iter().find(|n| n.name == "HR").unwrap().id;
+        assert!(matches!(
+            listing(&db, &mia, hr, false).await,
+            Err(AppError::NotFound(_))
+        ));
+
+        // A deep listing does not descend into folders the user may not read.
+        let deep = leaves(&db, &anna, company, true).await.unwrap();
+        assert!(
+            deep.iter()
+                .all(|l| l.object_type.as_deref() != Some("workflow-instance"))
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_readable_leaf_can_hide_its_object(db: PgPool) {
+        seeded(&db).await;
+        let anna = as_user(&db, "anna").await;
+        let frank = as_user(&db, "frank").await;
+        let customers = tree_root(&db, &anna, "Customers").await;
+        let globex = children(&db, &anna, customers)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "Globex")
+            .unwrap();
+        let ls = leaves(&db, &anna, globex.id, false).await.unwrap();
+        let invoice = ls
+            .iter()
+            .find(|l| l.name == "Invoice approval #1042")
+            .unwrap();
+        assert!(!invoice.object_readable);
+        assert_eq!((invoice.object_type.as_deref(), invoice.size), (None, None));
+        assert!(matches!(
+            object_rights(&db, &anna, invoice.object_id).await,
+            Err(AppError::NotFound(_))
+        ));
+        // Placements show only the leaves anna can see.
+        assert_eq!(
+            placements(&db, &anna, invoice.object_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        // frank reads the invoice but not the Customers tree.
+        assert!(object_rights(&db, &frank, invoice.object_id).await.is_ok());
+        assert_eq!(
+            names(&list_trees(&db, &frank).await.unwrap(), |t| &t.name),
+            ["Company"]
+        );
+    }
+
+    #[sqlx::test]
+    async fn writing_and_deleting_need_their_rights(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let anna = as_user(&db, "anna").await;
+        let mia = as_user(&db, "mia").await;
+        let company = tree_root(&db, &anna, "Company").await;
+        let forbidden = |r: AppResult<_>| matches!(r, Err(AppError::Forbidden(_)));
+
+        // Everyone reads the root, only Administrators write it.
+        assert!(forbidden(
+            create_node(&db, &anna, company, "Mine").await.map(|_| ())
+        ));
+        let readme = leaves(&db, &anna, company, false).await.unwrap().remove(0);
+        assert!(forbidden(
+            rename_leaf(&db, &anna, readme.id, "x").await.map(|_| ())
+        ));
+        assert!(forbidden(delete_leaf(&db, &anna, readme.id).await));
+        assert!(forbidden(
+            create_tree(&db, &anna, "Anna's").await.map(|_| ())
+        ));
+
+        // anna owns Sales; mia (Managers) only reads it.
+        let sales = children(&db, &anna, company)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "Sales")
+            .unwrap();
+        let mine = create_node(&db, &anna, sales.id, "Leads").await.unwrap();
+        assert_eq!(mine.acl_name, "Sales team");
+        assert!(forbidden(
+            create_node(&db, &mia, sales.id, "x").await.map(|_| ())
+        ));
+
+        // Something inside anna may not delete blocks deleting the folder.
+        let locked = create_node(&db, &admin, mine.id, "Locked").await.unwrap();
+        access::set_acl(
+            &db,
+            &admin,
+            access::Target::Node,
+            locked.id,
+            access::SYSTEM_ACL,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats(&db, &anna, mine.id).await.unwrap().undeletable, 1);
+        assert!(forbidden(delete_node(&db, &anna, mine.id).await));
+        delete_node(&db, &admin, locked.id).await.unwrap();
+        delete_node(&db, &anna, mine.id).await.unwrap();
+
+        // Moving out of Sales into the read-only root is refused.
+        let offers = children(&db, &anna, sales.id).await.unwrap().remove(1);
+        assert!(forbidden(
+            move_items(&db, &anna, company, &[offers.id], &[]).await
+        ));
+    }
+
+    #[sqlx::test]
+    async fn access_policies_guard_themselves(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let anna = as_user(&db, "anna").await;
+        // Removing Administrators from the system ACL would lock admin out.
+        let r = access::set_aces(
+            &db,
+            &admin,
+            access::SYSTEM_ACL,
+            None,
+            &[Ace {
+                principal_id: access::EVERYONE,
+                principal_kind: None,
+                principal_name: None,
+                rights: vec!["read".into()],
+            }],
+        )
+        .await;
+        assert!(matches!(r, Err(AppError::Conflict(_))));
+        // anna may not even read the ACLs, which the system ACL controls.
+        assert!(access::list_acls(&db, &anna).await.unwrap().is_empty());
+        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 4);
+        // Only an ACL can control something.
+        let company = tree_root(&db, &admin, "Company").await;
+        let readme = leaves(&db, &admin, company, false).await.unwrap().remove(0);
+        let r = sqlx::query("update nodes set acl_id = $1 where id = $2")
+            .bind(readme.object_id)
+            .bind(company)
+            .execute(&db)
+            .await;
+        assert!(matches!(
+            AppError::from(r.unwrap_err()),
+            AppError::BadRequest(_)
+        ));
     }
 }

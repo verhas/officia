@@ -1,0 +1,480 @@
+//! Access control: principals, access policies (ACL) and rights checks.
+//!
+//! Every object, node and leaf has a controlling ACL (`acl_id`). An ACL is an
+//! object of kind `acl` with an ordered list of nameless entries (ACE); each
+//! entry grants one principal (a user, group or role) some of the rights
+//! `read`, `write` and `delete`. Rights only allow, so what a user may do is
+//! the union over all entries naming the user, a group or role the user is in
+//! (directly or through other groups), or Everyone.
+//!
+//! Checks run in SQL where rows are listed, with the [`can!`] and [`rights!`]
+//! fragments, so a user never receives a row they may not read.
+
+use axum::{extract::FromRequestParts, http::request::Parts};
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
+
+pub const EVERYONE: Uuid = Uuid::from_u128(1);
+pub const ADMINISTRATORS: Uuid = Uuid::from_u128(2);
+/// "Administrators only": the ACL the migration puts on everything.
+pub const SYSTEM_ACL: Uuid = Uuid::from_u128(0xa1);
+
+pub const READ: &str = "read";
+pub const WRITE: &str = "write";
+pub const DELETE: &str = "delete";
+pub const ALL_RIGHTS: [&str; 3] = [DELETE, READ, WRITE];
+
+/// SQL that is true when the principals in parameter `$p` hold `right` on the
+/// ACL in column `acl`. A null parameter is the system, which may do anything.
+#[macro_export]
+macro_rules! can {
+    ($acl:literal, $right:literal, $p:literal) => {
+        concat!(
+            "(",
+            $p,
+            "::uuid[] is null or exists (select 1 from aces ace_ where ace_.acl_id = ",
+            $acl,
+            " and ace_.principal_id = any(",
+            $p,
+            ") and '",
+            $right,
+            "' = any(ace_.rights)))"
+        )
+    };
+}
+
+/// SQL for the sorted rights the principals in `$p` hold on the ACL in `acl`.
+#[macro_export]
+macro_rules! rights {
+    ($acl:literal, $p:literal) => {
+        concat!(
+            "(case when ",
+            $p,
+            "::uuid[] is null then array['delete', 'read', 'write'] \
+             else coalesce((select array_agg(distinct g_.right_ order by g_.right_) from aces ace_ \
+             cross join unnest(ace_.rights) as g_(right_) where ace_.acl_id = ",
+            $acl,
+            " and ace_.principal_id = any(",
+            $p,
+            ")), '{}') end)"
+        )
+    };
+}
+
+/// Who is acting: a user with the principals they act as, or the system.
+#[derive(Clone, Debug)]
+pub struct Actor {
+    pub user_id: Option<Uuid>,
+    principals: Option<Vec<Uuid>>,
+}
+
+impl Actor {
+    /// The server itself, for seeding and maintenance. It passes every check.
+    pub fn system() -> Self {
+        Actor {
+            user_id: None,
+            principals: None,
+        }
+    }
+
+    /// A user, with every group and role they belong to, and Everyone.
+    pub async fn user(db: &PgPool, user_id: Uuid) -> AppResult<Self> {
+        let principals: Vec<Uuid> = sqlx::query_scalar(
+            "with recursive p as ( \
+                 select $1::uuid as id \
+                 union \
+                 select m.group_id from memberships m join p on m.member_id = p.id \
+             ) select id from p union select $2",
+        )
+        .bind(user_id)
+        .bind(EVERYONE)
+        .fetch_all(db)
+        .await?;
+        Ok(Actor {
+            user_id: Some(user_id),
+            principals: Some(principals),
+        })
+    }
+
+    /// The value for the principals parameter of [`can!`] and [`rights!`].
+    pub fn p(&self) -> Option<Vec<Uuid>> {
+        self.principals.clone()
+    }
+
+    /// The rights this actor holds on an ACL.
+    pub async fn rights_on(&self, db: &PgPool, acl_id: Uuid) -> AppResult<Vec<String>> {
+        Ok(sqlx::query_scalar(concat!("select ", rights!("$1", "$2")))
+            .bind(acl_id)
+            .bind(self.p())
+            .fetch_one(db)
+            .await?)
+    }
+}
+
+/// In development the acting user comes from the `X-Officia-User` header
+/// (a user name), defaulting to `admin`. Replaced by the session once login
+/// exists.
+impl FromRequestParts<AppState> for Actor {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, s: &AppState) -> AppResult<Self> {
+        let name = parts
+            .headers
+            .get("x-officia-user")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .unwrap_or("admin");
+        let id: Uuid = sqlx::query_scalar("select id from users where username = $1")
+            .bind(name)
+            .fetch_optional(&s.db)
+            .await?
+            .ok_or_else(|| AppError::Unauthorized(format!("there is no user `{name}`")))?;
+        Actor::user(&s.db, id).await
+    }
+}
+
+pub fn has(rights: &[String], right: &str) -> bool {
+    rights.iter().any(|r| r == right)
+}
+
+/// Fails with 403 unless `right` is in `rights`.
+pub fn need(rights: &[String], right: &str, what: &str) -> AppResult<()> {
+    if has(rights, right) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(format!("you may not {what}")))
+    }
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct Principal {
+    pub id: Uuid,
+    pub kind: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, FromRow, Clone)]
+pub struct Ace {
+    pub principal_id: Uuid,
+    #[sqlx(default)]
+    #[serde(default, skip_deserializing)]
+    pub principal_kind: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_deserializing)]
+    pub principal_name: Option<String>,
+    pub rights: Vec<String>,
+}
+
+/// An access policy with its entries.
+#[derive(Debug, Serialize)]
+pub struct Acl {
+    pub id: Uuid,
+    pub name: String,
+    /// The ACL controlling this ACL.
+    pub acl_id: Uuid,
+    pub acl_name: String,
+    /// What the acting user may do with this ACL.
+    pub rights: Vec<String>,
+    pub aces: Vec<Ace>,
+}
+
+/// One ACL in a list to choose from.
+#[derive(Debug, Serialize, FromRow)]
+pub struct AclRef {
+    pub id: Uuid,
+    pub name: String,
+}
+
+pub async fn principals(db: &PgPool) -> AppResult<Vec<Principal>> {
+    Ok(sqlx::query_as(
+        "select id, kind::text as kind, name from principals \
+         order by kind, lower(name), name",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
+/// The ACLs the actor may read, to choose a controlling ACL from.
+pub async fn list_acls(db: &PgPool, who: &Actor) -> AppResult<Vec<AclRef>> {
+    Ok(sqlx::query_as(concat!(
+        "select o.id, o.name from objects o where o.kind = 'acl' and ",
+        can!("o.acl_id", "read", "$1"),
+        " order by lower(o.name), o.name, o.id"
+    ))
+    .bind(who.p())
+    .fetch_all(db)
+    .await?)
+}
+
+/// The rights of the actor on an ACL object, with 404 when it is not an ACL
+/// or the actor may not read it.
+async fn acl_rights(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<String>> {
+    let r: Option<Vec<String>> = sqlx::query_scalar(concat!(
+        "select ",
+        rights!("o.acl_id", "$2"),
+        " from objects o where o.id = $1 and o.kind = 'acl'"
+    ))
+    .bind(id)
+    .bind(who.p())
+    .fetch_optional(db)
+    .await?;
+    match r {
+        Some(r) if has(&r, READ) => Ok(r),
+        _ => Err(AppError::NotFound("no such access policy".into())),
+    }
+}
+
+pub async fn acl(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Acl> {
+    let rights = acl_rights(db, who, id).await?;
+    let (name, acl_id, acl_name): (String, Uuid, String) = sqlx::query_as(
+        "select o.name, o.acl_id, c.name from objects o join objects c on c.id = o.acl_id \
+         where o.id = $1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    let aces = sqlx::query_as(
+        "select a.principal_id, p.kind::text as principal_kind, p.name as principal_name, a.rights \
+         from aces a join principals p on p.id = a.principal_id \
+         where a.acl_id = $1 order by a.position",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    Ok(Acl {
+        id,
+        name,
+        acl_id,
+        acl_name,
+        rights,
+        aces,
+    })
+}
+
+/// Checks entries and returns them with rights sorted and deduplicated.
+pub fn clean_aces(aces: &[Ace]) -> AppResult<Vec<Ace>> {
+    aces.iter()
+        .map(|a| {
+            let mut rights: Vec<String> = Vec::new();
+            for r in &a.rights {
+                if !ALL_RIGHTS.contains(&r.as_str()) {
+                    return Err(AppError::BadRequest(format!("unknown right `{r}`")));
+                }
+                if !rights.contains(r) {
+                    rights.push(r.clone());
+                }
+            }
+            if rights.is_empty() {
+                return Err(AppError::BadRequest(
+                    "an entry must grant at least one right".into(),
+                ));
+            }
+            rights.sort();
+            Ok(Ace {
+                principal_id: a.principal_id,
+                principal_kind: None,
+                principal_name: None,
+                rights,
+            })
+        })
+        .collect()
+}
+
+/// Replaces the entries of an ACL inside a transaction.
+pub async fn write_aces(
+    tx: &mut Transaction<'_, Postgres>,
+    acl_id: Uuid,
+    aces: &[Ace],
+) -> AppResult<()> {
+    sqlx::query("delete from aces where acl_id = $1")
+        .bind(acl_id)
+        .execute(&mut **tx)
+        .await?;
+    for (i, a) in aces.iter().enumerate() {
+        sqlx::query(
+            "insert into aces (acl_id, position, principal_id, rights) values ($1, $2, $3, $4)",
+        )
+        .bind(acl_id)
+        .bind(i as i32)
+        .bind(a.principal_id)
+        .bind(&a.rights)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Replaces the entries of an ACL, and its name when one is given. Needs
+/// write on it. A change that would take
+/// away the actor's own write right on the ACL is refused, so nobody locks
+/// themselves out by accident.
+pub async fn set_aces(
+    db: &PgPool,
+    who: &Actor,
+    id: Uuid,
+    name: Option<&str>,
+    aces: &[Ace],
+) -> AppResult<Acl> {
+    need(
+        &acl_rights(db, who, id).await?,
+        WRITE,
+        "change this access policy",
+    )?;
+    let aces = clean_aces(aces)?;
+    let name = name.map(crate::tree::clean_name).transpose()?;
+    let mut tx = db.begin().await?;
+    if let Some(name) = name {
+        sqlx::query("update objects set name = $2, updated_at = now() where id = $1")
+            .bind(id)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    write_aces(&mut tx, id, &aces).await?;
+    let still: Vec<String> = sqlx::query_scalar(concat!(
+        "select ",
+        rights!("o.acl_id", "$2"),
+        " from objects o where o.id = $1"
+    ))
+    .bind(id)
+    .bind(who.p())
+    .fetch_one(&mut *tx)
+    .await?;
+    if !has(&still, WRITE) {
+        return Err(AppError::Conflict(
+            "after this change you could no longer edit this access policy".into(),
+        ));
+    }
+    tx.commit().await?;
+    acl(db, who, id).await
+}
+
+/// What a controlling ACL is being changed on.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    Node,
+    Leaf,
+    Object,
+}
+
+/// Puts `target` under the ACL `acl_id`. Needs write on the target and read on
+/// the new ACL. With `recursive`, a node's whole subtree (folders and leaves,
+/// not the objects) changes too, and every item in it needs write.
+pub async fn set_acl(
+    db: &PgPool,
+    who: &Actor,
+    target: Target,
+    id: Uuid,
+    acl_id: Uuid,
+    recursive: bool,
+) -> AppResult<()> {
+    acl_rights(db, who, acl_id).await?;
+    macro_rules! q {
+        ($t:literal) => {
+            (
+                concat!(
+                    "select ",
+                    rights!("t.acl_id", "$2"),
+                    " from ",
+                    $t,
+                    " t where t.id = $1"
+                ),
+                concat!("update ", $t, " set acl_id = $2 where id = $1"),
+            )
+        };
+    }
+    let (read_q, update_q) = match target {
+        Target::Node => q!("nodes"),
+        Target::Leaf => q!("leaves"),
+        Target::Object => q!("objects"),
+    };
+    let rights: Option<Vec<String>> = sqlx::query_scalar(read_q)
+        .bind(id)
+        .bind(who.p())
+        .fetch_optional(db)
+        .await?;
+    let rights = match rights {
+        Some(r) if has(&r, READ) => r,
+        _ => return Err(AppError::NotFound("not found".into())),
+    };
+    need(&rights, WRITE, "change who has access to this")?;
+
+    let mut tx = db.begin().await?;
+    if recursive && matches!(target, Target::Node) {
+        let blocked: i64 = sqlx::query_scalar(concat!(
+            "with recursive sub as ( \
+                 select id, acl_id from nodes where id = $1 \
+                 union all \
+                 select n.id, n.acl_id from nodes n join sub on n.parent_id = sub.id \
+             ), items as ( \
+                 select acl_id from sub union all \
+                 select l.acl_id from leaves l join sub on sub.id = l.node_id \
+             ) select count(*) from items i where not ",
+            can!("i.acl_id", "write", "$2")
+        ))
+        .bind(id)
+        .bind(who.p())
+        .fetch_one(&mut *tx)
+        .await?;
+        if blocked > 0 {
+            return Err(AppError::Forbidden(format!(
+                "you may not change {blocked} of the folders and items inside"
+            )));
+        }
+        sqlx::query(
+            "with recursive sub as ( \
+                 select id from nodes where id = $1 \
+                 union all \
+                 select n.id from nodes n join sub on n.parent_id = sub.id \
+             ), a as (update nodes set acl_id = $2 where id in (select id from sub)) \
+             update leaves set acl_id = $2 where node_id in (select id from sub)",
+        )
+        .bind(id)
+        .bind(acl_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(update_q)
+            .bind(id)
+            .bind(acl_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The forest's ACL controls who may create and delete trees.
+pub async fn forest_acl(db: &PgPool) -> AppResult<Uuid> {
+    Ok(sqlx::query_scalar("select acl_id from forest")
+        .fetch_one(db)
+        .await?)
+}
+
+/// Creates a group or role, or returns the existing one with that name.
+pub async fn ensure_principal(db: &PgPool, kind: &str, name: &str) -> AppResult<Uuid> {
+    Ok(sqlx::query_scalar(
+        "insert into principals (kind, name) values ($1::principal_kind, $2) \
+         on conflict (kind, name) do update set name = excluded.name returning id",
+    )
+    .bind(kind)
+    .bind(name)
+    .fetch_one(db)
+    .await?)
+}
+
+pub async fn add_member(db: &PgPool, group: Uuid, member: Uuid) -> AppResult<()> {
+    sqlx::query("insert into memberships values ($1, $2) on conflict do nothing")
+        .bind(group)
+        .bind(member)
+        .execute(db)
+        .await?;
+    Ok(())
+}

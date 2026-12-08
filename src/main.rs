@@ -1,6 +1,7 @@
 //! Officia server: one process that holds the data, runs the scripts and
 //! serves the web client.
 
+mod access;
 mod api;
 mod config;
 mod dev;
@@ -48,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
 
     if cfg.dev {
         dev::ensure_admin(&db).await?;
+        dev::ensure_demo_users(&db).await?;
         dev::seed_trees(&db).await?;
     }
 
