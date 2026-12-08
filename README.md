@@ -112,7 +112,6 @@ is an object with `additionalProperties: false`.
   new version of the form.
 - **Storage of forms.** Form definitions are likely objects themselves, kept in
   folders and protected by ACLs like everything else.
-- **License.** Not chosen yet.
 - **Trademark.** "OFFICIA" is a registered US trademark of Officia Imaging, Inc.
   for office equipment and facilities services, not software. A Spanish-language
   scheduling product for small businesses runs at officia.app. Check the EU and
@@ -123,3 +122,12 @@ is an object with `additionalProperties: false`.
 ```
 web/form-designer/        form schema designer (static page)
 ```
+
+## License
+
+Officia is dual-licensed under the [MIT License](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option.
+
+Unless you state otherwise, any contribution you intentionally submit for
+inclusion in Officia, as defined in the Apache-2.0 license, is dual-licensed
+as above, without any additional terms or conditions.
