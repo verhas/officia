@@ -7,8 +7,8 @@ The name is Latin for "duties, services", the plural of *officium*. The core is
 a set of general services: users, rights, objects, forms, folders and inboxes.
 Each business adds its own duties on top of them in scripts.
 
-Status: early design. The only working piece so far is the
-[form designer](web/form-designer/index.html).
+Status: early design. The server starts, sets up its database and serves the
+[form designer](web/form-designer/index.html). There is no login or API yet.
 
 ## Idea
 
@@ -22,6 +22,44 @@ Status: early design. The only working piece so far is the
   Starlark and run inside the server. Starlark is deterministic and sandboxed,
   so scripts can be trusted with business data without being trusted with the
   machine.
+
+## Run it locally
+
+You need Rust, [`just`](https://github.com/casey/just) and a Docker-compatible
+container engine (Docker Desktop, Rancher Desktop, OrbStack or Colima).
+PostgreSQL runs in a container; the server runs directly on your machine.
+
+```sh
+cp .env.example .env
+just dev
+```
+
+Then open http://localhost:8080. `just dev` starts PostgreSQL 17, waits until
+it is ready, then builds and runs the server. On start the server applies the
+migrations in [`migrations/`](migrations). On an empty database it creates the
+user `admin` with password `admin` and prints its 2FA secret. That only happens
+when `OFFICIA_DEV=1` and only in debug builds.
+
+| Command | What it does |
+|---|---|
+| `just dev` | Start the database, build and run the server |
+| `just db` | Start only the database |
+| `just psql` | Open a SQL shell on the database |
+| `just stop` | Stop the database, keeping its data |
+| `just reset` | Delete the database; the next start is empty |
+| `just check` | Format check, clippy and tests |
+
+Files under `web/` are read from disk on every request, so changes to the web
+client show on a browser reload without restarting the server.
+
+**Rancher Desktop without administrative access** puts its socket at
+`~/.rd/docker.sock`, while `docker` looks at `/var/run/docker.sock`. Point
+`docker` at it once:
+
+```sh
+docker context create rancher-desktop --docker host=unix://$HOME/.rd/docker.sock
+docker context use rancher-desktop
+```
 
 ## Core features
 
@@ -120,7 +158,12 @@ is an object with `additionalProperties: false`.
 ## Layout
 
 ```
-web/form-designer/        form schema designer (static page)
+src/                      the server (axum, sqlx)
+migrations/               SQL migrations, applied at start-up
+web/                      static web client, served as is
+web/form-designer/        form schema designer
+compose.yaml              development database
+justfile                  development commands
 ```
 
 ## License

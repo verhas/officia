@@ -1,0 +1,75 @@
+//! Officia server: one process that holds the data, runs the scripts and
+//! serves the web client.
+
+mod config;
+mod dev;
+
+use std::time::Duration;
+
+use anyhow::Context;
+use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use tower_http::{services::ServeDir, trace::TraceLayer};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Clone)]
+struct AppState {
+    db: PgPool,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("officia=info,tower_http=info")),
+        )
+        .init();
+
+    let cfg = config::Config::from_env()?;
+
+    let db = PgPoolOptions::new()
+        .max_connections(10)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&cfg.database_url)
+        .await
+        .context("cannot connect to PostgreSQL; is it running? (`just db` starts it)")?;
+
+    sqlx::migrate!()
+        .run(&db)
+        .await
+        .context("database migration failed")?;
+    tracing::info!("database is up to date");
+
+    if cfg.dev {
+        dev::ensure_admin(&db).await?;
+    }
+
+    let app = Router::new()
+        .route("/api/health", get(health))
+        .fallback_service(ServeDir::new(&cfg.web_dir))
+        .layer(TraceLayer::new_for_http())
+        .with_state(AppState { db });
+
+    let listener = tokio::net::TcpListener::bind(cfg.addr)
+        .await
+        .with_context(|| format!("cannot listen on {}", cfg.addr))?;
+    tracing::info!("listening on http://{}", cfg.addr);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            tokio::signal::ctrl_c().await.ok();
+        })
+        .await?;
+    Ok(())
+}
+
+/// Reports whether the server can reach its database.
+async fn health(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode, String)> {
+    let version: String = sqlx::query_scalar("select version()")
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
+    Ok(Json(json!({ "status": "ok", "database": version })))
+}
