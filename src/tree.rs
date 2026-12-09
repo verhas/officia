@@ -195,6 +195,8 @@ pub enum Content {
     },
     /// An access policy with its entries.
     Acl(Vec<Ace>),
+    /// A group or role (the object type says which) with its members.
+    Group(Vec<Uuid>),
 }
 
 /// Trims a user-given name and rejects empty, overlong or control characters.
@@ -711,6 +713,23 @@ pub async fn add_object(
     let n = node(db, who, node_id).await?;
     need(&n.rights, WRITE, "put things into this folder")?;
     let mut aces = None;
+    if let Content::Group(members) = content {
+        let mut tx = db.begin().await?;
+        let (object_id, principal_id) =
+            crate::groups::insert_group(&mut tx, object_type, &name, n.acl_id, who.user_id).await?;
+        crate::groups::write_members(&mut tx, principal_id, &members).await?;
+        let leaf_id: Uuid = sqlx::query_scalar(
+            "insert into leaves (node_id, object_id, name, acl_id) values ($1, $2, $3, $4) returning id",
+        )
+        .bind(node_id)
+        .bind(object_id)
+        .bind(&name)
+        .bind(n.acl_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return leaf(db, who, leaf_id).await;
+    }
     let (kind, content_type, bytes, text, form) = match content {
         Content::Text(t) => (
             "text",
@@ -734,6 +753,7 @@ pub async fn add_object(
             aces = Some(access::clean_aces(&a)?);
             ("acl", None, None, None, None)
         }
+        Content::Group(_) => unreachable!("handled above"),
     };
     if (kind == "acl") != (object_type == "acl") {
         return Err(AppError::BadRequest(
@@ -962,10 +982,12 @@ mod tests {
             leaf(&db, &sys(), l.id).await,
             Err(AppError::NotFound(_))
         ));
-        let objects: i64 = sqlx::query_scalar("select count(*) from objects where kind <> 'acl'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let objects: i64 = sqlx::query_scalar(
+            "select count(*) from objects where kind not in ('acl', 'principal')",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
         assert_eq!(objects, 2);
 
         delete_tree(&db, &sys(), t.id).await.unwrap();
@@ -1017,10 +1039,13 @@ mod tests {
         let trees = list_trees(&db, &admin).await.unwrap();
         assert_eq!(
             names(&trees, |t| &t.name),
-            ["Access policies", "Company", "Customers"]
+            ["Access policies", "Company", "Customers", "People"]
         );
         let trees = list_trees(&db, &anna).await.unwrap();
-        assert_eq!(names(&trees, |t| &t.name), ["Company", "Customers"]);
+        assert_eq!(
+            names(&trees, |t| &t.name),
+            ["Company", "Customers", "People"]
+        );
 
         let company = tree_root(&db, &anna, "Company").await;
         let l = listing(&db, &anna, company, false).await.unwrap();
@@ -1086,7 +1111,7 @@ mod tests {
         assert!(object_rights(&db, &frank, invoice.object_id).await.is_ok());
         assert_eq!(
             names(&list_trees(&db, &frank).await.unwrap(), |t| &t.name),
-            ["Company"]
+            ["Company", "People"]
         );
     }
 
@@ -1183,6 +1208,177 @@ mod tests {
         assert!(matches!(
             AppError::from(r.unwrap_err()),
             AppError::BadRequest(_)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn changing_a_policy_needs_change_policy(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let anna = as_user(&db, "anna").await;
+        let company = tree_root(&db, &anna, "Company").await;
+        let sales = children(&db, &anna, company)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "Sales")
+            .unwrap();
+        // anna writes in Sales but may not change its policy.
+        assert!(has(&sales.rights, WRITE) && !has(&sales.rights, access::CHANGE_POLICY));
+        let r = access::set_acl(
+            &db,
+            &anna,
+            access::Target::Node,
+            sales.id,
+            sales.acl_id,
+            false,
+        )
+        .await;
+        assert!(matches!(r, Err(AppError::Forbidden(_))));
+        access::set_acl(
+            &db,
+            &admin,
+            access::Target::Node,
+            sales.id,
+            sales.acl_id,
+            false,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn custom_actions_are_granted_and_checked(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let mia = as_user(&db, "mia").await;
+        let anna = as_user(&db, "anna").await;
+        let company = tree_root(&db, &mia, "Company").await;
+        let finance = children(&db, &mia, company)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "Finance")
+            .unwrap();
+        // The seed grants Managers "approve" in the Finance team policy.
+        assert!(has(&finance.rights, "approve"));
+
+        let new = |name: &str| access::ActionIn {
+            name: Some(name.into()),
+            title: "Sign".into(),
+            description: String::new(),
+        };
+        assert!(matches!(
+            access::create_action(&db, &anna, &new("sign")).await,
+            Err(AppError::Forbidden(_))
+        ));
+        access::create_action(&db, &admin, &new("sign"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            access::create_action(&db, &admin, &new("Bad Name")).await,
+            Err(AppError::BadRequest(_))
+        ));
+        // Built-ins stay.
+        assert!(matches!(
+            access::delete_action(&db, &admin, "read").await,
+            Err(AppError::Conflict(_))
+        ));
+        // An unknown action cannot be granted.
+        let ace = |r: &str| Ace {
+            principal_id: access::EVERYONE,
+            principal_kind: None,
+            principal_name: None,
+            rights: vec![r.into()],
+        };
+        let mut aces = access::acl(&db, &admin, finance.acl_id).await.unwrap().aces;
+        aces.push(ace("nonsense"));
+        assert!(matches!(
+            access::set_aces(&db, &admin, finance.acl_id, None, &aces).await,
+            Err(AppError::BadRequest(_))
+        ));
+        // Removing an action removes its grants.
+        access::delete_action(&db, &admin, "approve").await.unwrap();
+        let finance = node(&db, &mia, finance.id).await.unwrap();
+        assert!(!has(&finance.rights, "approve"));
+    }
+
+    #[sqlx::test]
+    async fn groups_live_in_trees_and_change_rights(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let anna = as_user(&db, "anna").await;
+        let people = tree_root(&db, &anna, "People").await;
+        let groups_node = children(&db, &anna, people).await.unwrap().remove(0);
+        let ls = leaves(&db, &anna, groups_node.id, false).await.unwrap();
+        assert_eq!(
+            names(&ls, |l| &l.name),
+            ["Administrators", "Everyone", "Finance", "Sales"]
+        );
+
+        // anna can see Finance's members but not change them.
+        let fin = ls.iter().find(|l| l.name == "Finance").unwrap().object_id;
+        let g = crate::groups::group(&db, &anna, fin).await.unwrap();
+        assert_eq!(names(&g.members, |p| &p.name), ["frank"]);
+        let anna_id = anna.user_id.unwrap();
+        assert!(matches!(
+            crate::groups::update_group(&db, &anna, fin, None, Some(&[anna_id])).await,
+            Err(AppError::Forbidden(_))
+        ));
+        // Once admin adds her, she reads Finance in Company.
+        let frank_id = g.members[0].id;
+        crate::groups::update_group(&db, &admin, fin, None, Some(&[frank_id, anna_id]))
+            .await
+            .unwrap();
+        let anna = as_user(&db, "anna").await;
+        let company = tree_root(&db, &anna, "Company").await;
+        let l = listing(&db, &anna, company, false).await.unwrap();
+        assert!(l.nodes.iter().any(|n| n.name == "Finance"));
+
+        // A new group made in a folder; deleting it removes its leaf.
+        let auditors = add_object(
+            &db,
+            &admin,
+            groups_node.id,
+            "group",
+            "Auditors",
+            Content::Group(vec![anna_id]),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            add_object(
+                &db,
+                &admin,
+                groups_node.id,
+                "group",
+                "Auditors",
+                Content::Group(vec![])
+            )
+            .await,
+            Err(AppError::Conflict(_))
+        ));
+        crate::groups::delete_group(&db, &admin, auditors.object_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            leaf(&db, &admin, auditors.id).await,
+            Err(AppError::NotFound(_))
+        ));
+
+        // Built-ins stay, and Administrators is never left empty.
+        let adm = ls
+            .iter()
+            .find(|l| l.name == "Administrators")
+            .unwrap()
+            .object_id;
+        assert!(matches!(
+            crate::groups::delete_group(&db, &admin, adm).await,
+            Err(AppError::Conflict(_))
+        ));
+        assert!(matches!(
+            crate::groups::update_group(&db, &admin, adm, None, Some(&[])).await,
+            Err(AppError::Conflict(_))
         ));
     }
 }

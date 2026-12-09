@@ -6,6 +6,7 @@ mod api;
 mod config;
 mod dev;
 mod error;
+mod groups;
 mod tree;
 
 use std::time::Duration;

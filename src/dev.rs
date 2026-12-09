@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use crate::{
     access::{self, ADMINISTRATORS, Ace, Actor, EVERYONE, SYSTEM_ACL, Target},
+    groups,
     tree::{self, Content},
 };
 
@@ -59,9 +60,9 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
 /// see what other people see: anna in Sales, frank in Finance, mia in the
 /// Managers role. Adds what is missing on every start.
 pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
-    let sales = access::ensure_principal(db, "group", "Sales").await?;
-    let finance = access::ensure_principal(db, "group", "Finance").await?;
-    let managers = access::ensure_principal(db, "role", "Managers").await?;
+    let sales = groups::ensure_group(db, "group", "Sales").await?;
+    let finance = groups::ensure_group(db, "group", "Finance").await?;
+    let managers = groups::ensure_group(db, "role", "Managers").await?;
     for (name, group) in [("anna", sales), ("frank", finance), ("mia", managers)] {
         let hash = Argon2::default()
             .hash_password(name.as_bytes())
@@ -111,7 +112,15 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         group("Finance").await?,
         group("Managers").await?,
     );
-    const ALL: &[&str] = &["read", "write", "delete"];
+    const ALL: &[&str] = &["read", "write", "delete", "change-policy"];
+    const WORK: &[&str] = &["read", "write", "delete"];
+    // A custom action: nothing in the core checks it; workflow scripts do.
+    sqlx::query(
+        "insert into actions (name, title, description) values ('approve', 'Approve', \
+         'Sign off a step of a workflow, such as an invoice approval.') on conflict do nothing",
+    )
+    .execute(db)
+    .await?;
 
     // The policies live in a tree of their own, controlled by the system ACL.
     let policies = tree::create_tree(db, sys, "Access policies").await?;
@@ -129,7 +138,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     let sales_acl = acl(
         "Sales team",
         vec![
-            ace(sales_g, ALL),
+            ace(sales_g, WORK),
             ace(managers, &["read"]),
             ace(ADMINISTRATORS, ALL),
         ],
@@ -138,8 +147,8 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     let finance_acl = acl(
         "Finance team",
         vec![
-            ace(finance_g, ALL),
-            ace(managers, &["read"]),
+            ace(finance_g, WORK),
+            ace(managers, &["read", "approve"]),
             ace(ADMINISTRATORS, ALL),
         ],
     )
@@ -235,6 +244,31 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     // name and cannot open it.
     tree::link_leaves(db, sys, globex, &[invoice.id]).await?;
 
-    tracing::info!("sample trees created: Access policies, Company and Customers");
+    // Groups and roles are objects too, filed in a tree of their own.
+    let people = tree::create_tree(db, sys, "People").await?;
+    set(people.root_id, everyone_reads).await?;
+    let groups_node = tree::create_node(db, sys, people.root_id, "Groups")
+        .await?
+        .id;
+    let roles_node = tree::create_node(db, sys, people.root_id, "Roles")
+        .await?
+        .id;
+    let rows: Vec<(uuid::Uuid, String)> = sqlx::query_as(
+        "select object_id, kind::text from principals where kind <> 'user' order by name",
+    )
+    .fetch_all(db)
+    .await?;
+    for (object_id, kind) in rows {
+        let node = if kind == "role" {
+            roles_node
+        } else {
+            groups_node
+        };
+        tree::link_object(db, sys, node, object_id, None).await?;
+        // Everyone may see who is in a group; Administrators change it.
+        access::set_acl(db, sys, Target::Object, object_id, everyone_reads, false).await?;
+    }
+
+    tracing::info!("sample trees created: Access policies, Company, Customers and People");
     Ok(())
 }

@@ -109,14 +109,24 @@ Every object, folder and leaf has a controlling **access policy** (ACL). An
 access policy is an object too, kept in a tree like everything else (the sample
 data has a tree *Access policies*), and has its own controlling policy. A
 policy has a name and a list of nameless entries; each entry gives a user,
-group or role some of the rights **read**, **write** and **delete**. Rights only
-add up; there is no deny.
+group or role some **actions**. Rights only add up; there is no deny.
 
-| Right | Folder or tree | Leaf | Object |
+| Built-in action | Folder or tree | Leaf | Object |
 |---|---|---|---|
 | read | see it, list what is inside | see the entry | open it |
 | write | add and remove things inside, rename | rename the entry | change it |
-| delete | remove it | remove the entry from its folder | delete it (to come) |
+| delete | remove it | remove the entry from its folder | delete it (groups now, the rest to come) |
+| change-policy | put it under another policy | the same | the same |
+
+Users add **custom actions** under *Actions* in the tree browser, such as
+`approve`. Policies grant them like the built-ins; the core never checks them,
+scripts do, by asking `GET /api/objects/{id}/rights`. Built-in actions cannot be
+changed or removed.
+
+**Groups and roles** are objects as well, filed in trees (the sample tree
+*People*) and protected by their own policy: read shows the members, write
+changes them, delete deletes the group. Groups and roles can contain each
+other.
 
 What a user may not read does not appear at all. A user who may read a leaf but
 not its object sees the leaf's name and nothing about the object. The full rules
@@ -131,7 +141,7 @@ under **Acting as** in the tree browser, or send the header
 | `admin` | Administrators | Everything, and may create trees |
 | `anna` | group Sales | Company (without Finance and HR), Customers; writes in Sales and Customers |
 | `frank` | group Finance | Company without Sales and HR; writes in Finance |
-| `mia` | role Managers | Reads Sales, Finance and Customers, writes nothing |
+| `mia` | role Managers | Reads Sales, Finance and Customers, writes nothing; may `approve` in Finance |
 
 In *Customers / Globex*, anna sees the entry *Invoice approval #1042* but cannot
 open it: the entry is Sales', the invoice is Finance's.
@@ -155,6 +165,8 @@ the right.
 | Delete | Delete key or *Delete*; folders report what is inside before going |
 | Change who has access | *Change…* next to the access policy in the details panel |
 | Edit an access policy | Open it (double-click), or *Edit policy* in the details panel |
+| Manage a group's members | Open the group (double-click), or *Edit members* |
+| Add, rename or remove custom actions | *Actions* at the top |
 | Add | *New folder*, *New item*, *Upload*, or drop files from the desktop |
 
 The details panel lists every place the selected item appears, in all trees,
@@ -190,11 +202,19 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/acls` | The access policies you may read |
 | `GET /api/acls/{id}` | A policy with its entries |
 | `PUT /api/acls/{id}` `{name?, aces: [{principal_id, rights}]}` | Replace a policy's entries |
+| `GET /api/actions` | Built-in and custom actions |
+| `POST /api/actions` `{name, title, description?}` | Add a custom action |
+| `PUT`, `DELETE /api/actions/{name}` | Change a custom action's title and description, or remove it |
+| `GET /api/objects/{id}/rights` | The actions the acting user holds on an object |
+| `GET /api/groups/{id}` | A group or role (by its object id) with members |
+| `PUT /api/groups/{id}` `{name?, members?}` | Rename a group, replace its members |
+| `DELETE /api/groups/{id}` | Delete a group or role itself, from every tree |
 | `PUT /api/nodes/{id}/acl` `{acl_id, recursive?}` | Put a folder (with `recursive`, everything inside it too) under a policy |
 | `PUT /api/leaves/{id}/acl`, `PUT /api/objects/{id}/acl` `{acl_id}` | Put a leaf or an object under a policy |
 
 `POST /api/nodes/{id}/objects` with `kind: "acl"`, `type: "acl"` and a list of
-entries as `content` creates an access policy.
+entries as `content` creates an access policy; `kind: "group"`, `type: "group"`
+or `"role"` and a list of member principal ids creates a group or role.
 
 ## Form designer
 
@@ -278,11 +298,10 @@ is an object with `additionalProperties: false`.
   either an "unfiled objects" view or a clean-up rule.
 - **Acting user.** Until login exists, the API acts as the user in the
   `X-Officia-User` header and is switched off outside development mode.
-- **Managing groups.** Users, groups and memberships exist in the database, but
-  there is no API or page to manage them yet; development mode seeds them.
-- **Who controls access to access.** Changing a thing's policy needs only write
-  on the thing and read on the new policy. A separate right for that (often
-  called *change permissions*) may be needed.
+- **Managing users.** Groups and roles are managed in the tree browser; users
+  are not yet, and are not objects in trees. Development mode seeds them.
+- **Custom actions in scripts.** Scripts will ask for a user's actions on an
+  object; the Starlark side of that does not exist yet.
 - **Applying a policy to a folder's objects.** *Also for everything inside*
   changes folders and leaves, not the objects the leaves point at. Objects take
   their folder's policy only when they are created.

@@ -2,8 +2,9 @@
 //!
 //! Every object, node and leaf has a controlling ACL (`acl_id`). An ACL is an
 //! object of kind `acl` with an ordered list of nameless entries (ACE); each
-//! entry grants one principal (a user, group or role) some of the rights
-//! `read`, `write` and `delete`. Rights only allow, so what a user may do is
+//! entry grants one principal (a user, group or role) some of the actions in
+//! the `actions` table: the built-in `read`, `write`, `delete` and
+//! `change-policy`, and any custom action users define for scripts to check. Rights only allow, so what a user may do is
 //! the union over all entries naming the user, a group or role the user is in
 //! (directly or through other groups), or Everyone.
 //!
@@ -28,7 +29,8 @@ pub const SYSTEM_ACL: Uuid = Uuid::from_u128(0xa1);
 pub const READ: &str = "read";
 pub const WRITE: &str = "write";
 pub const DELETE: &str = "delete";
-pub const ALL_RIGHTS: [&str; 3] = [DELETE, READ, WRITE];
+/// Put a thing under another access policy.
+pub const CHANGE_POLICY: &str = "change-policy";
 
 /// SQL that is true when the principals in parameter `$p` hold `right` on the
 /// ACL in column `acl`. A null parameter is the system, which may do anything.
@@ -56,7 +58,7 @@ macro_rules! rights {
         concat!(
             "(case when ",
             $p,
-            "::uuid[] is null then array['delete', 'read', 'write'] \
+            "::uuid[] is null then (select array_agg(name order by name) from actions) \
              else coalesce((select array_agg(distinct g_.right_ order by g_.right_) from aces ace_ \
              cross join unnest(ace_.rights) as g_(right_) where ace_.acl_id = ",
             $acl,
@@ -157,6 +159,8 @@ pub struct Principal {
     pub id: Uuid,
     pub kind: String,
     pub name: String,
+    /// The group's or role's object; null for users.
+    pub object_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize, FromRow, Clone)]
@@ -193,7 +197,7 @@ pub struct AclRef {
 
 pub async fn principals(db: &PgPool) -> AppResult<Vec<Principal>> {
     Ok(sqlx::query_as(
-        "select id, kind::text as kind, name from principals \
+        "select id, kind::text as kind, name, object_id from principals \
          order by kind, lower(name), name",
     )
     .fetch_all(db)
@@ -262,10 +266,8 @@ pub fn clean_aces(aces: &[Ace]) -> AppResult<Vec<Ace>> {
     aces.iter()
         .map(|a| {
             let mut rights: Vec<String> = Vec::new();
+            // Unknown actions are refused by the aces_check trigger.
             for r in &a.rights {
-                if !ALL_RIGHTS.contains(&r.as_str()) {
-                    return Err(AppError::BadRequest(format!("unknown right `{r}`")));
-                }
                 if !rights.contains(r) {
                     rights.push(r.clone());
                 }
@@ -364,9 +366,10 @@ pub enum Target {
     Object,
 }
 
-/// Puts `target` under the ACL `acl_id`. Needs write on the target and read on
-/// the new ACL. With `recursive`, a node's whole subtree (folders and leaves,
-/// not the objects) changes too, and every item in it needs write.
+/// Puts `target` under the ACL `acl_id`. Needs change-policy on the target and
+/// read on the new ACL. With `recursive`, a node's whole subtree (folders and
+/// leaves, not the objects) changes too, and every item in it needs
+/// change-policy.
 pub async fn set_acl(
     db: &PgPool,
     who: &Actor,
@@ -375,7 +378,6 @@ pub async fn set_acl(
     acl_id: Uuid,
     recursive: bool,
 ) -> AppResult<()> {
-    acl_rights(db, who, acl_id).await?;
     macro_rules! q {
         ($t:literal) => {
             (
@@ -404,7 +406,8 @@ pub async fn set_acl(
         Some(r) if has(&r, READ) => r,
         _ => return Err(AppError::NotFound("not found".into())),
     };
-    need(&rights, WRITE, "change who has access to this")?;
+    need(&rights, CHANGE_POLICY, "change who has access to this")?;
+    acl_rights(db, who, acl_id).await?;
 
     let mut tx = db.begin().await?;
     if recursive && matches!(target, Target::Node) {
@@ -417,7 +420,7 @@ pub async fn set_acl(
                  select acl_id from sub union all \
                  select l.acl_id from leaves l join sub on sub.id = l.node_id \
              ) select count(*) from items i where not ",
-            can!("i.acl_id", "write", "$2")
+            can!("i.acl_id", "change-policy", "$2")
         ))
         .bind(id)
         .bind(who.p())
@@ -458,22 +461,120 @@ pub async fn forest_acl(db: &PgPool) -> AppResult<Uuid> {
         .await?)
 }
 
-/// Creates a group or role, or returns the existing one with that name.
-pub async fn ensure_principal(db: &PgPool, kind: &str, name: &str) -> AppResult<Uuid> {
-    Ok(sqlx::query_scalar(
-        "insert into principals (kind, name) values ($1::principal_kind, $2) \
-         on conflict (kind, name) do update set name = excluded.name returning id",
-    )
-    .bind(kind)
-    .bind(name)
-    .fetch_one(db)
-    .await?)
-}
-
 pub async fn add_member(db: &PgPool, group: Uuid, member: Uuid) -> AppResult<()> {
     sqlx::query("insert into memberships values ($1, $2) on conflict do nothing")
         .bind(group)
         .bind(member)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// An action a policy entry can grant.
+#[derive(Debug, Serialize, FromRow)]
+pub struct Action {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub builtin: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ActionIn {
+    pub name: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+pub async fn actions(db: &PgPool) -> AppResult<Vec<Action>> {
+    Ok(sqlx::query_as(
+        "select name, title, description, builtin from actions \
+         order by not builtin, case name when 'read' then 0 when 'write' then 1 \
+         when 'delete' then 2 else 3 end, name",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
+/// Managing actions needs write on the actions ACL of the forest row.
+async fn need_actions_write(db: &PgPool, who: &Actor) -> AppResult<()> {
+    let acl: Uuid = sqlx::query_scalar("select actions_acl_id from forest")
+        .fetch_one(db)
+        .await?;
+    need(&who.rights_on(db, acl).await?, WRITE, "manage actions")
+}
+
+/// The rights of the actor on the actions catalogue.
+pub async fn actions_rights(db: &PgPool, who: &Actor) -> AppResult<Vec<String>> {
+    let acl: Uuid = sqlx::query_scalar("select actions_acl_id from forest")
+        .fetch_one(db)
+        .await?;
+    who.rights_on(db, acl).await
+}
+
+pub async fn create_action(db: &PgPool, who: &Actor, a: &ActionIn) -> AppResult<Action> {
+    need_actions_write(db, who).await?;
+    let name = a.name.as_deref().unwrap_or("").trim();
+    if !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(AppError::BadRequest(
+            "an action name starts with a letter and holds only a-z, 0-9 and -".into(),
+        ));
+    }
+    let title = crate::tree::clean_name(&a.title)?;
+    let done = sqlx::query(
+        "insert into actions (name, title, description) values ($1, $2, $3) on conflict do nothing",
+    )
+    .bind(name)
+    .bind(&title)
+    .bind(a.description.trim())
+    .execute(db)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::Conflict(format!(
+            "there is already an action `{name}`"
+        )));
+    }
+    action(db, name).await
+}
+
+async fn action(db: &PgPool, name: &str) -> AppResult<Action> {
+    sqlx::query_as("select name, title, description, builtin from actions where name = $1")
+        .bind(name)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("no such action".into()))
+}
+
+/// Changes a custom action's title and description; the name stays.
+pub async fn update_action(
+    db: &PgPool,
+    who: &Actor,
+    name: &str,
+    a: &ActionIn,
+) -> AppResult<Action> {
+    need_actions_write(db, who).await?;
+    action(db, name).await?;
+    let title = crate::tree::clean_name(&a.title)?;
+    sqlx::query("update actions set title = $2, description = $3 where name = $1")
+        .bind(name)
+        .bind(title)
+        .bind(a.description.trim())
+        .execute(db)
+        .await?;
+    action(db, name).await
+}
+
+/// Removes a custom action, and with it every grant of it.
+pub async fn delete_action(db: &PgPool, who: &Actor, name: &str) -> AppResult<()> {
+    need_actions_write(db, who).await?;
+    action(db, name).await?;
+    sqlx::query("delete from actions where name = $1")
+        .bind(name)
         .execute(db)
         .await?;
     Ok(())

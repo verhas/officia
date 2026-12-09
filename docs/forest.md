@@ -13,9 +13,9 @@ and [`src/access.rs`](../src/access.rs).
 trees ──< nodes ──< leaves >── objects          │
           │  ▲        │           │             │
           └──┘        │           │             ▼
-       parent_id      └─ acl_id ──┴── acl_id ──> objects of kind 'acl' ──< aces >── principals
-                                                       ▲    │                          │
-                                                       └────┘ acl_id                    └──< memberships
+       parent_id      └─ acl_id ──┴── acl_id ──> objects of kind 'acl' ──< aces >── principals ── object_id ──> objects of kind 'principal'
+                                                       ▲    │             │             │                  (groups and roles, placed by leaves)
+                                                       └────┘ acl_id      └── rights ──> actions            └──< memberships
 ```
 
 - A **tree** is a row in `trees`. Its folders are **nodes**. Each node belongs to
@@ -94,7 +94,7 @@ access policies and so on.
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | uuid | Primary key |
-| `kind` | enum `object_kind` | How the content is stored: `file`, `blob`, `text`, `form` or `acl` |
+| `kind` | enum `object_kind` | How the content is stored: `file`, `blob`, `text`, `form`, `acl` or `principal` |
 | `type` | text | What the object is for the business: `form-definition`, `form-data`, `file`, `note`, `workflow-instance`, `acl`… Free text matching `^[a-z][a-z0-9-]*$`, so scripts can add types |
 | `name` | text | The object's own name, used as the default name of new leaves |
 | `owner_id` | uuid, null | The user who made it; null for objects the system made |
@@ -108,22 +108,29 @@ access policies and so on.
 
 The check `objects_content` makes each kind carry exactly its own content
 column. An ACL (`kind = 'acl'`) has no content column: its entries are rows in
-`aces`. The check `objects_acl_type` keeps `kind = 'acl'` and `type = 'acl'`
-together.
+`aces`. A group or role (`kind = 'principal'`) has none either: it is the row in
+`principals` that points back at it. The checks `objects_acl_type` and
+`objects_principal_type` keep the kinds and types together: `acl` with `acl`,
+`principal` with `group` or `role`.
 
 ### `forest`
 
-One row (`id` is always `true`) with the forest's `acl_id`. Write on it allows
-creating and deleting trees, and new trees start with this ACL on their root.
+One row (`id` is always `true`) holding two system policies:
+
+- `acl_id`, the forest's ACL. Write on it allows creating and deleting trees,
+  and new trees start with this ACL on their root.
+- `actions_acl_id`. Write on it allows adding, editing and removing custom
+  actions.
 
 ### Access control tables
 
 | Table | Columns | Meaning |
 |---|---|---|
-| `principals` | `id`, `kind` (`user`, `group`, `role`), `name` | Who can be granted rights. `unique (kind, name)` |
+| `principals` | `id`, `kind` (`user`, `group`, `role`), `name`, `object_id` | Who can be granted rights. `unique (kind, name)`. A group or role has an object (`object_id`, `on delete cascade`); a user has none |
 | `users` | `id` → `principals.id`, `username`, `password_hash`, `totp_secret` | A user *is* a principal with the same id. A trigger creates the principal when a user is inserted and keeps its name in step with the user name |
 | `memberships` | `group_id`, `member_id` | A group or role contains users, groups and roles. A trigger refuses users as containers (`OF004`) |
-| `aces` | `acl_id`, `position`, `principal_id`, `rights` | The entries of an ACL, in order. `rights` is a non-empty subset of `{read, write, delete}` |
+| `aces` | `acl_id`, `position`, `principal_id`, `rights` | The entries of an ACL, in order. `rights` is a non-empty list of action names; the trigger `aces_check` refuses names not in `actions` (`OF007`) |
+| `actions` | `name`, `title`, `description`, `builtin` | What an entry can grant. See [Actions](#actions) |
 
 Two principals have fixed ids that the server knows:
 
@@ -136,6 +143,9 @@ The **system ACL** `00000000-0000-0000-0000-0000000000a1`, named *Administrators
 only*, gives Administrators read, write and delete. It controls itself. The
 migration put everything that existed before access control under it.
 
+Groups and roles are objects so they can be placed in trees and protected like
+everything else; see [Groups and roles](#groups-and-roles).
+
 The trigger `acl_id_check` on `objects`, `nodes`, `leaves` and `forest` refuses
 an `acl_id` that does not point at an ACL (`OF005`). An object may control
 itself only if it is an ACL. ACLs in use cannot be deleted
@@ -144,21 +154,80 @@ itself only if it is an ACL. ACLs in use cannot be deleted
 ## Access policies
 
 An access policy has a name and an ordered list of nameless entries. Each entry
-says that one principal holds some of the three rights. There is no deny: what
+says that one principal holds some of the actions in the `actions` table. There is no deny: what
 a user may do is the union of every entry that names the user, any group or
 role the user belongs to (directly or through other groups), or Everyone.
 
-The three rights mean different things for different things:
+The four built-in actions mean different things for different things:
 
-| Right | On a tree or node | On a leaf | On an object |
+| Action | On a tree or node | On a leaf | On an object |
 |---|---|---|---|
 | **read** | See it and list its children | See the leaf: its name and that it is there | Open the content |
 | **write** | Add and remove children; rename the node | Rename the leaf | Change the content |
-| **delete** | Remove it from its parent | Remove the leaf from its node | Delete the object (not implemented yet) |
+| **delete** | Remove it from its parent | Remove the leaf from its node | Delete the object (groups now; other objects to come) |
+| **change-policy** | Put it under another ACL | Put the leaf under another ACL | Put the object under another ACL |
 
 A tree's rights are its root node's rights. Changing which ACL controls a thing
-needs write on that thing and read on the new ACL. Changing an ACL's entries
-needs write on the ACL itself, that is, on the ACL that controls it.
+needs change-policy on that thing and read on the new ACL. Changing an ACL's
+entries is changing the ACL's content, so it needs write on the ACL itself, that
+is, write granted by the ACL that controls it.
+
+### Actions
+
+The `actions` table lists what an entry can grant:
+
+| Column | Meaning |
+|---|---|
+| `name` | The key stored in `aces.rights` and checked by code and scripts: `^[a-z][a-z0-9-]*$`, at most 63 characters. Fixed once made |
+| `title`, `description` | Shown to people, in the policy editor |
+| `builtin` | True for `read`, `write`, `delete` and `change-policy` |
+
+- **Built-in actions** are what the core enforces. The trigger
+  `actions_guard` refuses to change or remove them (`OF006`).
+- **Custom actions** are for scripts. The core stores and grants them but never
+  checks them itself; a workflow script asks whether the user holds, say,
+  `approve` on an invoice before letting them sign it off. The sample data
+  grants Managers `approve` in the *Finance team* policy.
+- **A custom action's name never changes**, because scripts refer to it. Its
+  title and description can change.
+- **Removing a custom action** removes it from every entry. An entry left with
+  no action at all is removed.
+- `GET /api/objects/{id}/rights` returns the actions the acting user holds on
+  an object, built-in and custom. That is the question a script asks.
+
+When the system itself acts (seeding, tests), it holds every action in the
+table.
+
+### Groups and roles
+
+A group or role is two rows: a principal, which entries name and memberships
+link, and an object of kind `principal` with type `group` or `role`, which
+leaves place in trees. Groups and roles work the same in checks. The
+difference is meaning only: groups say who people are (Sales), roles what they
+do (Managers).
+
+Because a group is an object, its ACL controls who may manage it:
+
+| Action | On a group or role |
+|---|---|
+| read | See its members |
+| write | Rename it; add and remove members |
+| delete | Delete the group itself |
+| change-policy | Put it under another ACL |
+
+- **Deleting a group** deletes its object. Through `on delete cascade` that
+  removes the principal, its memberships both ways, every entry that names it,
+  and its leaves in every tree. This is the first case of deleting an object
+  rather than a leaf. The delete key in a folder still only removes the leaf.
+- **Built-in groups.** Everyone and Administrators cannot be renamed or
+  deleted. Everyone takes no members: every user belongs to it implicitly.
+  Administrators always keeps at least one member, so nobody locks the system
+  out by emptying it.
+- **Names are unique per kind:** there can be a group and a role both called
+  Auditors, but not two groups.
+- **New groups and roles** are made in a folder like any item. They take the
+  folder's ACL. The sample data files them in a tree *People*, with folders
+  *Groups* and *Roles*.
 
 ### How the rules combine
 
@@ -180,6 +249,9 @@ needs write on the ACL itself, that is, on the ACL that controls it.
   - Deleting a folder or a tree also needs delete on everything inside, hidden
     or not. Otherwise it is refused, and `GET /api/nodes/{id}/stats` reports
     how many items are in the way.
+- **A target you can see answers 403 before anything else.** Changing a
+  policy without change-policy is "you may not", even if the user could not
+  read the new policy either.
 - **New things start like their folder.** A new folder, leaf or object takes
   the ACL of the folder it is created in. A leaf made by *Also place in…* takes
   the ACL of its new folder. A moved folder or leaf keeps its own ACL.
@@ -251,10 +323,10 @@ Deleting in a tree removes **places**, never content:
 | A tree | The tree, all its nodes and leaves | The objects |
 
 An object whose last leaf is gone still exists; nothing in a tree reaches it
-any more. Deleting an **object** will be a separate operation, governed by
-delete on the object's own ACL. It is not implemented yet. When it is, the
-`on delete cascade` from `objects` to `leaves` removes the object's leaves in
-every tree with it.
+any more. Deleting an **object** is a separate operation, governed by delete
+on the object's own ACL. So far only groups and roles can be deleted that way.
+The `on delete cascade` from `objects` to `leaves` removes the object's leaves
+in every tree with it.
 
 ## Why an adjacency list
 

@@ -18,8 +18,9 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    access::{self, Ace, Actor, Target},
+    access::{self, Ace, ActionIn, Actor, Target},
     error::{AppError, AppResult},
+    groups,
     tree::{self, Content},
 };
 
@@ -52,6 +53,16 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/content", get(content))
         .route("/api/objects/{id}/placements", get(placements))
         .route("/api/me", get(me))
+        .route("/api/actions", get(list_actions).post(create_action))
+        .route(
+            "/api/actions/{name}",
+            axum::routing::put(update_action).delete(delete_action),
+        )
+        .route(
+            "/api/groups/{id}",
+            get(get_group).put(put_group).delete(delete_group),
+        )
+        .route("/api/objects/{id}/rights", get(object_rights))
         .route("/api/principals", get(principals))
         .route("/api/acls", get(list_acls))
         .route("/api/acls/{id}", get(get_acl).put(put_acl))
@@ -104,10 +115,11 @@ struct NewObject {
     #[serde(rename = "type")]
     object_type: String,
     name: String,
-    /// "text", "form" or "acl".
+    /// "text", "form", "acl", or "group" (with type "group" or "role").
     kind: String,
     /// A string for text, any JSON value for form data, a list of entries
-    /// `{principal_id, rights}` for an access policy.
+    /// `{principal_id, rights}` for an access policy, a list of principal
+    /// ids for the members of a group.
     content: Value,
 }
 
@@ -254,13 +266,17 @@ async fn add_object(
         ("text", Value::String(t)) => Content::Text(t),
         ("text", _) => return Err(AppError::BadRequest("text content must be a string".into())),
         ("form", v) => Content::Form(v),
+        ("group", v) => Content::Group(
+            serde_json::from_value(v)
+                .map_err(|e| AppError::BadRequest(format!("bad members: {e}")))?,
+        ),
         ("acl", v) => Content::Acl(
             serde_json::from_value(v)
                 .map_err(|e| AppError::BadRequest(format!("bad access entries: {e}")))?,
         ),
         _ => {
             return Err(AppError::BadRequest(
-                "kind must be \"text\", \"form\" or \"acl\"".into(),
+                "kind must be \"text\", \"form\", \"acl\" or \"group\"".into(),
             ));
         }
     };
@@ -327,6 +343,11 @@ async fn content(
     .ok_or_else(|| AppError::NotFound("no such object".into()))?;
 
     let (body, ctype) = match kind.as_str() {
+        "principal" => (
+            serde_json::to_vec_pretty(&groups::group(&s.db, &who, id).await?)
+                .map_err(anyhow::Error::from)?,
+            "application/json".to_string(),
+        ),
         "acl" => (
             serde_json::to_vec_pretty(&access::acl(&s.db, &who, id).await?)
                 .map_err(anyhow::Error::from)?,
@@ -374,9 +395,11 @@ async fn me(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoRespons
     let forest = who
         .rights_on(&s.db, access::forest_acl(&s.db).await?)
         .await?;
-    Ok(Json(
-        json!({ "id": who.user_id, "username": name, "forest_rights": forest }),
-    ))
+    let actions = access::actions_rights(&s.db, &who).await?;
+    Ok(Json(json!({
+        "id": who.user_id, "username": name,
+        "forest_rights": forest, "actions_rights": actions,
+    })))
 }
 
 async fn principals(State(s): State<AppState>) -> AppResult<impl IntoResponse> {
@@ -467,4 +490,81 @@ fn percent_encode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+async fn list_actions(State(s): State<AppState>) -> AppResult<impl IntoResponse> {
+    Ok(Json(access::actions(&s.db).await?))
+}
+
+async fn create_action(
+    State(s): State<AppState>,
+    who: Actor,
+    Json(b): Json<ActionIn>,
+) -> AppResult<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(access::create_action(&s.db, &who, &b).await?),
+    ))
+}
+
+async fn update_action(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(name): Path<String>,
+    Json(b): Json<ActionIn>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(access::update_action(&s.db, &who, &name, &b).await?))
+}
+
+async fn delete_action(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(name): Path<String>,
+) -> AppResult<StatusCode> {
+    access::delete_action(&s.db, &who, &name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What the acting user may do with an object: the built-in and custom
+/// actions they hold on it. This is what scripts ask before acting.
+async fn object_rights(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(tree::object_rights(&s.db, &who, id).await?))
+}
+
+async fn get_group(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(groups::group(&s.db, &who, id).await?))
+}
+
+#[derive(Deserialize)]
+struct GroupBody {
+    name: Option<String>,
+    members: Option<Vec<Uuid>>,
+}
+
+async fn put_group(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<GroupBody>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        groups::update_group(&s.db, &who, id, b.name.as_deref(), b.members.as_deref()).await?,
+    ))
+}
+
+async fn delete_group(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    groups::delete_group(&s.db, &who, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

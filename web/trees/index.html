@@ -124,6 +124,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <a class="brand" href="/">Officia</a>
   <h1>Trees</h1>
   <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
+  <button class="btn" id="actbtn" title="The actions access policies can grant">Actions</button>
   <button class="btn" id="newtree">New tree</button>
 </header>
 <div class="app">
@@ -157,6 +158,8 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5"/></symbol>
   <symbol id="i-form-definition" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 7.5h3v3H8zM13.5 9h3M8 13.5h3v3H8zM13.5 15h3"/></symbol>
   <symbol id="i-form-data" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8.5 9.5l2 2 4-4.5M8.5 15.5h7"/></symbol>
+  <symbol id="i-group" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 19.5a5.5 5.5 0 0 1 11 0zM16 11a2.5 2.5 0 1 0 0-5M17 14a4.5 4.5 0 0 1 4 5.5h-4"/></symbol>
+  <symbol id="i-role" viewBox="0 0 24 24"><path d="M4 7h16v12H4zM9 7V5h6v2M4 12h16M11 11.5h2v2h-2z"/></symbol>
   <symbol id="i-acl" viewBox="0 0 24 24"><path d="M6 11h12v9.5H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3M12 14.5v2.5"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></symbol>
   <symbol id="i-workflow-definition" viewBox="0 0 24 24"><path d="M3.5 4h7v5h-7zM13.5 15h7v5h-7zM7 9v3.5h10V15"/></symbol>
@@ -169,10 +172,13 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
-const TYPES={note:'Note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run'};
+const TYPES={note:'Note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',group:'Group',role:'Role',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run'};
 const tlabel=t=>t?TYPES[t]||t:'Hidden';
 const can=(it,r)=>!!it?.rights?.includes(r);
-const RIGHTS=['read','write','delete'];
+const BUILTIN={read:1,write:1,delete:1,'change-policy':1};
+const actionNames=()=>(S.actions||[]).map(a=>a.name);
+const actionTitle=n=>(S.actions||[]).find(a=>a.name===n)?.title||n;
+const actionHead=()=>(S.actions||[]).map(a=>`<th class="c" title="${esc(a.description)}">${esc(a.title)}</th>`).join('');
 const icon=t=>TYPES[t]?t:'other';
 const OPEN_KEY='officia.trees.open';
 
@@ -322,7 +328,8 @@ async function renderInfo(){
   if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}</dl>
-  <div class="acts"><button class="btn pri" data-act="open">${it.object_type==='acl'?(can({rights:it.object_rights},'write')?'Edit policy':'View policy'):'Open'}</button></div>${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
+  <div class="acts"><button class="btn pri" data-act="open">${it.object_type==='acl'?(can({rights:it.object_rights},'write')?'Edit policy':'View policy'):it.kind==='principal'?(can({rights:it.object_rights},'write')?'Edit members':'View members'):'Open'}</button></div>${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
+  if(it.kind==='principal')api('GET',`/groups/${it.object_id}`).then(g=>{if(token===S.infoToken)$('#grpv').outerHTML=membersList(g)},e=>{if(token===S.infoToken)$('#grpv').textContent=e.message});
   if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces)},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
   try{
     const P=await api('GET',`/objects/${it.object_id}/placements`);if(token!==S.infoToken)return;
@@ -355,6 +362,7 @@ function openSel(){
   const s=selected();
   if(s.nodes.length===1&&!s.leaves.length)return navigate(s.nodes[0]);
   if(s.items.length===1&&s.items[0].object_type==='acl')return editAcl(s.items[0].object_id);
+  if(s.items.length===1&&s.items[0].kind==='principal')return editGroup(s.items[0].object_id);
   for(const l of s.items.filter(i=>i.object_id&&i.object_readable))window.open(`/api/objects/${l.object_id}/content`,'_blank','noopener');
 }
 function moveCursor(d,extend){
@@ -399,15 +407,72 @@ function pick(title,ok,lock,hint,exclude){
 
 /* ---------- access ---------- */
 function mayText(it,folder){
-  const r=it.rights||[],w=folder?['see what is inside','add and remove things','delete it']:['see it','rename it','remove it'];
-  const out=RIGHTS.map((x,i)=>r.includes(x)?w[i]:null).filter(Boolean);
+  const r=it.rights||[],w=folder?{read:'see what is inside',write:'add and remove things','delete':'delete it'}:{read:'see it',write:'rename it','delete':'remove it'};
+  w['change-policy']='change its policy';
+  const out=r.map(x=>w[x]||actionTitle(x).toLowerCase());
   return out.length?esc(out.join(', ')):'nothing';
 }
 function accessRow(it,target){
   const label={node:'Access',leaf:'Entry access',object:'Document access'}[target];
-  return`<dt>${label}</dt><dd>${esc(it.acl_name??'')}${can(it,'write')?` <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="acl" data-target="${target}" data-id="${it.id}" data-cur="${esc(it.acl_id||'')}">Change…</button>`:''}</dd>`;
+  return`<dt>${label}</dt><dd>${esc(it.acl_name??'')}${can(it,'change-policy')?` <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="acl" data-target="${target}" data-id="${it.id}" data-cur="${esc(it.acl_id||'')}">Change…</button>`:''}</dd>`;
 }
-const acesTable=aces=>aces.length?`<table class="aces"><thead><tr><th>Who</th>${RIGHTS.map(r=>`<th class="c">${r[0].toUpperCase()+r.slice(1)}</th>`).join('')}</tr></thead><tbody>${aces.map(a=>`<tr><td>${esc(a.principal_name)} <span class="hint">${esc(a.principal_kind)}</span></td>${RIGHTS.map(r=>`<td class="c">${a.rights.includes(r)?'✓':''}</td>`).join('')}</tr>`).join('')}</tbody></table>`:'<p class="hint">No entries: nobody has any right through this policy.</p>';
+const acesTable=aces=>aces.length?`<div style="overflow-x:auto"><table class="aces"><thead><tr><th>Who</th>${actionHead()}</tr></thead><tbody>${aces.map(a=>`<tr><td>${esc(a.principal_name)} <span class="hint">${esc(a.principal_kind)}</span></td>${actionNames().map(r=>`<td class="c">${a.rights.includes(r)?'✓':''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="hint">No entries: nobody has any right through this policy.</p>';
+const membersList=g=>g.principal_id==='00000000-0000-0000-0000-000000000001'?'<p class="hint">Every user, always.</p>':g.members.length?`<ul class="places">${g.members.map(m=>`<li><a>${esc(m.name)} <span class="hint">${esc(m.kind)}</span></a></li>`).join('')}</ul>`+(g.member_of.length?`<p class="hint">Itself a member of ${g.member_of.map(m=>esc(m.name)).join(', ')}.</p>`:''):'<p class="hint">No members yet.</p>';
+async function editGroup(id){
+  let g,people;
+  try{[g,people]=await Promise.all([api('GET',`/groups/${id}`),api('GET','/principals')])}catch(e){return fail(e)}
+  const w=can(g,'write'),everyone=g.principal_id==='00000000-0000-0000-0000-000000000001';
+  const kinds={user:'Users',group:'Groups',role:'Roles'};
+  const opts=Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k&&p.id!==g.principal_id&&p.id!=='00000000-0000-0000-0000-000000000001').map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
+  const row=m=>`<tr data-id="${m.id}"><td>${esc(m.name)}</td><td class="hint">${esc(m.kind)}</td><td>${w?'<button type="button" class="rm" aria-label="Remove member">×</button>':''}</td></tr>`;
+  const p=openDialog(`<h2>${esc(g.kind==='role'?'Role':'Group')}</h2><label>Name<input name="name" value="${esc(g.name)}" maxlength="255" ${w&&!g.builtin?'required':'readonly'}></label>
+    ${everyone?'<p class="hint">Everyone has every user as a member, always. It takes no other members.</p>':`<table class="aces"><thead><tr><th>Member</th><th>Kind</th><th></th></tr></thead><tbody id="gm">${g.members.map(row).join('')}</tbody></table>
+    ${w?`<div class="row" style="margin-top:8px"><select id="gadd" aria-label="Member to add" style="flex:1">${opts}</select><button type="button" class="btn" id="gaddb">Add member</button></div>`:''}`}
+    <p class="hint">Members get every right that access policies give this ${esc(g.kind)}. Groups and roles can contain each other.${g.builtin?' This one is built in: it keeps its name and cannot be deleted.':''}</p>
+    ${can(g,'delete')&&!g.builtin?'<button type="button" class="btn" id="gdel">Delete this '+esc(g.kind)+'…</button>':''}`,f=>{
+      if(!w)return null;
+      const name=f.elements.name.value.trim();if(!name)throw new Error('A name cannot be empty.');
+      return everyone?{name}:{name,members:[...f.querySelectorAll('#gm tr')].map(tr=>tr.dataset.id)};
+    });
+  $('#dok').textContent=w?'Save':'Close';
+  if(w&&!everyone){
+    $('#gaddb').addEventListener('click',()=>{const sel=$('#gadd'),o=sel.selectedOptions[0];if(!o||$(`#gm tr[data-id="${o.value}"]`))return;$('#gm').insertAdjacentHTML('beforeend',row({id:o.value,name:o.textContent,kind:o.parentElement.label.toLowerCase().replace(/s$/,'')}))});
+    $('#gm').addEventListener('click',e=>{const b=e.target.closest('.rm');if(b)b.closest('tr').remove()});
+  }
+  $('#gdel')?.addEventListener('click',async()=>{
+    // The close event is asynchronous: let it fire before the dialog is reused.
+    await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});
+    const ok=await confirmBox(`Delete ${g.kind}`,`<p>Delete the ${esc(g.kind)} <b>${esc(g.name)}</b>?</p><p class="hint">Unlike removing an entry from a folder, this deletes the ${esc(g.kind)} itself: its members lose the rights it gave them, the policy entries naming it go, and it disappears from every tree.</p>`,'Delete');
+    if(ok)await act(()=>api('DELETE',`/groups/${id}`),'Deleted.');
+  });
+  const v=await p;if(!v)return;
+  await act(()=>api('PUT',`/groups/${id}`,v),'Saved.');
+}
+async function manageActions(){
+  try{S.actions=await api('GET','/actions')}catch(e){return fail(e)}
+  const w=S.me?.actions_rights?.includes('write');
+  const row=a=>`<tr data-name="${esc(a.name)}"${a.builtin?' data-builtin="1"':''}><td><code>${esc(a.name)}</code></td><td>${a.builtin||!w?esc(a.title):`<input data-f="title" value="${esc(a.title)}" maxlength="255" aria-label="Title">`}</td><td>${a.builtin||!w?esc(a.description):`<input data-f="description" value="${esc(a.description)}" aria-label="Description">`}</td><td>${a.builtin?'<span class="hint" title="Built in">🔒</span>':w?'<button type="button" class="rm" aria-label="Remove action">×</button>':''}</td></tr>`;
+  const p=openDialog(`<h2>Actions</h2><p class="hint">What an access policy entry can grant. The first four are built in. Add your own for scripts to check, such as <code>approve</code> in a workflow; the core does not act on them.</p>
+    <div style="overflow-x:auto"><table class="aces"><thead><tr><th>Name</th><th>Title</th><th>Description</th><th></th></tr></thead><tbody id="acts">${S.actions.map(row).join('')}</tbody></table></div>
+    ${w?'<div class="row" style="margin-top:10px"><input id="an" placeholder="name, e.g. approve" aria-label="New action name" style="width:auto;flex:1"><input id="at" placeholder="Title" aria-label="New action title" style="width:auto;flex:1"><button type="button" class="btn" id="aaddb">Add</button></div><p class="hint">A name is fixed once made: lower-case letters, digits and -. Removing an action takes it out of every policy.</p>':''}`,f=>{
+      if(!w)return null;
+      return[...f.querySelectorAll('#acts tr:not([data-builtin])')].map(tr=>({name:tr.dataset.name,title:tr.querySelector('[data-f=title]')?.value.trim()??'',description:tr.querySelector('[data-f=description]')?.value.trim()??''}));
+    });
+  $('#dok').textContent=w?'Save':'Close';
+  const before=new Map(S.actions.filter(a=>!a.builtin).map(a=>[a.name,a]));
+  if(w){
+    $('#aaddb').addEventListener('click',()=>{const n=$('#an').value.trim(),t=$('#at').value.trim();if(!/^[a-z][a-z0-9-]*$/.test(n)){$('#derr').textContent='The name starts with a letter and holds only a-z, 0-9 and -.';return}if(!t){$('#derr').textContent='Give the action a title.';return}if($(`#acts tr[data-name="${n}"]`)){$('#derr').textContent='That action exists.';return}$('#derr').textContent='';$('#acts').insertAdjacentHTML('beforeend',row({name:n,title:t,description:'',builtin:false}));$('#an').value=$('#at').value=''});
+    $('#acts').addEventListener('click',e=>{const b=e.target.closest('.rm');if(b)b.closest('tr').remove()});
+  }
+  const v=await p;if(!v)return;
+  await act(async()=>{
+    const now=new Map(v.map(a=>[a.name,a]));
+    for(const n of before.keys())if(!now.has(n))await api('DELETE',`/actions/${n}`);
+    for(const a of v){const b=before.get(a.name);if(!b)await api('POST','/actions',a);else if(b.title!==a.title||b.description!==a.description)await api('PUT',`/actions/${a.name}`,a)}
+    S.actions=await api('GET','/actions');
+  },'Actions saved.');
+}
+$('#actbtn').addEventListener('click',manageActions);
 async function changeAcl(target,id,cur){
   let acls;try{acls=await api('GET','/acls')}catch(e){return fail(e)}
   if(!acls.length)return toast('You may not read any access policy, so there is none you can choose.',true);
@@ -423,11 +488,11 @@ async function editAcl(id){
   try{[acl,people]=await Promise.all([api('GET',`/acls/${id}`),api('GET','/principals')])}catch(e){return fail(e)}
   const w=can(acl,'write'),kinds={group:'Groups',role:'Roles',user:'Users'};
   const opts=sel=>Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k).map(p=>`<option value="${p.id}"${p.id===sel?' selected':''}>${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
-  const row=a=>`<tr><td><select ${w?'':'disabled'}>${opts(a.principal_id)}</select></td>${RIGHTS.map(r=>`<td class="c"><input type="checkbox" data-r="${r}"${a.rights.includes(r)?' checked':''}${w?'':' disabled'} aria-label="${r}"></td>`).join('')}<td>${w?'<button type="button" class="rm" aria-label="Remove entry">×</button>':''}</td></tr>`;
+  const row=a=>`<tr><td><select ${w?'':'disabled'}>${opts(a.principal_id)}</select></td>${actionNames().map(r=>`<td class="c"><input type="checkbox" data-r="${r}"${a.rights.includes(r)?' checked':''}${w?'':' disabled'} aria-label="${r}"></td>`).join('')}<td>${w?'<button type="button" class="rm" aria-label="Remove entry">×</button>':''}</td></tr>`;
   const p=openDialog(`<h2>${w?'Edit':'View'} access policy</h2><label>Name<input name="name" value="${esc(acl.name)}" maxlength="255" ${w?'required':'readonly'}></label>
-    <table class="aces"><thead><tr><th>Who</th>${RIGHTS.map(r=>`<th class="c">${r[0].toUpperCase()+r.slice(1)}</th>`).join('')}<th></th></tr></thead><tbody id="ab">${acl.aces.map(row).join('')}</tbody></table>
+    <div style="overflow-x:auto"><table class="aces"><thead><tr><th>Who</th>${actionHead()}<th></th></tr></thead><tbody id="ab">${acl.aces.map(row).join('')}</tbody></table></div>
     ${w?'<button type="button" class="btn" id="aadd">Add entry</button>':''}
-    <p class="hint">Each entry gives a user, group or role rights on everything this policy controls. Read: see it (a folder: list it). Write: change it (a folder: add and remove things in it). Delete: remove it. Rights add up; there is no deny. This policy itself is controlled by <b>${esc(acl.acl_name)}</b>.</p>`,f=>{
+    <p class="hint">Each entry gives a user, group or role rights on everything this policy controls. Read: see it (a folder: list it). Write: change it (a folder: add and remove things in it). Delete: remove it. Change policy: put it under another policy. Hover a column for the others. Rights add up; there is no deny. This policy itself is controlled by <b>${esc(acl.acl_name)}</b>.</p>`,f=>{
       if(!w)return null;
       const aces=[...f.querySelectorAll('#ab tr')].map(tr=>({principal_id:tr.querySelector('select').value,rights:[...tr.querySelectorAll('[data-r]:checked')].map(c=>c.dataset.r)}));
       if(aces.some(a=>!a.rights.length))throw new Error('Every entry needs at least one right. Remove the entries without any.');
@@ -449,23 +514,25 @@ async function newFolder(){
   let n;try{n=await api('POST','/nodes',{parent_id:S.cur,name:'New folder'})}catch(e){return fail(e)}
   S.kids.delete(S.cur);await refresh();S.sel=new Set(['n:'+n.id]);S.anchor='n:'+n.id;render();startRename('n:'+n.id);
 }
-const TEMPLATES={note:'','workflow-definition':'def on_submit(data):\n    pass\n','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','form-data':'{}',acl:'','workflow-instance':'{}'};
+const TEMPLATES={note:'','workflow-definition':'def on_submit(data):\n    pass\n','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','form-data':'{}',acl:'',group:'',role:'','workflow-instance':'{}'};
 async function newItem(){
   const opts=Object.keys(TEMPLATES).map(t=>`<option value="${t}">${esc(tlabel(t))}</option>`).join('');
   const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
     const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='workflow-definition';
     if(!name)throw new Error('A name cannot be empty.');
     if(type==='acl')return{type,name,kind:'acl',content:[]};
+    if(type==='group'||type==='role')return{type,name,kind:'group',content:[]};
     let content=F.content.value;if(!text){try{content=JSON.parse(content||'null')}catch(x){throw new Error('The content is not valid JSON: '+x.message)}}
     return{type,name,kind:text?'text':'form',content};
   });
   $('#dok').textContent='Create';
-  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t];$('#nc').parentElement.hidden=t==='acl';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='note'||t==='workflow-definition'?'Stored as text.':'Stored as JSON form data.'};
+  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t];$('#nc').parentElement.hidden=!TEMPLATES[t]&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='note'||t==='workflow-definition'?'Stored as text.':'Stored as JSON form data.'};
   $('#nt').addEventListener('change',sync);sync();dlg.querySelector('[name=name]').focus();
   const v=await p;if(!v)return;
   let l;try{l=await api('POST',`/nodes/${S.cur}/objects`,v)}catch(e){return fail(e)}
   S.pendingSel='l:'+l.id;await refresh();
   if(v.kind==='acl')editAcl(l.object_id);
+  if(v.kind==='group')editGroup(l.object_id);
 }
 async function upload(target,files){
   if(!files.length)return;
@@ -602,6 +669,7 @@ document.addEventListener('drop',async e=>{
 /* ---------- start ---------- */
 window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id&&id!==S.cur)navigate(id)});
 async function loadMe(){
+  S.actions=await api('GET','/actions').catch(()=>[]);
   try{S.me=await api('GET','/me')}catch(e){if(S.user){S.user='';localStorage.removeItem(USER_KEY);S.me=await api('GET','/me').catch(()=>null)}}
   const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');
   $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');
