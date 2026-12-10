@@ -135,6 +135,10 @@ editor; a policy in the policy editor. Double click runs the first one you
 have the right for; the rest are buttons. A type without any shows the object
 as readable data, with a warning.
 
+A **filled form** is made by choosing the form definition it fills in. It then
+opens in that form: *Fill in* with write, *View* (answers shown, not editable)
+with read. The JSON editor and viewer remain as further buttons.
+
 **Groups and roles** are objects as well, filed in trees (the sample tree
 *People*) and protected by their own policy: read shows the members, write
 changes them, delete deletes the group. Groups and roles can contain each
@@ -223,6 +227,8 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT /api/types/{name}` `{title?, description?, actions?, openers?}` | Change a type; a built-in one only its actions |
 | `DELETE /api/types/{name}` | Remove a custom type no object has |
 | `PUT /api/objects/{id}/content` | Replace a text or form object's content; needs write |
+| `GET /api/objects?type=form-definition` | The objects of a type you may read |
+| `GET`, `PUT /api/objects/{id}/form` | The form definition a filled form fills in; `PUT {form_schema}` links one |
 | `GET /api/objects/{id}/rights` | The actions the acting user holds on an object |
 | `GET /api/groups/{id}` | A group or role (by its object id) with members |
 | `PUT /api/groups/{id}` `{name?, members?}` | Rename a group, replace its members |

@@ -52,6 +52,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/move", post(move_items))
         .route("/api/link", post(link_leaves))
         .route("/api/objects/{id}/content", get(content).put(put_content))
+        .route("/api/objects", get(list_objects))
+        .route("/api/objects/{id}/form", get(get_form).put(put_form))
         .route("/api/objects/{id}/placements", get(placements))
         .route("/api/me", get(me))
         .route("/api/actions", get(list_actions).post(create_action))
@@ -128,6 +130,9 @@ struct NewObject {
     /// `{principal_id, rights}` for an access policy, a list of principal
     /// ids for the members of a group.
     content: Value,
+    /// For form data: the form definition it fills in.
+    #[serde(default)]
+    form_schema: Option<Uuid>,
 }
 
 async fn list_trees(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
@@ -287,7 +292,11 @@ async fn add_object(
             ));
         }
     };
-    let leaf = tree::add_object(&s.db, &who, node_id, &b.object_type, &b.name, content).await?;
+    let mut leaf = tree::add_object(&s.db, &who, node_id, &b.object_type, &b.name, content).await?;
+    if let Some(schema) = b.form_schema {
+        tree::set_form_schema(&s.db, &who, leaf.object_id, schema).await?;
+        leaf.form_schema = Some(schema);
+    }
     Ok((StatusCode::CREATED, Json(leaf)))
 }
 
@@ -635,4 +644,46 @@ async fn group_users(
     Path(id): Path<Uuid>,
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(access::group_users(&s.db, id).await?))
+}
+
+#[derive(Deserialize)]
+struct TypeQuery {
+    #[serde(rename = "type")]
+    object_type: String,
+}
+
+/// The objects of a type the acting user may read: `?type=form-definition`.
+async fn list_objects(
+    State(s): State<AppState>,
+    who: Actor,
+    Query(q): Query<TypeQuery>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        tree::objects_of_type(&s.db, &who, &q.object_type).await?,
+    ))
+}
+
+/// The form definition (JSON Schema) a filled form fills in.
+async fn get_form(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(tree::form_of(&s.db, &who, id).await?))
+}
+
+#[derive(Deserialize)]
+struct FormLink {
+    form_schema: Uuid,
+}
+
+/// Links a filled form to its form definition.
+async fn put_form(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<FormLink>,
+) -> AppResult<StatusCode> {
+    tree::set_form_schema(&s.db, &who, id, b.form_schema).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

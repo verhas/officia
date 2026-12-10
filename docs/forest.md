@@ -233,6 +233,7 @@ the right the user needs on the object. `handler` names browser code:
 | `form-designer` | the form designer on the stored schema, saving back | form |
 | `form-preview` | the designer's *Try it* tab, without saving | form |
 | `text-editor`, `text-view` | text in an editor or read only | text |
+| `form-fill`, `form-view` | a filled form in the form it fills in: answers editable and saved back, or shown disabled | form data with `form_schema` |
 | `data-editor` | the JSON in an editor | form |
 | `data-view` | the data as labelled, nested values, with the raw JSON folded away | any |
 | `file-open`, `download` | the content in a tab, or as a download | file, blob |
@@ -244,6 +245,14 @@ When there is none, the object is shown with `data-view` and a warning that
 says why: the type is not defined, it has no opening actions, none fits, or the
 user lacks the rights. The built-in types come with opening actions;
 `PUT /api/types/{name}` with `openers` changes them.
+
+A filled form names the form definition it fills in with `form_schema`.
+`PUT /api/objects/{id}/form` `{form_schema}` sets it; it needs write on the
+data and read on the definition, which must have the type `form-definition`.
+`GET /api/objects/{id}/form` serves that definition to whoever may read the
+data: whoever may see the answers may see the questions. Filled forms open
+with *Fill in* (write) or *View* (read); data without a form falls through to
+the JSON editor and viewer.
 
 `PUT /api/objects/{id}/content` replaces the content of a text object (a JSON
 string) or a form object (any JSON). It needs write on the object.

@@ -200,9 +200,13 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         },
         "required": ["requested_by"], "additionalProperties": false
     }))).await?;
-    add(forms, "form-definition", "Offer", Content::Form(json!({
+    let offer_form = add(forms, "form-definition", "Offer", Content::Form(json!({
         "title": "Offer", "type": "object",
-        "properties": { "customer": { "title": "Customer", "type": "string" }, "total": { "title": "Total", "type": "number" } }
+        "properties": {
+            "customer": { "title": "Customer", "type": "string" },
+            "total": { "title": "Total", "type": "number", "multipleOf": 0.01, "x-ui": { "widget": "money", "currency": "EUR" } }
+        },
+        "required": ["customer"], "additionalProperties": false
     }))).await?;
     let acme_offer = add(
         offers,
@@ -218,6 +222,10 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         Content::Form(json!({ "customer": "Globex", "total": 5250.5 })),
     )
     .await?;
+    // The offers fill in the Offer form.
+    for o in [&acme_offer, &globex_offer] {
+        tree::set_form_schema(db, sys, o.object_id, offer_form.object_id).await?;
+    }
     let acme_contract = add(contracts, "file", "Framework contract ACME.txt", file("text/plain", "Framework contract between ACME Ltd and the Company.\nValid 2026-01-01 to 2027-12-31.\n")).await?;
     let invoice = add(invoices, "workflow-instance", "Invoice approval #1042", Content::Form(json!({ "workflow": "invoice-approval", "step": "manager", "invoice": "2026-1042", "amount": 3120 }))).await?;
     add(

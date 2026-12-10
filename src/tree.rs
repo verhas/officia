@@ -63,6 +63,7 @@ macro_rules! leaf_sql {
              case when v.ok then o.updated_at end as updated_at, \
              case when v.ok then o.acl_id end as object_acl_id, \
              case when v.ok then oa.name end as object_acl_name, \
+             case when v.ok then o.form_schema end as form_schema, \
              (select count(*) from leaves x where x.object_id = l.object_id and ",
             can!("x.acl_id", "read", $p),
             ") as link_count \
@@ -139,6 +140,8 @@ pub struct Leaf {
     pub updated_at: Option<OffsetDateTime>,
     pub object_acl_id: Option<Uuid>,
     pub object_acl_name: Option<String>,
+    /// For filled forms: the form definition the data fills in.
+    pub form_schema: Option<Uuid>,
     /// How many leaves the user can see, in any tree, point at the same object.
     pub link_count: i64,
     /// Path of the leaf's folder below the listed node, in deep listings.
@@ -639,6 +642,72 @@ pub async fn object_rights(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<
         Some(r) if has(&r, READ) => Ok(r),
         _ => Err(AppError::NotFound("no such object".into())),
     }
+}
+
+/// Links a filled form to the form definition it fills in. Needs write on
+/// the data and read on the definition.
+pub async fn set_form_schema(db: &PgPool, who: &Actor, id: Uuid, schema: Uuid) -> AppResult<()> {
+    need(&object_rights(db, who, id).await?, WRITE, "change this")?;
+    let kind: String = sqlx::query_scalar("select kind::text from objects where id = $1")
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+    if kind != "form" {
+        return Err(AppError::BadRequest(
+            "only form data can fill in a form".into(),
+        ));
+    }
+    object_rights(db, who, schema).await.map_err(|_| {
+        AppError::BadRequest("there is no such form definition you may read".into())
+    })?;
+    let ty: String = sqlx::query_scalar("select type from objects where id = $1")
+        .bind(schema)
+        .fetch_one(db)
+        .await?;
+    if ty != "form-definition" {
+        return Err(AppError::BadRequest(
+            "that object is not a form definition".into(),
+        ));
+    }
+    sqlx::query("update objects set form_schema = $2, updated_at = now() where id = $1")
+        .bind(id)
+        .bind(schema)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The form definition a filled form fills in. Reading the data is enough:
+/// whoever may see the answers may see the questions.
+pub async fn form_of(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<serde_json::Value> {
+    object_rights(db, who, id).await?;
+    let v: Option<Option<serde_json::Value>> = sqlx::query_scalar(
+        "select d.form_data from objects o join objects d on d.id = o.form_schema where o.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    v.flatten()
+        .ok_or_else(|| AppError::NotFound("this object fills in no form".into()))
+}
+
+/// The objects of one type the actor may read, to choose from.
+pub async fn objects_of_type(db: &PgPool, who: &Actor, ty: &str) -> AppResult<Vec<ObjectRef>> {
+    Ok(sqlx::query_as(concat!(
+        "select x.id, x.name from objects x where x.type = $1 and ",
+        can!("x.acl_id", "read", "$2"),
+        " order by lower(x.name), x.name, x.id"
+    ))
+    .bind(ty)
+    .bind(who.p())
+    .fetch_all(db)
+    .await?)
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ObjectRef {
+    pub id: Uuid,
+    pub name: String,
 }
 
 /// Replaces the content of a text or form object. Needs write on the object.
@@ -1588,6 +1657,57 @@ mod tests {
         let anna = id("anna").await;
         assert!(matches!(
             access::group_users(&db, anna).await,
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn filled_forms_know_their_form(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let anna = as_user(&db, "anna").await;
+        let defs = objects_of_type(&db, &anna, "form-definition")
+            .await
+            .unwrap();
+        assert_eq!(names(&defs, |d| &d.name), ["Offer", "Purchase request"]);
+        let offer = defs[0].id;
+
+        // The seeded offers fill in Offer; their form is served with them.
+        let company = tree_root(&db, &anna, "Company").await;
+        let ls = leaves(&db, &anna, company, true).await.unwrap();
+        let acme = ls.iter().find(|l| l.name == "Offer ACME 2026-114").unwrap();
+        assert_eq!(acme.form_schema, Some(offer));
+        let form = form_of(&db, &anna, acme.object_id).await.unwrap();
+        assert_eq!(form["title"], "Offer");
+
+        // Only form data fills in a form, and only a form definition is one.
+        let root = tree_root(&db, &admin, "Company").await;
+        let n = note(&db, root, "Memo").await;
+        assert!(matches!(
+            set_form_schema(&db, &admin, n.object_id, offer).await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            set_form_schema(&db, &admin, acme.object_id, n.object_id).await,
+            Err(AppError::BadRequest(_))
+        ));
+        let f = add_object(
+            &db,
+            &admin,
+            root,
+            "form-data",
+            "Loose",
+            Content::Form(serde_json::json!({})),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            form_of(&db, &admin, f.object_id).await,
+            Err(AppError::NotFound(_))
+        ));
+        // A definition someone cannot read is refused as if it did not exist.
+        assert!(matches!(
+            set_form_schema(&db, &anna, acme.object_id, f.object_id).await,
             Err(AppError::BadRequest(_))
         ));
     }

@@ -372,11 +372,15 @@ $('#info').addEventListener('click',e=>{
    shown as data with a warning that says why. */
 const contentUrl=it=>`/api/objects/${it.object_id}/content`;
 const designer=(it,q='')=>window.open(`/form-designer/?object=${it.object_id}${q}`,'_blank');
+const formPage=(it,mode)=>window.open(`/form-designer/?data=${it.object_id}&mode=${mode}`,'_blank');
 const HANDLERS={
   'acl-editor':{kinds:['acl'],run:(it,o)=>editAcl(it.object_id,o.mode==='read')},
   'group-editor':{kinds:['principal'],run:(it,o)=>editGroup(it.object_id,o.mode==='read')},
   'form-designer':{kinds:['form'],tab:true,run:it=>designer(it)},
   'form-preview':{kinds:['form'],tab:true,run:it=>designer(it,'&tab=try&readonly=1')},
+  // Filled forms open in the form they fill in; without one, these do not fit.
+  'form-fill':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>formPage(it,'edit')},
+  'form-view':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>formPage(it,'view')},
   'text-editor':{kinds:['text'],run:it=>editText(it,true)},
   'text-view':{kinds:['text'],run:it=>editText(it,false)},
   'data-editor':{kinds:['form'],run:it=>editData(it)},
@@ -386,7 +390,7 @@ const HANDLERS={
 };
 function openers(it){
   const t=(S.types||[]).find(x=>x.name===it.object_type),all=t?.openers||[];
-  const fits=o=>{const h=HANDLERS[o.handler];return h&&(!h.kinds||h.kinds.includes(it.kind))};
+  const fits=o=>{const h=HANDLERS[o.handler];return h&&(!h.kinds||h.kinds.includes(it.kind))&&(!h.needs||h.needs(it))};
   const usable=all.filter(o=>fits(o)&&can({rights:it.object_rights},o.mode));
   let warn='';
   if(!t)warn=`This object has the type “${it.object_type}”, which is not defined. It is shown as stored data.`;
@@ -580,7 +584,7 @@ async function manageActions(){
   },'Actions saved.');
 }
 $('#actbtn').addEventListener('click',manageActions);
-const HANDLER_INFO={'form-designer':'Form designer','form-preview':'Form preview','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
+const HANDLER_INFO={'form-designer':'Form designer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
 async function manageTypes(){
   try{[S.types,S.actions]=await Promise.all([api('GET','/types'),api('GET','/actions')])}catch(e){return fail(e)}
   const w=S.me?.actions_rights?.includes('write');
@@ -686,22 +690,34 @@ const TEMPLATES={note:'','workflow-definition':'def on_submit(data):\n    pass\n
 async function newItem(){
   const names=[...new Set([...Object.keys(TEMPLATES),...(S.types||[]).map(t=>t.name).filter(t=>t!=='file')])];
   const opts=names.map(t=>`<option value="${esc(t)}">${esc(tlabel(t))}</option>`).join('');
-  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
+  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden>Form it fills in<select name="form" id="nf"></select></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
     const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='workflow-definition';
     if(!name)throw new Error('A name cannot be empty.');
     if(type==='acl')return{type,name,kind:'acl',content:[]};
     if(type==='group'||type==='role')return{type,name,kind:'group',content:[]};
+    if(type==='form-data'&&F.form.value)return{type,name,kind:'form',content:{},form_schema:F.form.value};
     let content=F.content.value;if(!text){try{content=JSON.parse(content||'null')}catch(x){throw new Error('The content is not valid JSON: '+x.message)}}
     return{type,name,kind:text?'text':'form',content};
   });
   $('#dok').textContent='Create';
   const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='note'||t==='workflow-definition'?'Stored as text.':'Stored as JSON form data.'};
-  $('#nt').addEventListener('change',sync);sync();dlg.querySelector('[name=name]').focus();
+  // Filled forms pick the form definition they fill in; with none, raw JSON.
+  let defs=null;
+  const syncForm=async()=>{
+    const isData=$('#nt').value==='form-data';$('#nfl').hidden=!isData;if(!isData)return;
+    if(!defs){$('#nf').innerHTML='<option value="">Loading…</option>';defs=await api('GET','/objects?type=form-definition').catch(()=>[]);
+      $('#nf').innerHTML=defs.map(d=>`<option value="${d.id}">${esc(d.name)}</option>`).join('')+'<option value="">No form: enter JSON</option>'}
+    const raw=!$('#nf').value;$('#nc').parentElement.hidden=!raw;
+    $('#nh').textContent=raw?'Stored as JSON form data, with no form to fill it in.':'An empty filled form. It opens in its form next.';
+  };
+  $('#nf').addEventListener('change',syncForm);
+  $('#nt').addEventListener('change',()=>{sync();syncForm()});sync();syncForm();dlg.querySelector('[name=name]').focus();
   const v=await p;if(!v)return;
   let l;try{l=await api('POST',`/nodes/${S.cur}/objects`,v)}catch(e){return fail(e)}
   S.pendingSel='l:'+l.id;await refresh();
   if(v.kind==='acl')editAcl(l.object_id);
   if(v.kind==='group')editGroup(l.object_id);
+  if(v.form_schema)openItem(l);
 }
 async function upload(target,files){
   if(!files.length)return;

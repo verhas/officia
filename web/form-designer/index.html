@@ -30,6 +30,8 @@ h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02e
 .btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;font-weight:500}
 .btn:hover{border-color:var(--mag)}
 .btn:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+.datamode .tabs,.datamode #undo,.datamode #redo,.datamode #blank,.datamode #example,.datamode #osave,.datamode .side,.datamode .sample{display:none!important}
+.datamode #try{grid-template-columns:minmax(0,820px)!important;justify-content:center}
 .objinfo{color:#c9d3f0;font-size:14px;align-self:center;margin-right:4px}
 .top .btn.pri{background:var(--mag,#d6266e);border-color:transparent}
 .top .btn{background:transparent;color:#fff;border-color:#3a5294}
@@ -295,14 +297,17 @@ let pvData={},pvChecked=false;
    the user chosen in the tree browser. Without it, it is a scratch pad kept
    in this browser. */
 const Q=new URLSearchParams(location.search),OBJ=Q.get('object'),RO=Q.get('readonly')==='1';
+/* With ?data=<id>, the page is a filled form: the form it fills in, with the
+   stored answers, to edit (&mode=edit) or to view. */
+const DATA=Q.get('data');let EDIT=Q.get('mode')==='edit',savedData='';
 let savedJson='',canWrite=false;
 const oapi=async(method,path,body)=>{const u=localStorage.getItem('officia.user'),h=body!==undefined?{'content-type':'application/json'}:{};if(u)h['x-officia-user']=u;const r=await fetch('/api'+path,{method,headers:h,body:body!==undefined?JSON.stringify(body):undefined});const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}if(!r.ok)throw new Error(d?.error||t||r.statusText);return d};
-if(!OBJ){try{const s=JSON.parse(localStorage.getItem(KEY)||'null');if(s&&s.model)model=s.model,tab=s.tab||'design'}catch(e){}}
-else{model=blank();tab=Q.get('tab')||'design'}
+if(!OBJ&&!DATA){try{const s=JSON.parse(localStorage.getItem(KEY)||'null');if(s&&s.model)model=s.model,tab=s.tab||'design'}catch(e){}}
+else{model=blank();tab=DATA?'try':Q.get('tab')||'design'}
 if(!model){model=example();sel=null}
 window.claude?.hot?.snapshot?.(()=>({model,tab}));
 
-function save(){if(OBJ){markDirty();return}try{localStorage.setItem(KEY,JSON.stringify({model,tab}))}catch(e){}}
+function save(){if(DATA)return;if(OBJ){markDirty();return}try{localStorage.setItem(KEY,JSON.stringify({model,tab}))}catch(e){}}
 function commit(key){const now=Date.now();if(!(key&&key===lastKey&&now-lastT<1500)){hist.push(JSON.stringify(model));if(hist.length>120)hist.shift();fut=[]}lastKey=key||'';lastT=now}
 function undo(){if(!hist.length)return;fut.push(JSON.stringify(model));model=JSON.parse(hist.pop());lastKey='';after(true)}
 function redo(){if(!fut.length)return;hist.push(JSON.stringify(model));model=JSON.parse(fut.pop());lastKey='';after(true)}
@@ -607,8 +612,13 @@ function q(f,p){
   }
 }
 function renderTry(keep){
-  if(!keep){pvData=seed(model.fields,{});pvChecked=false}
+  if(!keep&&!DATA){pvData=seed(model.fields,{});pvChecked=false}
   $('#pv').innerHTML=`<div class="phead" style="cursor:default"><h2>${esc(model.title)}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div><form id="pvform" novalidate>${model.fields.map(f=>q(f,f.key)).join('')||'<p class="empty">Add fields on the Design tab first.</p>'}<div class="ch"><button class="btn pri" type="submit">Check and submit</button><button class="btn" type="button" data-act="reset">Clear</button></div><p class="status" id="pvstatus" role="status"></p></form><p class="sample">Attachment choices are sample objects.</p>`;
+  if(DATA){
+    const ch=$('#pv .ch');
+    if(EDIT)ch.innerHTML='<button class="btn pri" type="submit">Check and save</button>';
+    else{ch.innerHTML=canWrite?`<a class="btn pri" href="?data=${encodeURIComponent(DATA)}&mode=edit">Edit</a>`:'';$('#pv').querySelectorAll('#pvform input,#pvform select,#pvform textarea,#pvform button').forEach(x=>x.disabled=true)}
+  }
   showData();if(pvChecked)runCheck();
 }
 function check(fields,obj,base,errs){
@@ -659,7 +669,8 @@ pv.addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(!a)ret
   if(a.dataset.act==='delrow'){getAt(pvData,p).splice(+a.dataset.i,1);renderTry(true)}
   if(a.dataset.act==='reset')renderTry(false);
 });
-pv.addEventListener('submit',e=>{e.preventDefault();pvChecked=true;const n=runCheck();if(n){const b=pv.querySelector('[aria-invalid=true]');b&&b.focus()}});
+pv.addEventListener('submit',async e=>{e.preventDefault();pvChecked=true;const n=runCheck();if(n){const b=pv.querySelector('[aria-invalid=true]');b&&b.focus();return}
+  if(DATA&&EDIT){const st=$('#pvstatus');try{await oapi('PUT',`/objects/${DATA}/content`,pvData);savedData=JSON.stringify(pvData);st.className='status okk';st.textContent='Saved.'}catch(x){st.className='status no';st.textContent='Not saved: '+x.message}}});
 function fieldByPath(p){let list=model.fields,f=null;for(const k of p.split('/')){if(/^\d+$/.test(k))continue;f=list.find(x=>x.key===k);list=f?.children||[]}return f}
 
 /* ---------- json ---------- */
@@ -680,7 +691,20 @@ $('#toastundo').addEventListener('click',()=>{undo();$('#toast').classList.remov
 const mq=matchMedia('(max-width:900px)');mq.addEventListener?.('change',()=>renderSpec());
 
 const start=()=>{if(!model.fields.length&&!sel)sel='form';else if(!sel&&model.fields[5])sel=model.fields[5].id;sheetOpen=!mq.matches;setTab(tab)};
-const boot=d=>{if(OBJ)return loadObject();if(d&&d.model){model=d.model;tab=d.tab||tab}start()};
+const boot=d=>{if(DATA)return loadData();if(OBJ)return loadObject();if(d&&d.model){model=d.model;tab=d.tab||tab}start()};
+async function loadData(){
+  document.body.classList.add('datamode');document.querySelector('.top h1').textContent='Form';$('#objinfo').hidden=false;$('#objinfo').textContent='Loading…';
+  try{
+    const [form,data,rights]=await Promise.all([oapi('GET',`/objects/${DATA}/form`),oapi('GET',`/objects/${DATA}/content`),oapi('GET',`/objects/${DATA}/rights`)]);
+    canWrite=rights.includes('write');EDIT=EDIT&&canWrite;
+    model={title:form?.title||'Form',description:form?.description||'',fields:form?.properties?fieldsFrom(form):[]};
+    pvData=Object.assign(seed(model.fields,{}),data&&typeof data==='object'&&!Array.isArray(data)?data:{});
+    savedData=JSON.stringify(pvData);
+    $('#objinfo').textContent=EDIT?'Filling in the form':'Viewing the form'+(canWrite?'':' (read only)');
+    document.title=model.title+(EDIT?' · Fill in':' · View');
+  }catch(e){$('#objinfo').textContent='Could not open the filled form: '+e.message;model=blank()}
+  tab='try';sel=null;setTab('try');
+}
 function markDirty(){if(!OBJ)return;const dirty=canWrite&&JSON.stringify(toSchema())!==savedJson;$('#osave').disabled=!dirty;$('#osave').textContent=dirty?'Save':'Saved'}
 async function loadObject(){
   $('#blank').hidden=$('#example').hidden=true;$('#objinfo').hidden=false;$('#objinfo').textContent='Loading…';
@@ -697,7 +721,7 @@ async function loadObject(){
   start();markDirty();
 }
 $('#osave').addEventListener('click',async()=>{try{const sch=toSchema();await oapi('PUT',`/objects/${OBJ}/content`,sch);savedJson=JSON.stringify(sch);markDirty();toast('Saved to the form definition.')}catch(e){toast('Not saved: '+e.message)}});
-addEventListener('beforeunload',e=>{if(OBJ&&canWrite&&JSON.stringify(toSchema())!==savedJson){e.preventDefault();e.returnValue=''}});
+addEventListener('beforeunload',e=>{if(DATA&&EDIT&&JSON.stringify(pvData)!==savedData){e.preventDefault();e.returnValue='';return}if(OBJ&&canWrite&&JSON.stringify(toSchema())!==savedJson){e.preventDefault();e.returnValue=''}});
 window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data??{});
 }
 </script>
