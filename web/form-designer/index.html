@@ -235,11 +235,21 @@ const KINDS={
   number:{n:'Number',g:'1.5'},integer:{n:'Whole number',g:'123'},money:{n:'Amount',g:'€'},
   date:{n:'Date',g:'31'},datetime:{n:'Date and time',g:'9:00'},boolean:{n:'Yes / no',g:'✓'+VS},
   choice:{n:'Pick one',g:'◉'+VS},multi:{n:'Pick several',g:'☑'+VS},
+  person:{n:'Person',g:'👤'+VS},people:{n:'People',g:'👥'+VS},
   attachment:{n:'Attachment',g:'⎘'+VS},group:{n:'Section',g:'▭'+VS},table:{n:'Table',g:'▦'+VS}
 };
-const GROUPS=[['Text',['text','textarea','email','phone','url']],['Numbers',['number','integer','money']],['Dates and choices',['date','datetime','boolean','choice','multi']],['Structure',['attachment','group','table']]];
+const GROUPS=[['Text',['text','textarea','email','phone','url']],['Numbers',['number','integer','money']],['Dates and choices',['date','datetime','boolean','choice','multi']],['People',['person','people']],['Structure',['attachment','group','table']]];
 const OBJT=[['file','File'],['blob','Binary object'],['text','Text'],['form','Form data']];
 const PATS=[['','Any text'],['^[0-9]*$','Digits only'],['^[A-Z0-9-]*$','Capital letters, digits and dashes'],['custom','Custom pattern']];
+/* Person fields pick users from a group or role. The designer is served by
+   Officia, so it asks the server for the groups and their users; Everyone
+   offers every user. */
+const EVERYONE='00000000-0000-0000-0000-000000000001';
+const PEOPLE={groups:null,users:new Map(),failed:''};
+const papi=async path=>{const u=localStorage.getItem('officia.user'),h={};if(u)h['x-officia-user']=u;const r=await fetch('/api'+path,{headers:h});const t=await r.text();let d=null;try{d=JSON.parse(t)}catch(e){}if(!r.ok)throw new Error(d?.error||t||r.statusText);return d};
+function loadGroups(){if(PEOPLE.groups||PEOPLE.loading)return;PEOPLE.loading=true;papi('/principals').then(p=>{PEOPLE.groups=p.filter(x=>x.kind!=='user')},e=>{PEOPLE.failed=e.message;PEOPLE.groups=[]}).finally(()=>{PEOPLE.loading=false;after(true)})}
+function usersOf(g){if(PEOPLE.users.has(g))return PEOPLE.users.get(g);PEOPLE.users.set(g,null);papi(`/principals/${g}/users`).then(u=>PEOPLE.users.set(g,u),e=>PEOPLE.users.set(g,{error:e.message})).finally(()=>{if(tab==='try')renderTry(true)});return null}
+const groupName=g=>PEOPLE.groups?.find(x=>x.id===g)?.name||(g===EVERYONE?'Everyone':'');
 const SAMPLE_OBJ=[{id:'obj_8812',name:'Quote ACME 2291.pdf',t:'file'},{id:'obj_8820',name:'Framework contract 2026',t:'text'},{id:'obj_8831',name:'Delivery photo.jpg',t:'blob'},{id:'obj_8840',name:'Vendor onboarding (form)',t:'form'}];
 
 const slug=s=>{let k=String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');if(!k)k='field';if(/^[0-9]/.test(k))k='f_'+k;return k.slice(0,40)};
@@ -256,6 +266,7 @@ function mk(kind,label,extra={}){
   if(kind==='money')f.currency='EUR';
   if(kind==='number')f.decimals='2';
   if(kind==='attachment')f.objTypes=['file'];
+  if(kind==='person'||kind==='people')f.group=EVERYONE;
   if(kind==='group'||kind==='table')f.children=[];
   return Object.assign(f,extra);
 }
@@ -326,6 +337,7 @@ function problems(f){
   if(f.children&&!f.children.length)p.push(f.kind==='table'?'Add at least one column to the table.':'This section has no fields yet.');
   if(f.pattern){try{new RegExp(f.pattern,'u')}catch(e){p.push('The custom pattern is not a valid regular expression.')}}
   if(f.kind==='attachment'&&!f.objTypes.length)p.push('Allow at least one kind of object.');
+  if((f.kind==='person'||f.kind==='people')&&PEOPLE.groups&&!PEOPLE.failed&&!groupName(f.group))p.push('The group to pick from no longer exists. Choose another.');
   return p;
 }
 
@@ -354,11 +366,13 @@ function fieldSchema(f){
     case 'datetime':s.type='string';s.format='date-time';break;
     case 'choice':s.type='string';s.oneOf=choices();ui.widget=f.widget;break;
     case 'multi':s.type='array';s.items={type:'string',oneOf:choices()};s.uniqueItems=true;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='checkboxes';break;
+    case 'person':s.type='string';s.format='x-user-ref';s['x-group']=f.group;ui.widget='person';break;
+    case 'people':s.type='array';s.items={type:'string',format:'x-user-ref'};s.uniqueItems=true;s['x-group']=f.group;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='people';break;
     case 'attachment':s.type='string';s.format='x-object-ref';s['x-object-types']=[...f.objTypes];ui.widget='attachment';break;
     case 'group':if(f.repeat){s.type='array';s.items=objSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems))}else Object.assign(s,objSchema(f.children));ui.widget='section';break;
     case 'table':s.type='array';s.items=objSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='table';break;
   }
-  if(f.def!==undefined&&f.def!==''){if(f.kind==='boolean')s.default=!!f.def;else if(['integer','number','money'].includes(f.kind)){if(num(f.def)!==undefined)s.default=+f.def}else if(f.kind!=='multi')s.default=f.def}
+  if(f.def!==undefined&&f.def!==''){if(f.kind==='boolean')s.default=!!f.def;else if(['integer','number','money'].includes(f.kind)){if(num(f.def)!==undefined)s.default=+f.def}else if(!['multi','person','people'].includes(f.kind))s.default=f.def}
   if(f.placeholder)ui.placeholder=f.placeholder;
   if(Object.keys(ui).length)s['x-ui']=ui;
   return s;
@@ -371,6 +385,8 @@ function fieldFrom(key,p,req){
   const ui=p['x-ui']||{},w=ui.widget,it=p.items||{};let kind;
   if(w==='textarea'||w==='money'||w==='phone'||w==='attachment')kind=w;
   else if(p.format==='x-object-ref')kind='attachment';
+  else if(w==='person'||p.format==='x-user-ref')kind='person';
+  else if(w==='people'||(p.type==='array'&&it.format==='x-user-ref'))kind='people';
   else if(p.type==='object'||(p.type==='array'&&w==='section'))kind='group';
   else if(p.type==='array')kind=it.type!=='object'?'multi':Object.values(it.properties||{}).some(x=>[].concat(x?.type).some(t=>t==='object'||t==='array'))?'group':'table';
   else if(p.type==='boolean')kind='boolean';
@@ -388,6 +404,7 @@ function fieldFrom(key,p,req){
   if(kind==='number')f.decimals=p.multipleOf?String(Math.max(0,Math.round(-Math.log10(p.multipleOf)))):'';
   if(kind==='money')f.currency=ui.currency||'EUR';
   if(kind==='attachment')f.objTypes=p['x-object-types']||['file'];
+  if(kind==='person'||kind==='people')f.group=p['x-group']||EVERYONE;
   if(kind==='group'){f.repeat=p.type==='array';f.children=fieldsFrom(f.repeat?it:p)}
   if(kind==='table')f.children=fieldsFrom(it);
   if(p.default!==undefined)f.def=kind==='boolean'?!!p.default:String(p.default);
@@ -409,6 +426,8 @@ function mock(f){
     case 'money':return`<div class="mock">${ph||'0.00'} ${esc(f.currency)}</div>`;
     case 'date':return`<div class="mock">${ph||'yyyy-mm-dd'}</div>`;
     case 'datetime':return`<div class="mock">${ph||'yyyy-mm-dd hh:mm'}</div>`;
+    case 'person':loadGroups();return`<div class="mock">👤${VS} Choose one person from ${esc(groupName(f.group)||'…')} ▾</div>`;
+    case 'people':loadGroups();return`<div class="mock">👥${VS} Choose people from ${esc(groupName(f.group)||'…')}</div>`;
     case 'attachment':return`<div class="mock">⎘${VS} Choose ${f.objTypes.map(t=>OBJT.find(o=>o[0]===t)[1].toLowerCase()).join(' or ')||'object'}…</div>`;
     case 'group':return f.repeat?`<p class="help">Repeats ${rng(f)}</p>`:'';
     case 'table':return num(f.minItems)!==undefined||num(f.maxItems)!==undefined?`<p class="help">Rows: ${rng(f).replace(' times','').replace(' time','')}</p>`:'';
@@ -442,8 +461,8 @@ function renderSpec(){
   const f=r.f,k=f.kind;let h=`${close}<h2>${esc(kname(f))}</h2>`;
   h+=selp('kind','Field type',k,Object.keys(KINDS).filter(x=>(x==='group'||x==='table')===(k==='group'||k==='table')).map(x=>[x,KINDS[x].n]));
   h+=inp('label','Label',f.label)+`<label class="fld"><span>Help text</span><input id="pp_help" data-prop="help" value="${esc(f.help)}"><small>A short hint shown under the field.</small></label>`;
-  h+=chk('required',k==='table'?'At least one row is required':k==='group'?(f.repeat?'At least one is required':'Required'):k==='multi'?'At least one must be picked':k==='boolean'?'Must be answered':'Required',f.required);
-  if(!['boolean','group','table','multi','attachment'].includes(k)&&!(k==='choice'&&f.widget==='radio'))h+=inp('placeholder','Placeholder',f.placeholder,'placeholder="Grey example text inside the box"');
+  h+=chk('required',k==='table'?'At least one row is required':k==='group'?(f.repeat?'At least one is required':'Required'):k==='multi'||k==='people'?'At least one must be picked':k==='boolean'?'Must be answered':'Required',f.required);
+  if(!['boolean','group','table','multi','attachment','person','people'].includes(k)&&!(k==='choice'&&f.widget==='radio'))h+=inp('placeholder','Placeholder',f.placeholder,'placeholder="Grey example text inside the box"');
   if(k==='text'||k==='textarea'){
     const preset=PATS.some(p=>p[0]===(f.pattern||''))?(f.pattern||''):'custom';
     h+=`<div class="sec"><h3>Length and format</h3><div class="row2">${nump('minLength','Fewest characters',f.minLength)}${nump('maxLength','Most characters',f.maxLength)}</div>`;
@@ -469,6 +488,13 @@ function renderSpec(){
   if(k==='table')h+=`<div class="sec"><h3>Rows</h3><div class="row2">${nump('minItems','At least',f.minItems)}${nump('maxItems','At most',f.maxItems)}</div></div>`;
   if(k==='attachment')h+=`<div class="sec"><h3>What can be attached</h3>${OBJT.map(([t,l])=>`<label class="chk"><input type="checkbox" id="pp_ot_${t}" data-objt="${t}" ${f.objTypes.includes(t)?'checked':''}><span>${l}</span></label>`).join('')}<p class="help">The form stores a reference to an object already in the system.</p></div>`;
   if(k==='boolean')h+=`<div class="sec"><h3>Starting value</h3>${chk('def','Ticked when the form opens',f.def)}</div>`;
+  if(k==='person'||k==='people'){
+    loadGroups();
+    const gs=PEOPLE.groups||[],cur=gs.some(x=>x.id===f.group)?[]:[[f.group,groupName(f.group)||'(missing group)']];
+    h+=`<div class="sec"><h3>Who can be chosen</h3>`+(PEOPLE.groups?selp('group','From group or role',f.group,[...cur,...gs.filter(x=>x.kind==='group').map(x=>[x.id,x.name]),...gs.filter(x=>x.kind==='role').map(x=>[x.id,x.name+' (role)'])]):'<p class="help">Loading the groups…</p>')+(PEOPLE.failed?`<p class="help">Could not load the groups: ${esc(PEOPLE.failed)}</p>`:'')+`<p class="help">${k==='person'?'One user':'Any number of users'} from this group, including members of groups inside it. Everyone offers every user. The form stores user ids.</p>`;
+    if(k==='people')h+=`<div class="row2">${nump('minItems','Pick at least',f.minItems)}${nump('maxItems','Pick at most',f.maxItems)}</div>`;
+    h+='</div>';
+  }
   else if(!['group','table','multi','attachment'].includes(k)){
     const t={date:'date',datetime:'datetime-local'}[k]||'text';
     h+=`<div class="sec"><h3>Starting value</h3>`+(k==='choice'?selp('def','Pre-selected option',f.def||'',[['','None'],...f.options.map(o=>[o.v,o.l])]):inp('def','Value when the form opens',f.def,`type="${t}"`))+'</div>';
@@ -511,7 +537,7 @@ spec.addEventListener('input',e=>{
   if(el.dataset.optv!==undefined){commit('optv'+sel+el.dataset.optv);f.options[+el.dataset.optv].v=el.value.trim();refreshWarn();after(false);return}
   if(el.dataset.objt){commit();const t=el.dataset.objt;f.objTypes=el.checked?[...f.objTypes,t]:f.objTypes.filter(x=>x!==t);refreshWarn();after(false);return}
   const p=el.dataset.prop;if(!p)return;
-  if(p==='kind'){if(el.value==='table'&&f.children.some(c=>c.children)){toast('Move the inner sections or tables out first: a table can only hold simple fields.');el.value=k0(f);return}commit();const n=mk(el.value,f.label);for(const k of ['id','label','key','help','required','placeholder','children','minItems','maxItems'])if(f[k]!==undefined)n[k]=f[k];if(f.kind==='table'&&n.kind==='group')n.repeat=true;if(f.options&&n.options)n.options=f.options;r.list[r.list.indexOf(f)]=n;after(true);return}
+  if(p==='kind'){if(el.value==='table'&&f.children.some(c=>c.children)){toast('Move the inner sections or tables out first: a table can only hold simple fields.');el.value=k0(f);return}commit();const n=mk(el.value,f.label);for(const k of ['id','label','key','help','required','placeholder','children','minItems','maxItems','group'])if(f[k]!==undefined)n[k]=f[k];if(f.kind==='table'&&n.kind==='group')n.repeat=true;if(f.options&&n.options)n.options=f.options;r.list[r.list.indexOf(f)]=n;after(true);return}
   if(p==='preset'){commit();if(el.value==='custom'){f._custom=true}else{f._custom=false;f.pattern=el.value}renderSpec();after(false);return}
   if(p==='widget'||p==='decimals'||p==='required'||p==='repeat'){commit();f[p]=el.type==='checkbox'?el.checked:el.value;after(true);return}
   commit(p+sel);
@@ -566,6 +592,12 @@ function q(f,p){
     case 'choice':if(f.widget==='radio')return`<fieldset class="q" style="border:0;padding:0"><legend style="font:600 16px 'Red Hat Text',sans-serif;padding:0">${esc(f.label)}${req}</legend>${hp}<div class="opts">${f.options.map((o,i)=>`<label><input type="radio" name="${id}" id="${id}_${i}" data-p="${esc(p)}" data-k="choice" value="${esc(o.v)}" ${v===o.v?'checked':''}>${esc(o.l)}</label>`).join('')}</div>${err}</fieldset>`;
       return`<div class="q">${lab}${hp}<select ${at}><option value="">${esc(f.placeholder||'Choose…')}</option>${f.options.map(o=>`<option value="${esc(o.v)}" ${v===o.v?'selected':''}>${esc(o.l)}</option>`).join('')}</select>${err}</div>`;
     case 'multi':return`<fieldset class="q" style="border:0;padding:0"><legend style="font:600 16px 'Red Hat Text',sans-serif;padding:0">${esc(f.label)}${req}</legend>${hp}<div class="opts">${f.options.map((o,i)=>`<label><input type="checkbox" id="${id}_${i}" data-p="${esc(p)}" data-k="multi" value="${esc(o.v)}" ${(v||[]).includes(o.v)?'checked':''}>${esc(o.l)}</label>`).join('')}</div>${err}</fieldset>`;
+    case 'person':case 'people':{const u=usersOf(f.group);
+      if(!u)return`<div class="q">${lab}${hp}<p class="help">Loading the people…</p></div>`;
+      if(u.error)return`<div class="q">${lab}${hp}<p class="help">Could not load the people: ${esc(u.error)}</p></div>`;
+      if(!u.length)return`<div class="q">${lab}${hp}<p class="help">Nobody is in ${esc(groupName(f.group)||'this group')} yet.</p>${err}</div>`;
+      if(f.kind==='person')return`<div class="q">${lab}${hp}<select ${at}><option value="">${esc(f.placeholder||'Choose a person…')}</option>${u.map(x=>`<option value="${x.id}" ${v===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>${err}</div>`;
+      return`<fieldset class="q" style="border:0;padding:0"><legend style="font:600 16px 'Red Hat Text',sans-serif;padding:0">${esc(f.label)}${req}</legend>${hp}<div class="opts">${u.map((x,i)=>`<label><input type="checkbox" id="${id}_${i}" data-p="${esc(p)}" data-k="multi" value="${x.id}" ${(v||[]).includes(x.id)?'checked':''}>${esc(x.name)}</label>`).join('')}</div>${err}</fieldset>`}
     case 'attachment':{const ok=SAMPLE_OBJ.filter(o=>f.objTypes.includes(o.t));return`<div class="q">${lab}${hp}<select ${at}><option value="">Nothing attached</option>${ok.map(o=>`<option value="${o.id}" ${v===o.id?'selected':''}>${esc(o.name)}</option>`).join('')}</select>${err}</div>`}
     case 'money':return`<div class="q">${lab}${hp}<div class="unit"><input ${at}${ph} inputmode="decimal" value="${esc(v)}"><span>${esc(f.currency)}</span></div>${err}</div>`;
     case 'integer':case 'number':return`<div class="q">${lab}${hp}<input ${at}${ph} inputmode="${f.kind==='integer'?'numeric':'decimal'}" value="${esc(v)}">${err}</div>`;
@@ -587,7 +619,7 @@ function check(fields,obj,base,errs){
       if(f.required&&!rows.length)errs[p]=f.kind==='table'?'Add at least one row.':'Add at least one.';else if(mn!==undefined&&rows.length<mn)errs[p]=`Add at least ${mn} ${u}.`;else if(mx!==undefined&&rows.length>mx)errs[p]=`No more than ${mx} ${u}.`;
       rows.forEach((r,i)=>check(f.children,r,p+'/'+i,errs));continue}
     const empty=v===undefined||v===''||(Array.isArray(v)&&!v.length);
-    if(empty){if(f.required)errs[p]=f.kind==='multi'?'Pick at least one.':'This is required.';continue}
+    if(empty){if(f.required)errs[p]=f.kind==='multi'||f.kind==='people'?'Pick at least one.':'This is required.';continue}
     const e=checkValue(f,v);if(e)errs[p]=e;
   }
   return errs;
@@ -600,7 +632,7 @@ function checkValue(f,v){
     case 'phone':return new RegExp(PHONE).test(v)?'':'Use digits, spaces and + ( ) - only.';
     case 'url':try{new URL(v);return''}catch(e){return'Enter a full address starting with https://.'}
     case 'number':case 'integer':case 'money':{if(typeof v!=='number')return'Enter a number.';const d=f.kind==='money'?2:f.kind==='integer'?0:num(f.decimals);if(d!==undefined){const x=v*10**d;if(Math.abs(x-Math.round(x))>1e-6)return d?`At most ${d} decimal places.`:'Whole numbers only.'}if(mn!==undefined&&v<mn)return`Must be at least ${mn}.`;if(mx!==undefined&&v>mx)return`Must be at most ${mx}.`;return''}
-    case 'multi':{const a=num(f.minItems),b=num(f.maxItems);if(a!==undefined&&v.length<a)return`Pick at least ${a}.`;if(b!==undefined&&v.length>b)return`Pick at most ${b}.`;return''}
+    case 'multi':case 'people':{const a=num(f.minItems),b=num(f.maxItems);if(a!==undefined&&v.length<a)return`Pick at least ${a}.`;if(b!==undefined&&v.length>b)return`Pick at most ${b}.`;return''}
   }
   return'';
 }
@@ -631,7 +663,7 @@ pv.addEventListener('submit',e=>{e.preventDefault();pvChecked=true;const n=runCh
 function fieldByPath(p){let list=model.fields,f=null;for(const k of p.split('/')){if(/^\d+$/.test(k))continue;f=list.find(x=>x.key===k);list=f?.children||[]}return f}
 
 /* ---------- json ---------- */
-const MAP=[['Short text','"type": "string"'],['Long text','string + x-ui.widget textarea'],['Number, Whole number','"number" / "integer", minimum, maximum'],['Amount','number, multipleOf 0.01, x-ui.currency'],['Date, Date and time','format "date" / "date-time"'],['Pick one','string with oneOf [{const, title}]'],['Pick several','array, uniqueItems, items.oneOf'],['Attachment','string, format "x-object-ref"'],['Section','nested "object"'],['Repeating section','array of objects, minItems, maxItems'],['Table','array of objects']];
+const MAP=[['Person','string, format "x-user-ref", x-group: the group or role id'],['People','array of x-user-ref strings, uniqueItems, x-group'],['Short text','"type": "string"'],['Long text','string + x-ui.widget textarea'],['Number, Whole number','"number" / "integer", minimum, maximum'],['Amount','number, multipleOf 0.01, x-ui.currency'],['Date, Date and time','format "date" / "date-time"'],['Pick one','string with oneOf [{const, title}]'],['Pick several','array, uniqueItems, items.oneOf'],['Attachment','string, format "x-object-ref"'],['Section','nested "object"'],['Repeating section','array of objects, minItems, maxItems'],['Table','array of objects']];
 function renderJson(){$('#schema').innerHTML=hl(JSON.stringify(toSchema(),null,2));$('#map').innerHTML=MAP.map(([a,b])=>`<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join('')}
 $('#copy').addEventListener('click',async e=>{try{await navigator.clipboard.writeText(JSON.stringify(toSchema(),null,2));e.target.textContent='Copied'}catch(x){e.target.textContent='Select the text to copy'}setTimeout(()=>e.target.textContent='Copy JSON',1800)});
 $('#impgo').addEventListener('click',()=>{const er=$('#imperr');try{const s=JSON.parse($('#imptext').value);if(!s||typeof s!=='object'||!s.properties)throw new Error('This has no "properties", so there are no fields to load.');commit();model={title:s.title||'Imported form',description:s.description||'',fields:fieldsFrom(s)};sel=null;er.textContent='';setTab('design');toast('Schema loaded.',true)}catch(x){er.textContent=x instanceof SyntaxError?'This is not valid JSON: '+x.message:x.message}});

@@ -211,6 +211,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/objects/{id}/placements` | Every place an object appears that you may see |
 | `GET /api/me` | The acting user and their rights on the forest |
 | `GET /api/principals` | Users, groups and roles |
+| `GET /api/principals/{id}/users` | The users in a group or role, nested members included; every user for Everyone |
 | `GET /api/acls` | The access policies you may read |
 | `GET /api/acls/{id}` | A policy with its entries |
 | `PUT /api/acls/{id}` `{name?, aces: [{principal_id, rights}]}` | Replace a policy's entries |
@@ -251,8 +252,9 @@ It has three views:
 - **JSON Schema.** The generated schema with a copy button, and a box to load an
   existing schema back into the designer.
 
-Work in progress is kept in the browser's local storage. It is not saved to a
-server yet.
+Opened from a form definition in the tree browser (`?object=<id>`), it loads
+the stored schema and saves it back. Opened on its own, it is a scratch pad
+kept in the browser's local storage.
 
 ### Field types and how they are stored
 
@@ -276,6 +278,8 @@ is an object with `additionalProperties: false`.
 | Section | nested object |
 | Repeating section | array of objects with `minItems` / `maxItems`, `x-ui.widget: "section"` |
 | Table | array of objects with `minItems` / `maxItems`, `x-ui.widget: "table"` |
+| Person | `string`, `format: "x-user-ref"`, `x-group`: the id of the group or role to pick from |
+| People | `array` of `x-user-ref` strings, `uniqueItems`, `x-group`, optional `minItems`/`maxItems` |
 
 ### Conventions
 

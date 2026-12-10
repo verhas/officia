@@ -207,6 +207,34 @@ pub async fn principals(db: &PgPool) -> AppResult<Vec<Principal>> {
     .await?)
 }
 
+/// The users in a group or role, through nested groups too; every user for
+/// Everyone. This is what a form's person field offers. Who is in which group
+/// is no secret here: the principals list is open to every user as well.
+pub async fn group_users(db: &PgPool, id: Uuid) -> AppResult<Vec<Principal>> {
+    let kind: Option<String> =
+        sqlx::query_scalar("select kind::text from principals where id = $1")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    match kind.as_deref() {
+        None => return Err(AppError::NotFound("no such group or role".into())),
+        Some("user") => return Err(AppError::BadRequest("that is a user, not a group".into())),
+        _ => {}
+    }
+    Ok(sqlx::query_as(
+        "with recursive m(id) as ( \
+             select member_id from memberships where group_id = $1 \
+             union select x.member_id from memberships x join m on x.group_id = m.id) \
+         select p.id, p.kind::text as kind, p.name, p.object_id from principals p \
+         where p.kind = 'user' and ($1 = $2 or p.id in (select id from m)) \
+         order by lower(p.name), p.name",
+    )
+    .bind(id)
+    .bind(EVERYONE)
+    .fetch_all(db)
+    .await?)
+}
+
 /// The ACLs the actor may read, to choose a controlling ACL from.
 pub async fn list_acls(db: &PgPool, who: &Actor) -> AppResult<Vec<AclRef>> {
     Ok(sqlx::query_as(concat!(

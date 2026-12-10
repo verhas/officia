@@ -70,6 +70,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/objects/{id}/rights", get(object_rights))
         .route("/api/principals", get(principals))
+        .route("/api/principals/{id}/users", get(group_users))
         .route("/api/acls", get(list_acls))
         .route("/api/acls/{id}", get(get_acl).put(put_acl))
         .route("/api/nodes/{id}/acl", axum::routing::put(set_node_acl))
@@ -625,4 +626,13 @@ async fn put_content(
 ) -> AppResult<StatusCode> {
     tree::set_content(&s.db, &who, id, b).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The users a person field on this group or role offers.
+async fn group_users(
+    State(s): State<AppState>,
+    _who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(access::group_users(&s.db, id).await?))
 }

@@ -1557,4 +1557,38 @@ mod tests {
             (Some("new text"), Some(serde_json::json!({"a": 1})))
         );
     }
+
+    #[sqlx::test]
+    async fn group_users_follow_nesting(db: PgPool) {
+        seeded(&db).await;
+        let names = |v: Vec<access::Principal>| v.into_iter().map(|p| p.name).collect::<Vec<_>>();
+        let id = |n: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>("select id from principals where name = $1")
+                    .bind(n)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let (sales, finance) = (id("Sales").await, id("Finance").await);
+        assert_eq!(
+            names(access::group_users(&db, sales).await.unwrap()),
+            ["anna"]
+        );
+        // Sales inside Finance: Finance now offers anna as well.
+        access::add_member(&db, finance, sales).await.unwrap();
+        assert_eq!(
+            names(access::group_users(&db, finance).await.unwrap()),
+            ["anna", "frank"]
+        );
+        let all = names(access::group_users(&db, access::EVERYONE).await.unwrap());
+        assert_eq!(all, ["admin", "anna", "frank", "mia"]);
+        let anna = id("anna").await;
+        assert!(matches!(
+            access::group_users(&db, anna).await,
+            Err(AppError::BadRequest(_))
+        ));
+    }
 }
