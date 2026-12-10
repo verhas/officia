@@ -222,6 +222,32 @@ of an object the policy controls lists it, or when the user picks a type to
 show. `GET /api/acls/{id}` returns `object_types` for that. Forms designed on a
 type will use the same list to offer the user what they may do.
 
+### Opening actions
+
+`object_type_openers` (`type_name`, `position`, `title`, `mode`, `handler`)
+lists, in order, how an object of a type opens. `mode` is `read` or `write`:
+the right the user needs on the object. `handler` names browser code:
+
+| Handler | Opens | Fits kind |
+|---|---|---|
+| `form-designer` | the form designer on the stored schema, saving back | form |
+| `form-preview` | the designer's *Try it* tab, without saving | form |
+| `text-editor`, `text-view` | text in an editor or read only | text |
+| `data-editor` | the JSON in an editor | form |
+| `data-view` | the data as labelled, nested values, with the raw JSON folded away | any |
+| `file-open`, `download` | the content in a tab, or as a download | file, blob |
+| `acl-editor`, `group-editor` | the policy or member editor; read mode is view only | acl, principal |
+
+The first action the user may perform and whose handler fits the object is the
+default: double click runs it. The others are buttons in the details panel.
+When there is none, the object is shown with `data-view` and a warning that
+says why: the type is not defined, it has no opening actions, none fits, or the
+user lacks the rights. The built-in types come with opening actions;
+`PUT /api/types/{name}` with `openers` changes them.
+
+`PUT /api/objects/{id}/content` replaces the content of a text object (a JSON
+string) or a form object (any JSON). It needs write on the object.
+
 ### Groups and roles
 
 A group or role is two rows: a principal, which entries name and memberships

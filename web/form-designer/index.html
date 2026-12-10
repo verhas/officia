@@ -30,6 +30,8 @@ h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02e
 .btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;font-weight:500}
 .btn:hover{border-color:var(--mag)}
 .btn:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+.objinfo{color:#c9d3f0;font-size:14px;align-self:center;margin-right:4px}
+.top .btn.pri{background:var(--mag,#d6266e);border-color:transparent}
 .top .btn{background:transparent;color:#fff;border-color:#3a5294}
 .btn.pri{background:var(--mag);border-color:var(--mag);color:#fff}
 :focus-visible{outline:3px solid var(--mag);outline-offset:2px}
@@ -169,6 +171,8 @@ body.sheet #design{padding-bottom:60vh}
   <div class="acts">
     <button class="btn" id="undo" title="Undo (Ctrl+Z)">Undo</button>
     <button class="btn" id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+    <span id="objinfo" class="objinfo" hidden></span>
+    <button class="btn pri" id="osave" hidden>Save</button>
     <button class="btn" id="blank">New form</button>
     <button class="btn" id="example">Example</button>
   </div>
@@ -275,11 +279,19 @@ const KEY='erp-form-designer-v1';
 let model,sel=null,tab='design',showVals=false,drag=null,sheetOpen=false;
 let hist=[],fut=[],lastKey='',lastT=0;
 let pvData={},pvChecked=false;
-try{const s=JSON.parse(localStorage.getItem(KEY)||'null');if(s&&s.model)model=s.model,tab=s.tab||'design'}catch(e){}
+/* Opened from a tree with ?object=<id>, the designer edits that form
+   definition: it loads the stored JSON Schema and saves it back, acting as
+   the user chosen in the tree browser. Without it, it is a scratch pad kept
+   in this browser. */
+const Q=new URLSearchParams(location.search),OBJ=Q.get('object'),RO=Q.get('readonly')==='1';
+let savedJson='',canWrite=false;
+const oapi=async(method,path,body)=>{const u=localStorage.getItem('officia.user'),h=body!==undefined?{'content-type':'application/json'}:{};if(u)h['x-officia-user']=u;const r=await fetch('/api'+path,{method,headers:h,body:body!==undefined?JSON.stringify(body):undefined});const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}if(!r.ok)throw new Error(d?.error||t||r.statusText);return d};
+if(!OBJ){try{const s=JSON.parse(localStorage.getItem(KEY)||'null');if(s&&s.model)model=s.model,tab=s.tab||'design'}catch(e){}}
+else{model=blank();tab=Q.get('tab')||'design'}
 if(!model){model=example();sel=null}
 window.claude?.hot?.snapshot?.(()=>({model,tab}));
 
-function save(){try{localStorage.setItem(KEY,JSON.stringify({model,tab}))}catch(e){}}
+function save(){if(OBJ){markDirty();return}try{localStorage.setItem(KEY,JSON.stringify({model,tab}))}catch(e){}}
 function commit(key){const now=Date.now();if(!(key&&key===lastKey&&now-lastT<1500)){hist.push(JSON.stringify(model));if(hist.length>120)hist.shift();fut=[]}lastKey=key||'';lastT=now}
 function undo(){if(!hist.length)return;fut.push(JSON.stringify(model));model=JSON.parse(hist.pop());lastKey='';after(true)}
 function redo(){if(!fut.length)return;hist.push(JSON.stringify(model));model=JSON.parse(fut.pop());lastKey='';after(true)}
@@ -636,7 +648,24 @@ $('#toastundo').addEventListener('click',()=>{undo();$('#toast').classList.remov
 const mq=matchMedia('(max-width:900px)');mq.addEventListener?.('change',()=>renderSpec());
 
 const start=()=>{if(!model.fields.length&&!sel)sel='form';else if(!sel&&model.fields[5])sel=model.fields[5].id;sheetOpen=!mq.matches;setTab(tab)};
-const boot=d=>{if(d&&d.model){model=d.model;tab=d.tab||tab}start()};
+const boot=d=>{if(OBJ)return loadObject();if(d&&d.model){model=d.model;tab=d.tab||tab}start()};
+function markDirty(){if(!OBJ)return;const dirty=canWrite&&JSON.stringify(toSchema())!==savedJson;$('#osave').disabled=!dirty;$('#osave').textContent=dirty?'Save':'Saved'}
+async function loadObject(){
+  $('#blank').hidden=$('#example').hidden=true;$('#objinfo').hidden=false;$('#objinfo').textContent='Loading…';
+  try{
+    const [sch,rights]=await Promise.all([oapi('GET',`/objects/${OBJ}/content`),oapi('GET',`/objects/${OBJ}/rights`)]);
+    canWrite=!RO&&rights.includes('write');
+    const s=sch&&typeof sch==='object'?sch:{};
+    model={title:s.title||'Untitled form',description:s.description||'',fields:s.properties?fieldsFrom(s):[]};
+    savedJson=JSON.stringify(toSchema());hist=[];fut=[];sel=null;
+    document.title=model.title+' · Form designer';
+    $('#objinfo').textContent=canWrite?'Editing the stored form':RO?'Preview':'Read only: you may not change this form';
+    $('#osave').hidden=!canWrite;
+  }catch(e){$('#objinfo').textContent='Could not open the form: '+e.message;model=blank()}
+  start();markDirty();
+}
+$('#osave').addEventListener('click',async()=>{try{const sch=toSchema();await oapi('PUT',`/objects/${OBJ}/content`,sch);savedJson=JSON.stringify(sch);markDirty();toast('Saved to the form definition.')}catch(e){toast('Not saved: '+e.message)}});
+addEventListener('beforeunload',e=>{if(OBJ&&canWrite&&JSON.stringify(toSchema())!==savedJson){e.preventDefault();e.returnValue=''}});
 window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data??{});
 }
 </script>

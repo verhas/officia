@@ -51,7 +51,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/move", post(move_items))
         .route("/api/link", post(link_leaves))
-        .route("/api/objects/{id}/content", get(content))
+        .route("/api/objects/{id}/content", get(content).put(put_content))
         .route("/api/objects/{id}/placements", get(placements))
         .route("/api/me", get(me))
         .route("/api/actions", get(list_actions).post(create_action))
@@ -612,5 +612,17 @@ async fn delete_type(
     Path(name): Path<String>,
 ) -> AppResult<impl IntoResponse> {
     types::delete_type(&s.db, &who, &name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Replaces the content of a text object (a JSON string) or a form object
+/// (any JSON).
+async fn put_content(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<Value>,
+) -> AppResult<StatusCode> {
+    tree::set_content(&s.db, &who, id, b).await?;
     Ok(StatusCode::NO_CONTENT)
 }

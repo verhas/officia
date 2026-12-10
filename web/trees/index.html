@@ -111,6 +111,17 @@ dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-s
 .aces .pc{min-width:220px}
 .aces td.pc select{width:100%}
 dialog.wide{width:min(820px,calc(100vw - 32px))}
+.warn{background:#fff4d6;border:1px solid #e8c45a;color:#5a4300;border-radius:8px;padding:8px 10px;font-size:14px;margin:10px 0}
+textarea.code{font:13px/1.5 ui-monospace,Menlo,monospace;min-height:340px;width:100%}
+.jraw{font:13px/1.5 ui-monospace,Menlo,monospace;background:#f4f6fb;border-radius:8px;padding:10px;max-height:55vh;overflow:auto;white-space:pre-wrap}
+.jview{max-height:55vh;overflow:auto;font-size:14px}
+.jo{display:grid;grid-template-columns:minmax(110px,max-content) 1fr;gap:4px 14px;margin:0}
+.jo .jo,.ja .jo{border-left:2px solid var(--line);padding-left:10px}
+.jo dt{color:var(--muted);font-weight:600}
+.jo dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.ja{margin:0;padding-left:22px}.ja>li{margin:2px 0 6px}
+.jn{color:var(--muted);font-style:italic}.jb{font-weight:600}.jnum{font-variant-numeric:tabular-nums}
+.jdet{margin-top:12px}.jdet summary{cursor:pointer;color:var(--muted);font-size:14px}
 .chips{display:flex;flex-wrap:wrap;gap:4px 10px}
 .chips label{display:inline-flex;align-items:center;gap:4px;margin:0;font-weight:400}
 .chips input{width:auto}
@@ -199,8 +210,8 @@ const saveOpen=()=>{try{localStorage.setItem(OPEN_KEY,JSON.stringify([...S.open]
 
 async function api(method,path,body){
   const form=body instanceof FormData;
-  const headers=body&&!form?{'content-type':'application/json'}:{};if(S.user)headers['x-officia-user']=S.user;
-  const r=await fetch('/api'+path,{method,headers,body:form?body:body?JSON.stringify(body):undefined});
+  const has=body!==undefined&&body!==null,headers=has&&!form?{'content-type':'application/json'}:{};if(S.user)headers['x-officia-user']=S.user;
+  const r=await fetch('/api'+path,{method,headers,body:form?body:has?JSON.stringify(body):undefined});
   if(r.status===204)return null;
   const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
   if(!r.ok)throw new Error(d?.error||t||r.statusText);
@@ -338,7 +349,7 @@ async function renderInfo(){
   if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}</dl>
-  <div class="acts"><button class="btn pri" data-act="open">${it.object_type==='acl'?(can({rights:it.object_rights},'write')?'Edit policy':'View policy'):it.kind==='principal'?(can({rights:it.object_rights},'write')?'Edit members':'View members'):'Open'}</button></div>${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
+  ${openButtons(it)}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
   if(it.kind==='principal')api('GET',`/groups/${it.object_id}`).then(g=>{if(token===S.infoToken)$('#grpv').outerHTML=membersList(g)},e=>{if(token===S.infoToken)$('#grpv').textContent=e.message});
   if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces,aclColumns(a.aces,a.object_types))},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
   try{
@@ -350,8 +361,91 @@ $('#info').addEventListener('click',e=>{
   const g=e.target.closest('[data-goto]');if(g){e.preventDefault();S.pendingSel='l:'+g.dataset.leaf;navigate(g.dataset.goto);return}
   const a=e.target.closest('[data-act]');if(!a)return;
   if(a.dataset.act==='acl')return changeAcl(a.dataset.target,a.dataset.id,a.dataset.cur);
+  if(a.dataset.act==='opn'){const it=selected().items[0];if(it)openItem(it,+a.dataset.i);return}
   ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree})[a.dataset.act]?.();
 });
+
+/* ---------- opening ----------
+   A type lists its opening actions in order; each needs read or write on the
+   object and names a handler below. The first the user may perform is the
+   default (double click); the others are buttons. With none, the object is
+   shown as data with a warning that says why. */
+const contentUrl=it=>`/api/objects/${it.object_id}/content`;
+const designer=(it,q='')=>window.open(`/form-designer/?object=${it.object_id}${q}`,'_blank');
+const HANDLERS={
+  'acl-editor':{kinds:['acl'],run:(it,o)=>editAcl(it.object_id,o.mode==='read')},
+  'group-editor':{kinds:['principal'],run:(it,o)=>editGroup(it.object_id,o.mode==='read')},
+  'form-designer':{kinds:['form'],tab:true,run:it=>designer(it)},
+  'form-preview':{kinds:['form'],tab:true,run:it=>designer(it,'&tab=try&readonly=1')},
+  'text-editor':{kinds:['text'],run:it=>editText(it,true)},
+  'text-view':{kinds:['text'],run:it=>editText(it,false)},
+  'data-editor':{kinds:['form'],run:it=>editData(it)},
+  'data-view':{run:it=>viewData(it)},
+  'file-open':{kinds:['file','blob'],tab:true,run:it=>window.open(contentUrl(it),'_blank','noopener')},
+  'download':{kinds:['file','blob'],run:it=>{const a=document.createElement('a');a.href=contentUrl(it);a.download=it.name;document.body.append(a);a.click();a.remove()}},
+};
+function openers(it){
+  const t=(S.types||[]).find(x=>x.name===it.object_type),all=t?.openers||[];
+  const fits=o=>{const h=HANDLERS[o.handler];return h&&(!h.kinds||h.kinds.includes(it.kind))};
+  const usable=all.filter(o=>fits(o)&&can({rights:it.object_rights},o.mode));
+  let warn='';
+  if(!t)warn=`This object has the type “${it.object_type}”, which is not defined. It is shown as stored data.`;
+  else if(!all.length)warn=`The type ${t.title} has no opening actions defined, so the object is shown as stored data. Add them under Types.`;
+  else if(!all.some(fits))warn=`None of the opening actions of ${t.title} fit this object (${all.map(o=>o.handler).join(', ')}), so it is shown as stored data.`;
+  else if(!usable.length)warn=`The opening actions of ${t.title} need rights you do not have, so the object is shown as stored data.`;
+  return{usable,warn};
+}
+function openItem(it,i=0){
+  const{usable,warn}=openers(it),o=usable[i];
+  if(!o)return viewData(it,warn);
+  HANDLERS[o.handler].run(it,o);
+}
+function openButtons(it){
+  const{usable,warn}=openers(it);
+  if(!usable.length)return`<div class="acts"><button class="btn pri" data-act="opn" data-i="0">View data</button></div><p class="warn">${esc(warn)}</p>`;
+  return`<div class="acts">${usable.map((o,i)=>`<button class="btn${i?'':' pri'}" data-act="opn" data-i="${i}" title="${i?'':'Double click does this. '}Needs ${o.mode}">${esc(o.title)}</button>`).join('')}</div>`;
+}
+async function rawContent(it){
+  const headers=S.user?{'x-officia-user':S.user}:{};
+  const r=await fetch('/api'+contentUrl(it).slice(4),{headers});const t=await r.text();
+  if(!r.ok){let m=t;try{m=JSON.parse(t).error}catch(e){}throw new Error(m||r.statusText)}
+  return t;
+}
+const humanKey=k=>{const h=String(k).replace(/[_-]+/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').trim();return h?h[0].toUpperCase()+h.slice(1):k};
+function jv(v){
+  if(v===null||v===undefined)return'<span class="jn">empty</span>';
+  if(Array.isArray(v))return v.length?`<ol class="ja">${v.map(x=>`<li>${jv(x)}</li>`).join('')}</ol>`:'<span class="jn">empty list</span>';
+  if(typeof v==='object'){const e=Object.entries(v);return e.length?`<dl class="jo">${e.map(([k,x])=>`<dt title="${esc(k)}">${esc(humanKey(k))}</dt><dd>${jv(x)}</dd>`).join('')}</dl>`:'<span class="jn">nothing</span>'}
+  if(typeof v==='boolean')return`<span class="jb">${v?'Yes':'No'}</span>`;
+  if(typeof v==='number')return`<span class="jnum">${esc(v.toLocaleString())}</span>`;
+  if(/^https?:\/\//.test(v))return`<a class="js" href="${esc(v)}" target="_blank" rel="noopener">${esc(v)}</a>`;
+  return`<span class="js">${esc(v)}</span>`;
+}
+async function viewData(it,warn=''){
+  let body,raw='';
+  try{
+    if(it.kind==='file'||it.kind==='blob')body=`<p>A stored ${esc(it.kind)}${it.content_type?' of type <code>'+esc(it.content_type)+'</code>':''}, ${size(it.size)}.</p><p><a class="btn" href="${contentUrl(it)}" target="_blank" rel="noopener">Open the content</a></p>`;
+    else{raw=await rawContent(it);let v;try{v=JSON.parse(raw)}catch(e){v=undefined}
+      body=v===undefined?`<pre class="jraw">${esc(raw)}</pre>`:`<div class="jview">${jv(v)}</div><details class="jdet"><summary>Raw JSON</summary><pre class="jraw">${esc(JSON.stringify(v,null,2))}</pre></details>`;}
+  }catch(e){return fail(e)}
+  openDialog(`<h2>${esc(it.name)}</h2><p class="hint">${esc(tlabel(it.object_type))} · stored as ${esc(it.kind)}</p>${warn?`<p class="warn">${esc(warn)}</p>`:''}${body}`,()=>null);
+  dlg.classList.add('wide');$('#dok').textContent='Close';dlg.querySelector('.dacts [value=cancel]').hidden=true;
+}
+async function editText(it,w){
+  w=w&&can({rights:it.object_rights},'write');
+  let t;try{t=await rawContent(it)}catch(e){return fail(e)}
+  const p=openDialog(`<h2>${esc(it.name)}</h2><p class="hint">${esc(tlabel(it.object_type))}</p>${w?`<textarea name="t" class="code" spellcheck="false">${esc(t)}</textarea>`:`<pre class="jraw">${esc(t)}</pre>`}`,f=>w?f.elements.t.value:null);
+  dlg.classList.add('wide');$('#dok').textContent=w?'Save':'Close';
+  const v=await p;if(v===null||!w||v===t)return;
+  await act(()=>api('PUT',contentUrl(it).slice(4),v),'Saved.');
+}
+async function editData(it){
+  let t;try{t=await rawContent(it)}catch(e){return fail(e)}
+  const p=openDialog(`<h2>${esc(it.name)}</h2><p class="hint">${esc(tlabel(it.object_type))} · JSON data</p><textarea name="t" class="code" spellcheck="false">${esc(t)}</textarea>`,f=>{try{return{v:JSON.parse(f.elements.t.value)}}catch(x){throw new Error('This is not valid JSON: '+x.message)}});
+  dlg.classList.add('wide');$('#dok').textContent='Save';
+  const r=await p;if(!r)return;
+  await act(()=>api('PUT',contentUrl(it).slice(4),r.v),'Saved.');
+}
 
 /* ---------- selection and opening ---------- */
 const list=$('#list');
@@ -371,9 +465,11 @@ list.addEventListener('dblclick',e=>{const tr=e.target.closest('tr[data-k]');if(
 function openSel(){
   const s=selected();
   if(s.nodes.length===1&&!s.leaves.length)return navigate(s.nodes[0]);
-  if(s.items.length===1&&s.items[0].object_type==='acl')return editAcl(s.items[0].object_id);
-  if(s.items.length===1&&s.items[0].kind==='principal')return editGroup(s.items[0].object_id);
-  for(const l of s.items.filter(i=>i.object_id&&i.object_readable))window.open(`/api/objects/${l.object_id}/content`,'_blank','noopener');
+  const items=s.items.filter(i=>i.object_id&&i.object_readable);
+  if(items.length===1)return openItem(items[0]);
+  // Several: open those whose default opens a new tab; the rest would stack dialogs.
+  const tabbed=items.filter(i=>HANDLERS[openers(i).usable[0]?.handler]?.tab);
+  if(tabbed.length)tabbed.forEach(i=>openItem(i));else if(items.length)openItem(items[0]);
 }
 function moveCursor(d,extend){
   const order=rows().map(r=>r.k);if(!order.length)return;
@@ -429,10 +525,10 @@ function accessRow(it,target){
 }
 const acesTable=(aces,cols=aclColumns(aces,[]))=>aces.length?`<div style="overflow-x:auto"><table class="aces"><thead><tr><th class="pc">Who</th>${actionHead(cols)}</tr></thead><tbody>${aces.map(a=>`<tr><td class="pc">${esc(a.principal_name)} <span class="hint">${esc(a.principal_kind)}</span></td>${cols.map(r=>`<td class="c">${a.rights.includes(r)?'✓':''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="hint">No entries: nobody has any right through this policy.</p>';
 const membersList=g=>g.principal_id==='00000000-0000-0000-0000-000000000001'?'<p class="hint">Every user, always.</p>':g.members.length?`<ul class="places">${g.members.map(m=>`<li><a>${esc(m.name)} <span class="hint">${esc(m.kind)}</span></a></li>`).join('')}</ul>`+(g.member_of.length?`<p class="hint">Itself a member of ${g.member_of.map(m=>esc(m.name)).join(', ')}.</p>`:''):'<p class="hint">No members yet.</p>';
-async function editGroup(id){
+async function editGroup(id,ro){
   let g,people;
   try{[g,people]=await Promise.all([api('GET',`/groups/${id}`),api('GET','/principals')])}catch(e){return fail(e)}
-  const w=can(g,'write'),everyone=g.principal_id==='00000000-0000-0000-0000-000000000001';
+  const w=can(g,'write')&&!ro,everyone=g.principal_id==='00000000-0000-0000-0000-000000000001';
   const kinds={user:'Users',group:'Groups',role:'Roles'};
   const opts=Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k&&p.id!==g.principal_id&&p.id!=='00000000-0000-0000-0000-000000000001').map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
   const row=m=>`<tr data-id="${m.id}"><td>${esc(m.name)}</td><td class="hint">${esc(m.kind)}</td><td>${w?'<button type="button" class="rm" aria-label="Remove member">×</button>':''}</td></tr>`;
@@ -484,35 +580,53 @@ async function manageActions(){
   },'Actions saved.');
 }
 $('#actbtn').addEventListener('click',manageActions);
+const HANDLER_INFO={'form-designer':'Form designer','form-preview':'Form preview','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
 async function manageTypes(){
   try{[S.types,S.actions]=await Promise.all([api('GET','/types'),api('GET','/actions')])}catch(e){return fail(e)}
+  const w=S.me?.actions_rights?.includes('write');
+  const row=t=>`<tr data-name="${esc(t.name)}"${t.builtin?' data-builtin="1"':''}><td><code>${esc(t.name)}</code></td><td>${esc(t.title)}</td><td>${t.actions.length?t.actions.map(a=>esc(actionTitle(a))).join(', '):'<span class="hint">—</span>'}</td><td>${t.openers.length?t.openers.map(o=>esc(o.title)).join(', '):'<span class="hint">none: shown as data</span>'}</td><td class="num hint" title="Objects of this type">${t.objects}</td><td style="white-space:nowrap"><button type="button" class="btn ed" style="min-height:28px;padding:2px 8px">${w?'Edit…':'View…'}</button>${t.builtin?' <span class="hint" title="Built in">🔒</span>':w&&!t.objects?' <button type="button" class="rm" aria-label="Remove type">×</button>':''}</td></tr>`;
+  const p=openDialog(`<h2>Object types</h2><p class="hint">Every object has a type. A type lists the custom actions that apply to it (read, write, delete and change policy always do) and the actions that open it. The policy editor shows those custom actions, and forms designed on a type will offer them.</p>
+    <div style="overflow-x:auto"><table class="aces"><thead><tr><th>Name</th><th>Title</th><th>Actions</th><th>Opens with</th><th class="num">Objects</th><th></th></tr></thead><tbody id="typs">${S.types.map(row).join('')}</tbody></table></div>
+    ${w?'<div class="row" style="margin-top:10px"><input id="tn" placeholder="name, e.g. invoice" aria-label="New type name" style="width:auto;flex:1"><input id="tt" placeholder="Title" aria-label="New type title" style="width:auto;flex:1"><button type="button" class="btn" id="taddb">Add</button></div><p class="hint">A name is fixed once made: lower-case letters, digits and -. Built-in types stay; a type with objects cannot be removed.</p>':''}`,()=>null);
+  dlg.classList.add('wide');$('#dok').textContent='Close';dlg.querySelector('.dacts [value=cancel]').hidden=true;
+  // Leave this dialog, wait for it to close, then run the next step.
+  const leave=async fn=>{await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});await fn()};
+  $('#typs').addEventListener('click',e=>{
+    const tr=e.target.closest('tr[data-name]');if(!tr)return;const t=S.types.find(x=>x.name===tr.dataset.name);
+    if(e.target.closest('.ed'))leave(()=>editType(t));
+    if(e.target.closest('.rm'))leave(async()=>{try{await api('DELETE',`/types/${t.name}`);toast('Type removed.')}catch(x){fail(x)}manageTypes()});
+  });
+  $('#taddb')?.addEventListener('click',()=>{const n=$('#tn').value.trim(),t=$('#tt').value.trim();if(!/^[a-z][a-z0-9-]*$/.test(n)){$('#derr').textContent='The name starts with a letter and holds only a-z, 0-9 and -.';return}if(!t){$('#derr').textContent='Give the type a title.';return}
+    leave(async()=>{let made;try{made=await api('POST','/types',{name:n,title:t});S.types=await api('GET','/types')}catch(x){fail(x);return manageTypes()}editType(made)})});
+  await p;
+}
+async function editType(t){
   const w=S.me?.actions_rights?.includes('write'),custom=S.actions.filter(a=>!a.builtin);
-  const chips=t=>custom.length?`<div class="chips">${custom.map(a=>`<label title="${esc(a.description)}"><input type="checkbox" data-a="${esc(a.name)}"${t.actions.includes(a.name)?' checked':''}${w?'':' disabled'}>${esc(a.title)}</label>`).join('')}</div>`:'<span class="hint">No custom actions yet</span>';
-  const row=t=>`<tr data-name="${esc(t.name)}"${t.builtin?' data-builtin="1"':''}><td><code>${esc(t.name)}</code></td><td>${t.builtin||!w?esc(t.title):`<input data-f="title" value="${esc(t.title)}" maxlength="255" aria-label="Title">`}</td><td>${chips(t)}</td><td class="num hint" title="Objects of this type">${t.objects}</td><td>${t.builtin?'<span class="hint" title="Built in">🔒</span>':w&&!t.objects?'<button type="button" class="rm" aria-label="Remove type">×</button>':''}</td></tr>`;
-  const p=openDialog(`<h2>Object types</h2><p class="hint">Every object has a type. Read, write, delete and change policy apply to every type; tick the further actions that make sense for each. The policy editor shows those columns, and forms designed on a type will offer them.</p>
-    <div style="overflow-x:auto"><table class="aces"><thead><tr><th>Name</th><th>Title</th><th>Actions</th><th class="num">Objects</th><th></th></tr></thead><tbody id="typs">${S.types.map(row).join('')}</tbody></table></div>
-    ${w?'<div class="row" style="margin-top:10px"><input id="tn" placeholder="name, e.g. invoice" aria-label="New type name" style="width:auto;flex:1"><input id="tt" placeholder="Title" aria-label="New type title" style="width:auto;flex:1"><button type="button" class="btn" id="taddb">Add</button></div><p class="hint">A name is fixed once made: lower-case letters, digits and -. Built-in types stay; a type with objects cannot be removed. Add new actions under <b>Actions</b>.</p>':''}`,f=>{
+  const hopts=sel=>Object.entries(HANDLER_INFO).map(([h,l])=>`<option value="${h}"${h===sel?' selected':''}>${esc(l)}</option>`).join('')+(sel&&!HANDLER_INFO[sel]?`<option value="${esc(sel)}" selected>${esc(sel)} (unknown)</option>`:'');
+  const orow=o=>`<tr><td><input data-f="title" value="${esc(o.title)}" maxlength="255" aria-label="Title"${w?'':' disabled'}></td><td><select data-f="mode" aria-label="Needs"${w?'':' disabled'}><option value="read"${o.mode==='read'?' selected':''}>read</option><option value="write"${o.mode==='write'?' selected':''}>write</option></select></td><td><select data-f="handler" aria-label="Opens with"${w?'':' disabled'}>${hopts(o.handler)}</select></td><td style="white-space:nowrap">${w?'<button type="button" class="rm up" aria-label="Move up">↑</button><button type="button" class="rm" aria-label="Remove">×</button>':''}</td></tr>`;
+  const p=openDialog(`<h2>Type: ${esc(t.title)}</h2><p class="hint"><code>${esc(t.name)}</code>${t.builtin?' · built in: the name and title stay':''} · ${t.objects} object${t.objects===1?'':'s'}</p>
+    ${t.builtin||!w?'':`<label>Title<input name="title" value="${esc(t.title)}" maxlength="255" required></label>`}
+    <h3>Custom actions that apply</h3>${custom.length?`<div class="chips">${custom.map(a=>`<label title="${esc(a.description)}"><input type="checkbox" data-a="${esc(a.name)}"${t.actions.includes(a.name)?' checked':''}${w?'':' disabled'}>${esc(a.title)}</label>`).join('')}</div>`:'<p class="hint">No custom actions yet; add them under Actions.</p>'}
+    <h3>Opening actions</h3><table class="aces"><thead><tr><th>Title</th><th>Needs</th><th>Opens with</th><th></th></tr></thead><tbody id="ops">${t.openers.map(orow).join('')}</tbody></table>
+    ${w?'<button type="button" class="btn" id="opadd">Add opening action</button>':''}
+    <p class="hint">In order: the first one the user has the right for opens on double click; the others are buttons. “Needs” is the right on the object. With none, the object is shown as data.</p>`,f=>{
       if(!w)return null;
-      return[...f.querySelectorAll('#typs tr')].map(tr=>({name:tr.dataset.name,builtin:!!tr.dataset.builtin,title:tr.querySelector('[data-f=title]')?.value.trim(),actions:[...tr.querySelectorAll('[data-a]:checked')].map(c=>c.dataset.a)}));
+      const openers=[...f.querySelectorAll('#ops tr')].map(tr=>({title:tr.querySelector('[data-f=title]').value.trim(),mode:tr.querySelector('[data-f=mode]').value,handler:tr.querySelector('[data-f=handler]').value}));
+      if(openers.some(o=>!o.title))throw new Error('Every opening action needs a title.');
+      const b={actions:[...f.querySelectorAll('[data-a]:checked')].map(c=>c.dataset.a),openers};
+      if(f.elements.title)b.title=f.elements.title.value.trim();
+      return b;
     });
-  dlg.classList.add('wide');
-  $('#dok').textContent=w?'Save':'Close';
-  const before=new Map(S.types.map(t=>[t.name,t]));
+  dlg.classList.add('wide');$('#dok').textContent=w?'Save':'Close';
   if(w){
-    $('#taddb').addEventListener('click',()=>{const n=$('#tn').value.trim(),t=$('#tt').value.trim();if(!/^[a-z][a-z0-9-]*$/.test(n)){$('#derr').textContent='The name starts with a letter and holds only a-z, 0-9 and -.';return}if(!t){$('#derr').textContent='Give the type a title.';return}if($(`#typs tr[data-name="${n}"]`)){$('#derr').textContent='That type exists.';return}$('#derr').textContent='';$('#typs').insertAdjacentHTML('beforeend',row({name:n,title:t,actions:[],builtin:false,objects:0}));$('#tn').value=$('#tt').value=''});
-    $('#typs').addEventListener('click',e=>{const b=e.target.closest('.rm');if(b)b.closest('tr').remove()});
+    $('#opadd').addEventListener('click',()=>$('#ops').insertAdjacentHTML('beforeend',orow({title:'View data',mode:'read',handler:'data-view'})));
+    $('#ops').addEventListener('click',e=>{const b=e.target.closest('.rm');if(!b)return;const tr=b.closest('tr');if(b.classList.contains('up')){if(tr.previousElementSibling)tr.parentElement.insertBefore(tr,tr.previousElementSibling)}else tr.remove()});
   }
-  const v=await p;if(!v)return;
-  await act(async()=>{
-    const now=new Map(v.map(t=>[t.name,t]));
-    for(const [n,t] of before)if(!now.has(n)&&!t.builtin)await api('DELETE',`/types/${n}`);
-    for(const t of v){
-      const b=before.get(t.name),body={actions:t.actions};if(!t.builtin&&t.title)body.title=t.title;
-      if(!b)await api('POST','/types',{name:t.name,...body});
-      else if(b.actions.join()!==t.actions.join()||(!t.builtin&&b.title!==t.title))await api('PUT',`/types/${t.name}`,body);
-    }
-    S.types=await api('GET','/types');
-  },'Types saved.');
+  const v=await p;
+  if(v){try{await api('PUT',`/types/${t.name}`,v);toast('Type saved.')}catch(e){fail(e)}}
+  else await new Promise(r=>setTimeout(r));
+  S.types=await api('GET','/types').catch(()=>S.types);render();
+  manageTypes();
 }
 $('#typbtn').addEventListener('click',manageTypes);
 async function changeAcl(target,id,cur){
@@ -525,10 +639,10 @@ async function changeAcl(target,id,cur){
   const path={node:'nodes',leaf:'leaves',object:'objects'}[target];
   await act(()=>api('PUT',`/${path}/${id}/acl`,v),'Access changed.');
 }
-async function editAcl(id){
+async function editAcl(id,ro){
   let acl,people;
   try{[acl,people,S.types]=await Promise.all([api('GET',`/acls/${id}`),api('GET','/principals'),api('GET','/types')])}catch(e){return fail(e)}
-  const w=can(acl,'write'),kinds={group:'Groups',role:'Roles',user:'Users'};
+  const w=can(acl,'write')&&!ro,kinds={group:'Groups',role:'Roles',user:'Users'};
   const opts=sel=>Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k).map(p=>`<option value="${p.id}"${p.id===sel?' selected':''}>${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
   let shown=[...acl.object_types],cols=aclColumns(acl.aces,shown);
   const row=(a,cols)=>`<tr><td class="pc"><select ${w?'':'disabled'} aria-label="Who">${opts(a.principal_id)}</select></td>${cols.map(r=>`<td class="c"><input type="checkbox" data-r="${r}"${a.rights.includes(r)?' checked':''}${w?'':' disabled'} aria-label="${esc(actionTitle(r))}"></td>`).join('')}<td>${w?'<button type="button" class="rm" aria-label="Remove entry">×</button>':''}</td></tr>`;

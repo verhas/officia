@@ -641,6 +641,42 @@ pub async fn object_rights(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<
     }
 }
 
+/// Replaces the content of a text or form object. Needs write on the object.
+pub async fn set_content(
+    db: &PgPool,
+    who: &Actor,
+    id: Uuid,
+    value: serde_json::Value,
+) -> AppResult<()> {
+    need(&object_rights(db, who, id).await?, WRITE, "change this")?;
+    let kind: String = sqlx::query_scalar("select kind::text from objects where id = $1")
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+    let q = match (kind.as_str(), &value) {
+        ("text", serde_json::Value::String(t)) => {
+            sqlx::query("update objects set text_content = $2, updated_at = now() where id = $1")
+                .bind(id)
+                .bind(t.clone())
+        }
+        ("text", _) => {
+            return Err(AppError::BadRequest("text content must be a string".into()));
+        }
+        ("form", _) => {
+            sqlx::query("update objects set form_data = $2, updated_at = now() where id = $1")
+                .bind(id)
+                .bind(value)
+        }
+        _ => {
+            return Err(AppError::BadRequest(format!(
+                "the content of a {kind} object cannot be replaced this way"
+            )));
+        }
+    };
+    q.execute(db).await?;
+    Ok(())
+}
+
 /// Places an existing object into a node. The name defaults to the object's.
 /// Needs write on the node and read on the object.
 pub async fn link_object(
@@ -1397,6 +1433,7 @@ mod tests {
             title: Some("Invoice".into()),
             description: None,
             actions: Some(actions.iter().map(|a| a.to_string()).collect()),
+            openers: None,
         };
 
         // Only who may manage actions may manage types.
@@ -1443,11 +1480,26 @@ mod tests {
             title: Some("Renamed".into()),
             description: None,
             actions: Some(vec!["approve".into()]),
+            openers: Some(vec![types::Opener {
+                title: "Read aloud".into(),
+                mode: "read".into(),
+                handler: "text-view".into(),
+            }]),
         };
         let t = types::update_type(&db, &admin, "note", &note)
             .await
             .unwrap();
         assert_eq!((t.title.as_str(), t.actions.len()), ("Note", 1));
+        assert_eq!(t.openers.0.len(), 1);
+        assert_eq!(
+            types::object_type(&db, "form-definition")
+                .await
+                .unwrap()
+                .openers
+                .0[0]
+                .handler,
+            "form-designer"
+        );
         // Removing an action takes it off every type.
         access::delete_action(&db, &admin, "approve").await.unwrap();
         assert!(
@@ -1456,6 +1508,53 @@ mod tests {
                 .unwrap()
                 .actions
                 .is_empty()
+        );
+    }
+
+    #[sqlx::test]
+    async fn content_is_replaced_with_write(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let mia = as_user(&db, "mia").await;
+        let root = tree_root(&db, &admin, "Company").await;
+        let n = note(&db, root, "Memo").await;
+        let f = add_object(
+            &db,
+            &admin,
+            root,
+            "form-data",
+            "Data",
+            Content::Form(serde_json::json!({})),
+        )
+        .await
+        .unwrap();
+        // mia reads Company but may not write the note.
+        assert!(matches!(
+            set_content(&db, &mia, n.object_id, "x".into()).await,
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            set_content(&db, &admin, n.object_id, serde_json::json!({})).await,
+            Err(AppError::BadRequest(_))
+        ));
+        set_content(&db, &admin, n.object_id, "new text".into())
+            .await
+            .unwrap();
+        set_content(&db, &admin, f.object_id, serde_json::json!({"a": 1}))
+            .await
+            .unwrap();
+        let (t, j): (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
+            "select (select text_content from objects where id = $1), \
+                    (select form_data from objects where id = $2)",
+        )
+        .bind(n.object_id)
+        .bind(f.object_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            (t.as_deref(), j),
+            (Some("new text"), Some(serde_json::json!({"a": 1})))
         );
     }
 }

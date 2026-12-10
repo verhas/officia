@@ -2,7 +2,8 @@
 //!
 //! The built-in actions apply to every type and are never listed. A type
 //! lists the custom actions that make sense for it; the access policy editor
-//! offers those, and forms designed on the type will too. Managing types needs
+//! offers those, and forms designed on the type will too. A type also lists
+//! its opening actions: how the browser opens an object of the type. Managing types needs
 //! the same right as managing actions: write on the actions policy.
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,18 @@ pub struct ObjectType {
     pub actions: Vec<String>,
     /// How many objects have this type.
     pub objects: i64,
+    /// How objects of this type open, in order; the first the user may
+    /// perform is the default.
+    pub openers: sqlx::types::Json<Vec<Opener>>,
+}
+
+/// One way to open an object: a title, the right it needs on the object
+/// (`read` or `write`) and the client handler that does it.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Opener {
+    pub title: String,
+    pub mode: String,
+    pub handler: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +44,7 @@ pub struct TypeIn {
     pub title: Option<String>,
     pub description: Option<String>,
     pub actions: Option<Vec<String>>,
+    pub openers: Option<Vec<Opener>>,
 }
 
 macro_rules! select_type {
@@ -38,7 +52,10 @@ macro_rules! select_type {
         "select t.name, t.title, t.description, t.builtin, \
          coalesce((select array_agg(a.action_name order by a.action_name) \
                    from object_type_actions a where a.type_name = t.name), '{}') as actions, \
-         (select count(*) from objects o where o.type = t.name) as objects \
+         (select count(*) from objects o where o.type = t.name) as objects, \
+         coalesce((select jsonb_agg(jsonb_build_object('title', x.title, 'mode', x.mode, \
+                   'handler', x.handler) order by x.position) \
+                   from object_type_openers x where x.type_name = t.name), '[]') as openers \
          from object_types t"
     };
 }
@@ -107,6 +124,43 @@ async fn write_actions(
     Ok(())
 }
 
+async fn write_openers(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    name: &str,
+    openers: &[Opener],
+) -> AppResult<()> {
+    let mut clean = Vec::new();
+    for o in openers {
+        let title = crate::tree::clean_name(&o.title)?;
+        if o.mode != "read" && o.mode != "write" {
+            return Err(AppError::BadRequest(format!(
+                "an opening action is read or write, not `{}`",
+                o.mode
+            )));
+        }
+        let handler = slug(&o.handler, "a handler")?.to_string();
+        clean.push((title, o.mode.clone(), handler));
+    }
+    sqlx::query("delete from object_type_openers where type_name = $1")
+        .bind(name)
+        .execute(&mut **tx)
+        .await?;
+    for (i, (title, mode, handler)) in clean.into_iter().enumerate() {
+        sqlx::query(
+            "insert into object_type_openers (type_name, position, title, mode, handler) \
+             values ($1, $2, $3, $4, $5)",
+        )
+        .bind(name)
+        .bind(i as i32)
+        .bind(title)
+        .bind(mode)
+        .bind(handler)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn create_type(db: &PgPool, who: &Actor, t: &TypeIn) -> AppResult<ObjectType> {
     need_actions_write(db, who).await?;
     let name = slug(t.name.as_deref().unwrap_or(""), "a type")?;
@@ -127,6 +181,7 @@ pub async fn create_type(db: &PgPool, who: &Actor, t: &TypeIn) -> AppResult<Obje
         )));
     }
     write_actions(&mut tx, name, t.actions.as_deref().unwrap_or(&[])).await?;
+    write_openers(&mut tx, name, t.openers.as_deref().unwrap_or(&[])).await?;
     tx.commit().await?;
     object_type(db, name).await
 }
@@ -156,6 +211,9 @@ pub async fn update_type(
     }
     if let Some(actions) = &t.actions {
         write_actions(&mut tx, name, actions).await?;
+    }
+    if let Some(openers) = &t.openers {
+        write_openers(&mut tx, name, openers).await?;
     }
     tx.commit().await?;
     object_type(db, name).await
