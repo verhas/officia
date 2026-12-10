@@ -186,6 +186,9 @@ pub struct Acl {
     /// What the acting user may do with this ACL.
     pub rights: Vec<String>,
     pub aces: Vec<Ace>,
+    /// The types of the objects this ACL controls, so an editor can show the
+    /// actions that matter for them.
+    pub object_types: Vec<String>,
 }
 
 /// One ACL in a list to choose from.
@@ -251,6 +254,12 @@ pub async fn acl(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Acl> {
     .bind(id)
     .fetch_all(db)
     .await?;
+    let object_types = sqlx::query_scalar(
+        "select distinct type from objects where acl_id = $1 and id <> $1 order by type",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await?;
     Ok(Acl {
         id,
         name,
@@ -258,6 +267,7 @@ pub async fn acl(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Acl> {
         acl_name,
         rights,
         aces,
+        object_types,
     })
 }
 
@@ -498,7 +508,23 @@ pub async fn actions(db: &PgPool) -> AppResult<Vec<Action>> {
 }
 
 /// Managing actions needs write on the actions ACL of the forest row.
-async fn need_actions_write(db: &PgPool, who: &Actor) -> AppResult<()> {
+/// Checks a fixed machine name: a letter, then a-z, 0-9 and -.
+pub fn slug<'a>(name: &'a str, what: &str) -> AppResult<&'a str> {
+    let name = name.trim();
+    if name.len() > 63
+        || !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(AppError::BadRequest(format!(
+            "{what} name starts with a letter and holds only a-z, 0-9 and -, at most 63"
+        )));
+    }
+    Ok(name)
+}
+
+pub async fn need_actions_write(db: &PgPool, who: &Actor) -> AppResult<()> {
     let acl: Uuid = sqlx::query_scalar("select actions_acl_id from forest")
         .fetch_one(db)
         .await?;
@@ -515,16 +541,7 @@ pub async fn actions_rights(db: &PgPool, who: &Actor) -> AppResult<Vec<String>> 
 
 pub async fn create_action(db: &PgPool, who: &Actor, a: &ActionIn) -> AppResult<Action> {
     need_actions_write(db, who).await?;
-    let name = a.name.as_deref().unwrap_or("").trim();
-    if !name.starts_with(|c: char| c.is_ascii_lowercase())
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    {
-        return Err(AppError::BadRequest(
-            "an action name starts with a letter and holds only a-z, 0-9 and -".into(),
-        ));
-    }
+    let name = slug(a.name.as_deref().unwrap_or(""), "an action")?;
     let title = crate::tree::clean_name(&a.title)?;
     let done = sqlx::query(
         "insert into actions (name, title, description) values ($1, $2, $3) on conflict do nothing",

@@ -198,6 +198,30 @@ The `actions` table lists what an entry can grant:
 When the system itself acts (seeding, tests), it holds every action in the
 table.
 
+### Object types
+
+Every object has a `type`, a foreign key into `object_types`
+(`name`, `title`, `description`, `builtin`). `object_type_actions`
+(`type_name`, `action_name`) lists the **custom** actions that make sense for a
+type, such as `approve` for a filled form. The built-in actions apply to every
+type and are never listed; the trigger `object_type_actions_check` refuses them
+(`OF007`).
+
+- **Built-in types** (note, file, form-definition, form-data,
+  workflow-definition, workflow-instance, acl, group, role) cannot be renamed
+  or removed (`object_types_guard`, `OF006`). Their action lists can change.
+- **Custom types** are added by users. A type some object has cannot be
+  removed. Removing an action takes it off every type (`on delete cascade`).
+- Creating an object with an unknown type is refused.
+- Managing types needs the same right as managing actions: write on
+  `forest.actions_acl_id`.
+
+The list is a hint, not a limit: the access policy editor shows the built-in
+columns always, and a custom action only when an entry grants it, when a type
+of an object the policy controls lists it, or when the user picks a type to
+show. `GET /api/acls/{id}` returns `object_types` for that. Forms designed on a
+type will use the same list to offer the user what they may do.
+
 ### Groups and roles
 
 A group or role is two rows: a principal, which entries name and memberships

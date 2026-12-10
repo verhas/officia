@@ -121,6 +121,13 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     )
     .execute(db)
     .await?;
+    // Approving makes sense for filled forms and workflow runs.
+    sqlx::query(
+        "insert into object_type_actions (type_name, action_name) values \
+         ('form-data', 'approve'), ('workflow-instance', 'approve') on conflict do nothing",
+    )
+    .execute(db)
+    .await?;
 
     // The policies live in a tree of their own, controlled by the system ACL.
     let policies = tree::create_tree(db, sys, "Access policies").await?;

@@ -22,6 +22,7 @@ use crate::{
     error::{AppError, AppResult},
     groups,
     tree::{self, Content},
+    types,
 };
 
 /// Largest upload accepted, in bytes.
@@ -61,6 +62,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/groups/{id}",
             get(get_group).put(put_group).delete(delete_group),
+        )
+        .route("/api/types", get(list_types).post(create_type))
+        .route(
+            "/api/types/{name}",
+            get(get_type).put(update_type).delete(delete_type),
         )
         .route("/api/objects/{id}/rights", get(object_rights))
         .route("/api/principals", get(principals))
@@ -566,5 +572,45 @@ async fn delete_group(
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
     groups::delete_group(&s.db, &who, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_types(State(s): State<AppState>) -> AppResult<impl IntoResponse> {
+    Ok(Json(types::types(&s.db).await?))
+}
+
+async fn get_type(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(types::object_type(&s.db, &name).await?))
+}
+
+async fn create_type(
+    State(s): State<AppState>,
+    who: Actor,
+    Json(b): Json<types::TypeIn>,
+) -> AppResult<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(types::create_type(&s.db, &who, &b).await?),
+    ))
+}
+
+async fn update_type(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(name): Path<String>,
+    Json(b): Json<types::TypeIn>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(types::update_type(&s.db, &who, &name, &b).await?))
+}
+
+async fn delete_type(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(name): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    types::delete_type(&s.db, &who, &name).await?;
     Ok(StatusCode::NO_CONTENT)
 }

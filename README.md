@@ -123,6 +123,12 @@ Users add **custom actions** under *Actions* in the tree browser, such as
 scripts do, by asking `GET /api/objects/{id}/rights`. Built-in actions cannot be
 changed or removed.
 
+**Object types** (*Types* in the tree browser) say which custom actions apply
+to each kind of object. The policy editor shows read, write, delete and change
+policy always, and a custom action only where it matters: granted already,
+listed by a type of something the policy controls, or for a type you pick.
+Built-in types stay; you add your own. Forms will be designed on a type.
+
 **Groups and roles** are objects as well, filed in trees (the sample tree
 *People*) and protected by their own policy: read shows the members, write
 changes them, delete deletes the group. Groups and roles can contain each
@@ -205,6 +211,10 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/actions` | Built-in and custom actions |
 | `POST /api/actions` `{name, title, description?}` | Add a custom action |
 | `PUT`, `DELETE /api/actions/{name}` | Change a custom action's title and description, or remove it |
+| `GET /api/types`, `GET /api/types/{name}` | Object types with their custom actions and object counts |
+| `POST /api/types` `{name, title?, description?, actions?}` | Add a type |
+| `PUT /api/types/{name}` `{title?, description?, actions?}` | Change a type; a built-in one only its actions |
+| `DELETE /api/types/{name}` | Remove a custom type no object has |
 | `GET /api/objects/{id}/rights` | The actions the acting user holds on an object |
 | `GET /api/groups/{id}` | A group or role (by its object id) with members |
 | `PUT /api/groups/{id}` `{name?, members?}` | Rename a group, replace its members |

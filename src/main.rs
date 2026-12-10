@@ -8,6 +8,7 @@ mod dev;
 mod error;
 mod groups;
 mod tree;
+mod types;
 
 use std::time::Duration;
 

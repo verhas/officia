@@ -712,6 +712,7 @@ pub async fn add_object(
     let name = clean_name(name)?;
     let n = node(db, who, node_id).await?;
     need(&n.rights, WRITE, "put things into this folder")?;
+    crate::types::need_type(db, object_type).await?;
     let mut aces = None;
     if let Content::Group(members) = content {
         let mut tx = db.begin().await?;
@@ -1380,5 +1381,81 @@ mod tests {
             crate::groups::update_group(&db, &admin, adm, None, Some(&[])).await,
             Err(AppError::Conflict(_))
         ));
+    }
+
+    #[sqlx::test]
+    async fn object_types_list_their_actions(db: PgPool) {
+        use crate::types::{self, TypeIn};
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let anna = as_user(&db, "anna").await;
+        let t = types::object_type(&db, "form-data").await.unwrap();
+        assert!(t.builtin);
+        assert_eq!(t.actions, ["approve"]);
+        let input = |name: &str, actions: &[&str]| TypeIn {
+            name: Some(name.into()),
+            title: Some("Invoice".into()),
+            description: None,
+            actions: Some(actions.iter().map(|a| a.to_string()).collect()),
+        };
+
+        // Only who may manage actions may manage types.
+        assert!(matches!(
+            types::create_type(&db, &anna, &input("invoice", &[])).await,
+            Err(AppError::Forbidden(_))
+        ));
+        // Built-in actions apply to every type and are not listed.
+        assert!(matches!(
+            types::create_type(&db, &admin, &input("invoice", &["read"])).await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            types::create_type(&db, &admin, &input("invoice", &["nonsense"])).await,
+            Err(AppError::BadRequest(_))
+        ));
+        let t = types::create_type(&db, &admin, &input("invoice", &["approve"]))
+            .await
+            .unwrap();
+        assert_eq!((t.title.as_str(), t.actions.len()), ("Invoice", 1));
+
+        // Objects need a defined type.
+        let root = tree_root(&db, &admin, "Company").await;
+        let bill = || Content::Form(serde_json::json!({}));
+        assert!(matches!(
+            add_object(&db, &admin, root, "nosuch", "Bill", bill()).await,
+            Err(AppError::BadRequest(_))
+        ));
+        add_object(&db, &admin, root, "invoice", "Bill", bill())
+            .await
+            .unwrap();
+
+        // A type in use stays; a built-in one always stays, but its actions change.
+        assert!(matches!(
+            types::delete_type(&db, &admin, "invoice").await,
+            Err(AppError::Conflict(_))
+        ));
+        assert!(matches!(
+            types::delete_type(&db, &admin, "note").await,
+            Err(AppError::Conflict(_))
+        ));
+        let note = TypeIn {
+            name: None,
+            title: Some("Renamed".into()),
+            description: None,
+            actions: Some(vec!["approve".into()]),
+        };
+        let t = types::update_type(&db, &admin, "note", &note)
+            .await
+            .unwrap();
+        assert_eq!((t.title.as_str(), t.actions.len()), ("Note", 1));
+        // Removing an action takes it off every type.
+        access::delete_action(&db, &admin, "approve").await.unwrap();
+        assert!(
+            types::object_type(&db, "note")
+                .await
+                .unwrap()
+                .actions
+                .is_empty()
+        );
     }
 }
