@@ -253,6 +253,11 @@ pub struct Version {
 #[derive(Debug, Serialize)]
 pub struct Change {
     pub id: Uuid,
+    /// The object's name, for changes that are only in entries or members.
+    pub name: String,
+    /// A policy's entries or a group's members, before and after, readable.
+    pub entries_before: Option<Vec<String>>,
+    pub entries_after: Option<Vec<String>>,
     /// None when the object was made by this action.
     pub before: Option<Version>,
     /// None when the object was deleted by this action.
@@ -293,7 +298,23 @@ pub async fn changes(db: &PgPool, who: &Actor, entry: i64) -> AppResult<Vec<Chan
         .bind(at)
         .fetch_optional(db)
         .await?;
+        let entries = entry_sets(db, id, at).await?;
         let Some((hid, replaced)) = before else {
+            if let Some((b, a)) = entries {
+                let name: String = sqlx::query_scalar("select name from objects where id = $1")
+                    .bind(id)
+                    .fetch_optional(db)
+                    .await?
+                    .unwrap_or_default();
+                out.push(Change {
+                    id,
+                    name,
+                    entries_before: Some(b),
+                    entries_after: Some(a),
+                    before: None,
+                    after: None,
+                });
+            }
             continue;
         };
         let old: Version = sqlx::query_as(concat!(
@@ -328,11 +349,127 @@ pub async fn changes(db: &PgPool, who: &Actor, entry: i64) -> AppResult<Vec<Chan
                 .await?
             }
         };
+        let (entries_before, entries_after) = entries.unzip();
         out.push(Change {
             id,
+            name: old.name.clone(),
+            entries_before,
+            entries_after,
             before: Some(old),
             after,
         });
     }
     Ok(out)
+}
+
+/// A policy's entries or a group's members as they were before the action
+/// logged at `at` and after it, when the action replaced them.
+async fn entry_sets(
+    db: &PgPool,
+    object: Uuid,
+    at: OffsetDateTime,
+) -> AppResult<Option<(Vec<String>, Vec<String>)>> {
+    // An access policy: its entries, "who: rights".
+    let t: Option<OffsetDateTime> = sqlx::query_scalar(
+        "select max(replaced_at) from aces_history where acl_id = $1 \
+         and replaced_at <= $2 and replaced_at > $2 - interval '30 seconds'",
+    )
+    .bind(object)
+    .bind(at)
+    .fetch_one(db)
+    .await?;
+    if let Some(t) = t {
+        let before: Vec<String> = sqlx::query_scalar(
+            "select coalesce(p.name, '(deleted)') || ': ' || array_to_string(h.rights, ', ') \
+             from aces_history h left join principals p on p.id = h.principal_id \
+             where h.acl_id = $1 and h.replaced_at = $2 order by h.position",
+        )
+        .bind(object)
+        .bind(t)
+        .fetch_all(db)
+        .await?;
+        let next: Option<OffsetDateTime> = sqlx::query_scalar(
+            "select min(replaced_at) from aces_history where acl_id = $1 and replaced_at > $2",
+        )
+        .bind(object)
+        .bind(t)
+        .fetch_one(db)
+        .await?;
+        let after: Vec<String> = match next {
+            Some(n) => sqlx::query_scalar(
+                "select coalesce(p.name, '(deleted)') || ': ' || array_to_string(h.rights, ', ') \
+                 from aces_history h left join principals p on p.id = h.principal_id \
+                 where h.acl_id = $1 and h.replaced_at = $2 order by h.position",
+            )
+            .bind(object)
+            .bind(n)
+            .fetch_all(db)
+            .await?,
+            None => {
+                sqlx::query_scalar(
+                    "select p.name || ': ' || array_to_string(a.rights, ', ') \
+                 from aces a join principals p on p.id = a.principal_id \
+                 where a.acl_id = $1 order by a.position",
+                )
+                .bind(object)
+                .fetch_all(db)
+                .await?
+            }
+        };
+        return Ok(Some((before, after)));
+    }
+    // A group or role: its members, by name.
+    let group: Option<Uuid> = sqlx::query_scalar("select id from principals where object_id = $1")
+        .bind(object)
+        .fetch_optional(db)
+        .await?;
+    let Some(group) = group else { return Ok(None) };
+    let t: Option<OffsetDateTime> = sqlx::query_scalar(
+        "select max(replaced_at) from memberships_history where group_id = $1 \
+         and replaced_at <= $2 and replaced_at > $2 - interval '30 seconds'",
+    )
+    .bind(group)
+    .bind(at)
+    .fetch_one(db)
+    .await?;
+    let Some(t) = t else { return Ok(None) };
+    let before: Vec<String> = sqlx::query_scalar(
+        "select coalesce(p.name, '(deleted)') from memberships_history h \
+         left join principals p on p.id = h.member_id \
+         where h.group_id = $1 and h.replaced_at = $2 order by 1",
+    )
+    .bind(group)
+    .bind(t)
+    .fetch_all(db)
+    .await?;
+    let next: Option<OffsetDateTime> = sqlx::query_scalar(
+        "select min(replaced_at) from memberships_history where group_id = $1 and replaced_at > $2",
+    )
+    .bind(group)
+    .bind(t)
+    .fetch_one(db)
+    .await?;
+    let after: Vec<String> = match next {
+        Some(n) => {
+            sqlx::query_scalar(
+                "select coalesce(p.name, '(deleted)') from memberships_history h \
+             left join principals p on p.id = h.member_id \
+             where h.group_id = $1 and h.replaced_at = $2 order by 1",
+            )
+            .bind(group)
+            .bind(n)
+            .fetch_all(db)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar(
+                "select p.name from memberships m join principals p on p.id = m.member_id \
+             where m.group_id = $1 order by 1",
+            )
+            .bind(group)
+            .fetch_all(db)
+            .await?
+        }
+    };
+    Ok(Some((before, after)))
 }

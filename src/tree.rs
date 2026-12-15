@@ -1961,6 +1961,52 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn group_and_policy_changes_keep_the_old_entries(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sales: Uuid =
+            sqlx::query_scalar("select object_id from principals where name = 'Sales'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let sophie: Uuid = sqlx::query_scalar("select id from users where username = 'sophie'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        crate::groups::update_group(&db, &admin, sales, None, Some(&[sophie]))
+            .await
+            .unwrap();
+        let old: i64 = sqlx::query_scalar(
+            "select count(*) from memberships_history h join principals p on p.id = h.group_id \
+             where p.name = 'Sales'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(old, 4);
+        let acl: Uuid = sqlx::query_scalar("select id from objects where name = 'Sales team'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let before: i64 = sqlx::query_scalar("select count(*) from aces where acl_id = $1")
+            .bind(acl)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        sqlx::query("delete from aces where acl_id = $1 and position = 0")
+            .bind(acl)
+            .execute(&db)
+            .await
+            .unwrap();
+        let kept: i64 = sqlx::query_scalar("select count(*) from aces_history where acl_id = $1")
+            .bind(acl)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(before > 0 && kept >= 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn objects_change_type(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;

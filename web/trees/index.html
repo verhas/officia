@@ -483,7 +483,15 @@ function lineDiff(a,b){
 }
 function flat(v,p='',o={}){if(v&&typeof v==='object'&&!Array.isArray(v)){for(const k of Object.keys(v))flat(v[k],p?p+'.'+k:k,o)}else o[p||'(value)']=v;return o}
 const show=v=>v===undefined?'—':esc(typeof v==='string'?v:JSON.stringify(v));
+function entriesHTML(c){
+  if(!c.entries_before)return'';
+  const B=new Set(c.entries_before),A=new Set(c.entries_after),gone=c.entries_before.filter(x=>!A.has(x)),added=c.entries_after.filter(x=>!B.has(x));
+  if(!gone.length&&!added.length)return'';
+  return`<table class="grid chg"><thead><tr><th>Entries and members: removed</th><th>added</th></tr></thead><tbody><tr><td class="del">${gone.map(esc).join('<br>')||'—'}</td><td class="ins">${added.map(esc).join('<br>')||'—'}</td></tr></tbody></table>`;
+}
 function changeHTML(c){
+  const ent=entriesHTML(c);
+  if(!c.before)return ent?`<p><b>${esc(c.name)}</b></p>${ent}`:`<p><b>${esc(c.name)}</b>: nothing changed.</p>`;
   const b=c.before||{},a=c.after,rows=[];
   if(!a)return`<p><b>${esc(b.name)}</b> was deleted.</p>`;
   for(const [k,l] of [['name','Name'],['type','Type'],['owner','Owner'],['policy','Access policy'],['size','File size']])
@@ -496,15 +504,15 @@ function changeHTML(c){
   let text='';
   if((b.text_content??null)!==(a.text_content??null))
     text=`<pre class="diff">${lineDiff(b.text_content||'',a.text_content||'').map(([t,l])=>`<span class="${t==='+'?'ins':t==='-'?'del':''}">${t} ${esc(l)}</span>`).join('\n')}</pre>`;
-  if(!rows.length&&!text)return`<p><b>${esc(a.name)}</b>: nothing in the object itself changed.</p>`;
-  return`<p><b>${esc(a.name)}</b></p>${rows.length?`<table class="grid chg"><thead><tr><th></th><th>Before</th><th>After</th></tr></thead><tbody>${rows.join('')}</tbody></table>`:''}${text}`;
+  if(!rows.length&&!text&&!ent)return`<p><b>${esc(a.name)}</b>: nothing changed.</p>`;
+  return`<p><b>${esc(a.name)}</b></p>${ent}${rows.length?`<table class="grid chg"><thead><tr><th></th><th>Before</th><th>After</th></tr></thead><tbody>${rows.join('')}</tbody></table>`:''}${text}`;
 }
 async function showChanges(btn){
   const tr=btn.closest('tr'),nx=tr.nextElementSibling;
   if(nx?.classList.contains('lchg')){nx.remove();return}
   let cs;try{cs=await api('GET',`/log/${btn.dataset.lchg}/changes`)}catch(e){return fail(e)}
   const row=document.createElement('tr');row.className='lchg';
-  row.innerHTML=`<td colspan="5">${cs.length?cs.map(changeHTML).join(''):'<p class="hint">No saved version for this action: it did not change an object itself (for example the entries of a policy, a group\'s members, or a folder).</p>'}</td>`;
+  row.innerHTML=`<td colspan="5">${cs.length?cs.map(changeHTML).join(''):'<p class="hint">No saved version for this action: it changed no object, policy entries or group members (for example a folder).</p>'}</td>`;
   tr.after(row);
 }
 const REFK={object:'',leaf:'entry ',node:'folder ',user:'user ',group:'group ',role:'role '};

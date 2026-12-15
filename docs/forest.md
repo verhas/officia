@@ -309,8 +309,11 @@ new version was made, or the object deleted) and `history_id`. The history
 has no foreign key, so it outlives the object. In the activity log, *Changes*
 on an entry shows each involved object before and after that action: name,
 type, owner and policy; changed form fields, key by key; a line diff for text.
-The entries of a policy and the members of a group live in their own tables,
-so their history is not kept here.
+The entries of a policy and the members of a group have their own history
+tables, `aces_history` and `memberships_history`, filled the same way. Saving a
+policy or a group replaces all its rows in one transaction, so rows with the
+same `replaced_at` are the whole old set; *Changes* lists the entries and
+members removed and added.
 
 Columns added to `objects` later must be added to `object_history` in the
 same position, before `replaced_at`, since the trigger copies by position.
