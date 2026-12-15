@@ -19,6 +19,9 @@
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
+body.god{--desk:#b3261e;background:#b3261e!important}
+.godsw{display:flex;align-items:center;gap:6px;color:#fff;font-size:14px;cursor:pointer;padding:4px 10px;border:1px solid #3a5294;border-radius:6px}
+body.god .godsw{background:#fff;color:#b3261e;font-weight:700;border-color:#fff}
 body{margin:0;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
 h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
@@ -150,6 +153,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <a class="brand" href="/">Officia</a>
   <h1>Trees</h1>
   <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
+  <label class="godsw" id="godsw" title="Administrators: pass every access policy, to repair one that locked you out" hidden><input type="checkbox" id="god"> God mode</label>
   <button class="btn" id="logbtn" title="Who did what, and when (administrators)" hidden>Log</button>
   <button class="btn" id="usrbtn" title="Add and remove users (administrators)" hidden>Users</button>
   <button class="btn" id="actbtn" title="The actions access policies can grant">Actions</button>
@@ -218,12 +222,13 @@ const OPEN_KEY='officia.trees.open';
 
 const USER_KEY='officia.user';
 const S={me:null,user:localStorage.getItem(USER_KEY)||'',trees:[],kids:new Map(),open:new Set(),cur:null,listing:null,sel:new Set(),anchor:null,deep:false,clip:null,drag:null,sort:{by:'name',dir:1},infoToken:0,pendingSel:null};
+S.god=localStorage.getItem('officia.god')==='1';document.body.classList.toggle('god',S.god);document.getElementById('god').checked=S.god;
 try{S.open=new Set(JSON.parse(localStorage.getItem(OPEN_KEY)||'[]'))}catch(e){}
 const saveOpen=()=>{try{localStorage.setItem(OPEN_KEY,JSON.stringify([...S.open]))}catch(e){}};
 
 async function api(method,path,body){
   const form=body instanceof FormData;
-  const has=body!==undefined&&body!==null,headers=has&&!form?{'content-type':'application/json'}:{};if(S.user)headers['x-officia-user']=S.user;
+  const has=body!==undefined&&body!==null,headers=has&&!form?{'content-type':'application/json'}:{};if(S.user)headers['x-officia-user']=S.user;if(S.god)headers['x-officia-god']='1';
   let r;try{r=await fetch('/api'+path,{method,headers,body:form?body:has?JSON.stringify(body):undefined})}
   catch(e){throw new Error(form?'The upload was cut off: the server closed the connection. The file may be too large.':'The server cannot be reached.')}
   if(r.status===413&&!(await r.clone().text()).startsWith('{'))throw new Error('The upload is too large for the server.');
@@ -467,7 +472,7 @@ function logHTML(){
   const ref=id=>{const r=L.refs[id];if(!r)return`<span class="hint" title="${id}">(deleted)</span>`;
     const t=esc(REFK[r.kind]??'')+esc(r.name);
     return r.node_id?`<a href="#${r.node_id}" data-lgo="${r.node_id}" data-lleaf="${r.leaf_id||''}" data-lobj="${r.kind==='object'?id:''}">${t}</a>`:`<span>${t}</span>`};
-  const row=e=>`<tr class="${e.status>=400?'lfail':''}"><td class="hint" style="white-space:nowrap">${when(e.at)}</td><td>${esc(e.login_name)}${e.login_name!==e.actor_name?` <span class="hint">as</span> ${esc(e.actor_name)}`:''}</td><td>${esc(e.action)}</td><td>${e.ids.map(ref).join(', ')}</td><td class="num">${e.status<400?'✓':`<span title="refused or failed">${e.status}</span>`}</td></tr>`;
+  const row=e=>`<tr class="${e.status>=400?'lfail':''}"><td class="hint" style="white-space:nowrap">${when(e.at)}</td><td>${esc(e.login_name)}${e.login_name!==e.actor_name?` <span class="hint">as</span> ${esc(e.actor_name)}`:''}</td><td>${esc(e.action)}${e.god?' <b style="color:#b3261e" title="Done in god mode, past every access policy">god mode</b>':''}</td><td>${e.ids.map(ref).join(', ')}</td><td class="num">${e.status<400?'✓':`<span title="refused or failed">${e.status}</span>`}</td></tr>`;
   return`<div class="row" style="gap:8px;padding:8px 14px;flex-wrap:wrap;align-items:center"><label class="chk" style="margin:0">User <select id="logu"><option value="">everyone</option>${users.map(u=>`<option${u===S.logUser?' selected':''}>${esc(u)}</option>`).join('')}</select></label>${S.logObj?`<span class="hint">Only what involves ${ref(S.logObj)}</span> <button type="button" class="btn" id="lognoobj">Show all</button>`:''}</div>
   <table class="grid"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Involved</th><th class="num">Result</th></tr></thead><tbody>${L.entries.map(row).join('')}</tbody></table>
   ${L.entries.length?'':'<div class="empty">Nothing logged yet.</div>'}${L.done?'':'<div style="padding:10px 14px"><button type="button" class="btn" id="logmore">Older…</button></div>'}`;
@@ -570,7 +575,7 @@ function openButtons(it){
   return`<div class="acts">${usable.map((o,i)=>`<button class="btn${i?'':' pri'}" data-act="opn" data-i="${i}" title="${i?'':'Double click does this. '}Needs ${o.mode}">${esc(o.title)}</button>`).join('')}</div>`;
 }
 async function rawContent(it){
-  const headers=S.user?{'x-officia-user':S.user}:{};
+  const headers=S.user?{'x-officia-user':S.user}:{};if(S.god)headers['x-officia-god']='1';
   const r=await fetch('/api'+contentUrl(it).slice(4),{headers});const t=await r.text();
   if(!r.ok){let m=t;try{m=JSON.parse(t).error}catch(e){}throw new Error(m||r.statusText)}
   return t;
@@ -1045,11 +1050,15 @@ document.addEventListener('drop',async e=>{
 
 /* ---------- start ---------- */
 window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id==='inbox'){if(S.view!=='inbox')showInbox();return}if(id==='log'){if(S.view!=='log')showLog();return}if(id&&(id!==S.cur||S.view))navigate(id)});
+/* God mode: an administrator passes every policy while it is on. */
+function setGod(on){S.god=on;localStorage.setItem('officia.god',on?'1':'');document.body.classList.toggle('god',on);$('#god').checked=on}
+$('#god').addEventListener('change',async e=>{setGod(e.target.checked);S.kids.clear();await loadMe();const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id)));await refresh();toast(e.target.checked?'God mode is on: every access policy is ignored for you.':'God mode is off.')});
 async function loadMe(){
   [S.actions,S.types]=await Promise.all([api('GET','/actions').catch(()=>[]),api('GET','/types').catch(()=>[])]);
   try{S.me=await api('GET','/me')}catch(e){if(S.user){S.user='';localStorage.removeItem(USER_KEY);S.me=await api('GET','/me').catch(()=>null)}}
   const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');S.users=users;loadInbox();
   $('#usrbtn').hidden=$('#logbtn').hidden=!S.me?.admin;
+  $('#godsw').hidden=!S.me?.login_admin;if(!S.me?.login_admin&&S.god)setGod(false);
   $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');
 }
 $('#who').addEventListener('change',async e=>{

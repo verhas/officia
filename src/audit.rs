@@ -113,7 +113,8 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .filter_map(|p| p.parse().ok())
         .collect();
     let (parts, body) = req.into_parts();
-    let (login, user) = header_users(&parts);
+    let (login, user) = header_users(&parts.headers);
+    let god = crate::access::god_requested(&parts.headers);
     let res = next.run(Request::from_parts(parts, body)).await;
     let status = res.status();
     let res = if method == Method::POST && status.is_success() {
@@ -134,9 +135,9 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
     let act = action(&method, &route);
     tokio::spawn(async move {
         let r = sqlx::query(
-            "insert into activity_log (login_id, login_name, actor_id, actor_name, action, method, route, status, ids) \
+            "insert into activity_log (login_id, login_name, actor_id, actor_name, action, method, route, status, ids, god) \
              values ((select id from users where username = $1), $1, \
-                     (select id from users where username = $2), $2, $3, $4, $5, $6, $7)",
+                     (select id from users where username = $2), $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(&login)
         .bind(&user)
@@ -145,6 +146,7 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .bind(&route)
         .bind(i32::from(status.as_u16()))
         .bind(&ids)
+        .bind(god && status.is_success())
         .execute(&db)
         .await;
         if let Err(e) = r {
@@ -165,6 +167,8 @@ pub struct Entry {
     pub route: String,
     pub status: i32,
     pub ids: Vec<Uuid>,
+    /// Done in god mode, past every policy.
+    pub god: bool,
 }
 
 /// What an id in the log is, to show and to go to.
@@ -200,7 +204,7 @@ pub async fn page(
         ));
     }
     let entries: Vec<Entry> = sqlx::query_as(
-        "select id, at, login_name, actor_name, action, route, status, ids from activity_log \
+        "select id, at, login_name, actor_name, action, route, status, ids, god from activity_log \
          where ($1::bigint is null or id < $1) \
            and ($2::text is null or actor_name = $2 or login_name = $2) \
            and ($3::uuid is null or $3 = any(ids)) \

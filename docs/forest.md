@@ -301,6 +301,16 @@ folder's policy. It needs write on the folder. This is how what was handed
 over from Sales reaches Finance without either department making a shared
 folder.
 
+### God mode
+
+An administrator can switch on god mode in the top line of the Trees page.
+While it is on, the browser sends `X-Officia-God: 1` and the server lets the
+administrator past every access policy, as it does for the system, so a policy
+change that locked them out can be undone without touching the database.
+Membership of Administrators decides, not a policy, so no policy can take god
+mode away. The page turns red while it is on, and the activity log marks what
+was done in god mode.
+
 ### Activity log
 
 Every request through the data API that changes something writes a row to

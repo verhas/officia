@@ -425,7 +425,12 @@ async fn placements(
 }
 
 /// The acting user and whether they may create trees.
-async fn me(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+async fn me(
+    State(s): State<AppState>,
+    who: Actor,
+    headers: axum::http::HeaderMap,
+) -> AppResult<impl IntoResponse> {
+    let login_admin = access::login_is_admin(&s.db, &headers).await?;
     let name: String = sqlx::query_scalar("select username from users where id = $1")
         .bind(who.user_id)
         .fetch_one(&s.db)
@@ -438,6 +443,7 @@ async fn me(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoRespons
         "id": who.user_id, "username": name,
         "forest_rights": forest, "actions_rights": actions,
         "admin": who.is_admin(),
+        "login_admin": login_admin, "god": who.god,
     })))
 }
 

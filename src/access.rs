@@ -142,6 +142,9 @@ macro_rules! rights_obj {
 pub struct Actor {
     pub user_id: Option<Uuid>,
     principals: Option<Vec<Uuid>>,
+    /// An administrator in god mode: every check passes, as for the system,
+    /// so a policy change that locked them out can be undone.
+    pub god: bool,
 }
 
 impl Actor {
@@ -150,6 +153,7 @@ impl Actor {
         Actor {
             user_id: None,
             principals: None,
+            god: false,
         }
     }
 
@@ -169,6 +173,7 @@ impl Actor {
         Ok(Actor {
             user_id: Some(user_id),
             principals: Some(principals),
+            god: false,
         })
     }
 
@@ -200,10 +205,9 @@ impl Actor {
 /// The logged-in user and the user acted as, from the development headers
 /// `X-Officia-Login` (default admin) and `X-Officia-User` (default: the
 /// logged-in user). Login replaces the first once it exists.
-pub fn header_users(parts: &Parts) -> (String, String) {
+pub fn header_users(headers: &axum::http::HeaderMap) -> (String, String) {
     let get = |h: &str| {
-        parts
-            .headers
+        headers
             .get(h)
             .and_then(|v| v.to_str().ok())
             .filter(|v| !v.is_empty())
@@ -214,11 +218,29 @@ pub fn header_users(parts: &Parts) -> (String, String) {
     (login, user)
 }
 
+/// Whether the request asks for god mode (`X-Officia-God: 1`).
+pub fn god_requested(headers: &axum::http::HeaderMap) -> bool {
+    headers.get("x-officia-god").and_then(|v| v.to_str().ok()) == Some("1")
+}
+
+/// Whether the logged-in user (not the one acted as) is an administrator.
+pub async fn login_is_admin(db: &PgPool, headers: &axum::http::HeaderMap) -> AppResult<bool> {
+    let (login, _) = header_users(headers);
+    Ok(sqlx::query_scalar(
+        "select exists (select 1 from memberships m join users u on u.id = m.member_id \
+         where m.group_id = $1 and u.username = $2)",
+    )
+    .bind(ADMINISTRATORS)
+    .bind(login)
+    .fetch_one(db)
+    .await?)
+}
+
 impl FromRequestParts<AppState> for Actor {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> AppResult<Self> {
-        let (login, name) = header_users(parts);
+        let (login, name) = header_users(&parts.headers);
         let find = |n: String| async move {
             let id: Option<Uuid> = sqlx::query_scalar("select id from users where username = $1")
                 .bind(&n)
@@ -227,6 +249,28 @@ impl FromRequestParts<AppState> for Actor {
             id.ok_or_else(|| AppError::Unauthorized(format!("there is no user `{n}`")))
         };
         let id = find(name.clone()).await?;
+        // God mode: the logged-in user must be in Administrators. Membership,
+        // not a policy, decides, so no policy change can take it away.
+        if god_requested(&parts.headers) {
+            let login_id = find(login.clone()).await?;
+            let is_admin: bool = sqlx::query_scalar(
+                "select exists (select 1 from memberships where group_id = $1 and member_id = $2)",
+            )
+            .bind(ADMINISTRATORS)
+            .bind(login_id)
+            .fetch_one(&s.db)
+            .await?;
+            if !is_admin {
+                return Err(AppError::Forbidden(format!(
+                    "{login} may not use god mode: it is for administrators"
+                )));
+            }
+            return Ok(Actor {
+                user_id: Some(id),
+                principals: None,
+                god: true,
+            });
+        }
         if login != name {
             // Acting in someone else's name is for administrators.
             let login_actor = Actor::user(&s.db, find(login.clone()).await?).await?;
