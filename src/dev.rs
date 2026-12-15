@@ -58,11 +58,13 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
 
 /// Development users without 2FA, each the password of their own name, to
 /// see what other people see: sophie in Sales, frank in Finance, mia in
-/// the Managers group. Adds what is missing on every start.
+/// the Managers group, paul in Production. Adds what is missing on every start.
 pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     let sales = groups::ensure_group(db, "group", "Sales").await?;
     let finance = groups::ensure_group(db, "group", "Finance").await?;
     let managers = groups::ensure_group(db, "group", "Managers").await?;
+    // Production makes what the company sells.
+    let production = groups::ensure_group(db, "group", "Production").await?;
     // A role: whoever a filled form names in its "approver" field.
     groups::ensure_group(db, "role", "Approver").await?;
     // The Sales user was called anna before: s for Sales, like f for Finance
@@ -73,7 +75,12 @@ pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     )
     .execute(db)
     .await?;
-    for (name, group) in [("sophie", sales), ("frank", finance), ("mia", managers)] {
+    for (name, group) in [
+        ("sophie", sales),
+        ("frank", finance),
+        ("mia", managers),
+        ("paul", production),
+    ] {
         let hash = Argon2::default()
             .hash_password(name.as_bytes())
             .map_err(|e| anyhow!("cannot hash password: {e}"))?
@@ -355,7 +362,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         tree::link_object(db, sys, node, object_id, None).await?;
         // Everyone may see who is in a group; Administrators change it, and
         // Managers change the department groups.
-        let policy = if name == "Sales" || name == "Finance" {
+        let policy = if matches!(name.as_str(), "Sales" | "Finance" | "Production") {
             managed
         } else {
             everyone_reads
@@ -381,6 +388,61 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     for id in all_acls {
         access::set_acl(db, sys, Target::Object, id, everyone_reads, false).await?;
     }
+
+    // Each department has two policies of its own, in a folder of its own
+    // under Access policies:
+    //   "G public":  G does anything, everyone else reads;
+    //   "G private": G does anything, nobody else gets in.
+    // The folder and both policies are under "G public", so the department
+    // manages its own policies and makes new ones in its folder.
+    const EVERYTHING: &[&str] = &[
+        "read",
+        "write",
+        "delete",
+        "change-policy",
+        "hand-over",
+        "accept-ownership",
+    ];
+    let mut public_of = std::collections::HashMap::new();
+    for dept in ["Sales", "Finance", "Managers", "Production"] {
+        let g = group(dept).await?;
+        let folder = tree::create_node(db, sys, policies.root_id, dept).await?.id;
+        let make = |name: String, aces: Vec<Ace>| async move {
+            tree::add_object(db, sys, folder, "acl", &name, Content::Acl(aces))
+                .await
+                .map(|l| l.object_id)
+        };
+        let public = make(
+            format!("{dept} public"),
+            vec![
+                ace(g, EVERYTHING),
+                ace(EVERYONE, &["read"]),
+                ace(ADMINISTRATORS, ALL),
+            ],
+        )
+        .await?;
+        let private = make(
+            format!("{dept} private"),
+            vec![ace(g, EVERYTHING), ace(ADMINISTRATORS, ALL)],
+        )
+        .await?;
+        access::set_acl(db, sys, Target::Node, folder, public, true).await?;
+        for id in [public, private] {
+            access::set_acl(db, sys, Target::Object, id, public, false).await?;
+        }
+        public_of.insert(dept, public);
+    }
+
+    // Production's own corner of the company.
+    let prod = tree::create_node(db, sys, root, "Production").await?.id;
+    access::set_acl(db, sys, Target::Node, prod, public_of["Production"], false).await?;
+    add(
+        prod,
+        "note",
+        "Bill of materials: Desk",
+        text("Desk top, 4 legs, 16 screws, 1 manual."),
+    )
+    .await?;
 
     tracing::info!("sample trees created: Access policies, Company, Customers and People");
     Ok(())

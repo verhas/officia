@@ -1342,13 +1342,13 @@ mod tests {
         let l = listing(&db, &sophie, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
-            ["Forms", "Sales", "Workflows"]
+            ["Forms", "Production", "Sales", "Workflows"]
         );
-        assert_eq!(l.node.child_count, 3);
+        assert_eq!(l.node.child_count, 4);
         let l = listing(&db, &mia, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
-            ["Finance", "Forms", "Sales", "Workflows"]
+            ["Finance", "Forms", "Production", "Sales", "Workflows"]
         );
 
         // HR is hidden from mia: asking for it by id is "not found".
@@ -1496,8 +1496,8 @@ mod tests {
         .await;
         assert!(matches!(r, Err(AppError::Conflict(_))));
         // In the sample data everyone reads the policies, to choose from them.
-        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 5);
-        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 5);
+        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 13);
+        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 13);
         // Only an ACL can control something.
         let company = tree_root(&db, &admin, "Company").await;
         let readme = leaves(&db, &admin, company, false).await.unwrap().remove(0);
@@ -1614,7 +1614,7 @@ mod tests {
         let ls = leaves(&db, &sophie, groups_node.id, false).await.unwrap();
         assert_eq!(
             names(&ls, |l| &l.name),
-            ["Administrators", "Everyone", "Finance", "Managers", "Sales"]
+            ["Administrators", "Everyone", "Finance", "Managers", "Production", "Sales"]
         );
 
         // sophie can see Finance's members but not change them.
@@ -1848,7 +1848,7 @@ mod tests {
             ["frank", "sophie"]
         );
         let all = names(access::group_users(&db, access::EVERYONE).await.unwrap());
-        assert_eq!(all, ["admin", "frank", "mia", "sophie"]);
+        assert_eq!(all, ["admin", "frank", "mia", "paul", "sophie"]);
         let sophie = id("sophie").await;
         assert!(matches!(
             access::group_users(&db, sophie).await,

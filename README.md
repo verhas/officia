@@ -160,6 +160,13 @@ under **Acting as** in the tree browser, or send the header
 | `sophie` | group Sales | Company (without Finance and HR), Customers; writes in Sales and Customers |
 | `frank` | group Finance | Company without Sales and HR; writes in Finance |
 | `mia` | group Managers | Reads Sales, Finance and Customers, writes nothing; may `approve` in Finance, and on the ACME offer as its Approver |
+| `paul` | group Production | Company / Production; reads what everyone reads |
+
+Each department (Sales, Finance, Managers, Production) has a folder in
+*Access policies* with two policies: **G public** (the group does anything,
+everyone else reads) and **G private** (the group does anything, nobody else
+gets in). The folder and both policies are under *G public*, so each
+department manages its own policies and makes new ones there.
 
 In *Customers / Globex*, sophie sees the entry *Invoice approval #1042* but cannot
 open it: the entry is Sales', the invoice is Finance's.
