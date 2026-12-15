@@ -54,7 +54,8 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 .crumbs .sl{color:var(--line)}
 .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 14px 10px;border-bottom:1px solid var(--line)}
 .bar .sep{width:1px;height:24px;background:var(--line);margin:0 4px}
-.chk{display:flex;align-items:center;gap:6px;margin-left:auto;font-size:14px;color:var(--muted);cursor:pointer;white-space:nowrap}
+#flt{margin-left:auto;width:13em;padding:4px 8px;border:1px solid var(--line);border-radius:6px;font:inherit;font-size:14px;background:var(--panel);color:inherit}
+.chk{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--muted);cursor:pointer;white-space:nowrap}
 .chk input{width:17px;height:17px;accent-color:var(--mag)}
 .list{flex:1;overflow:auto;outline:none;position:relative}
 .grid{width:100%;border-collapse:collapse;font-size:14px}
@@ -93,7 +94,7 @@ dialog{border:0;border-radius:12px;padding:20px;background:var(--panel);color:va
 dialog::backdrop{background:#0b1f4b99}
 dialog h2{font-size:20px;margin-bottom:12px}
 [hidden]{display:none!important}
-input.fsrch{margin-bottom:4px;font-weight:400}
+input.fsrch{justify-self:start;width:16em;max-width:100%;margin:2px 0 4px;padding:3px 8px 3px 24px;font-size:13px;font-weight:400;border:1px solid var(--line);border-radius:999px;background:var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.5'%3E%3Ccircle cx='10' cy='10' r='6'/%3E%3Cpath d='M15 15l5 5'/%3E%3C/svg%3E") no-repeat 7px center/12px;color:inherit}
 dialog label{display:grid;gap:4px;margin:10px 0;font-size:14px;font-weight:600}
 dialog input,dialog select,dialog textarea{border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:15px;font-weight:400;background:var(--panel);width:100%}
 dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:13px;resize:vertical}
@@ -163,6 +164,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
       <button class="btn" id="moveto">Move to…</button>
       <button class="btn" id="linkto" title="Place the selected items in another folder too">Also place in…</button>
       <button class="btn" id="del" title="Delete (Del)">Delete</button>
+      <input type="search" id="flt" placeholder="Filter by name" aria-label="Filter by name" autocomplete="off">
       <label class="chk"><input type="checkbox" id="deep">Include subfolders</label>
     </div>
     <div class="list" id="list" tabindex="0" aria-label="Folder contents"></div>
@@ -251,7 +253,7 @@ async function refresh(){
   await loadListing();render();
 }
 async function navigate(id){
-  if(id!==S.cur){S.sel.clear();S.anchor=null}
+  if(id!==S.cur){S.sel.clear();S.anchor=null;S.filter='';$('#flt').value=''}
   S.cur=id;await loadListing();
   if(S.cur&&location.hash.slice(1)!==S.cur)location.hash=S.cur;
   render();$('#list').focus({preventScroll:true});
@@ -292,7 +294,8 @@ function rows(){
   const ns=L.nodes.map(n=>({k:'n:'+n.id,f:true,it:n})).sort((a,b)=>by==='date'?dir*(a.it.created_at<b.it.created_at?-1:1):dir*coll.compare(a.it.name,b.it.name));
   const cmp={name:(a,b)=>coll.compare(a.name,b.name),type:(a,b)=>coll.compare(tlabel(a.object_type),tlabel(b.object_type))||coll.compare(a.name,b.name),size:(a,b)=>(a.size??0)-(b.size??0),date:(a,b)=>a.updated_at<b.updated_at?-1:a.updated_at>b.updated_at?1:0,places:(a,b)=>a.link_count-b.link_count};
   const ls=L.leaves.map(l=>({k:'l:'+l.id,f:false,it:l})).sort((a,b)=>S.deep&&by==='name'?coll.compare(a.it.folder??'',b.it.folder??'')||coll.compare(a.it.name,b.it.name):dir*(cmp[by]||cmp.name)(a.it,b.it));
-  return[...ns,...ls];
+  const words=(S.filter||'').toLowerCase().split(/\s+/).filter(Boolean),hit=r=>words.every(w=>r.it.name.toLowerCase().includes(w));
+  return words.length?[...ns.filter(hit),...ls.filter(hit)]:[...ns,...ls];
 }
 const size=b=>b==null?'':b<1024?b+' B':b<1048576?(b/1024).toFixed(1)+' KB':(b/1048576).toFixed(1)+' MB';
 const when=s=>{const d=new Date(s);return isNaN(d)?'':d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})};
@@ -306,7 +309,7 @@ function renderList(){
     R.map(r=>{const it=r.it,cls=(S.sel.has(r.k)?'sel ':'')+(cut.has(r.k)?'cut':'');
       if(r.f)return`<tr data-k="${r.k}" class="${cls}" draggable="true" data-drop="${it.id}"><td><div class="nmc"><svg class="ic f"><use href="#i-folder"/></svg><span class="nm">${esc(it.name)}</span></div></td><td>Folder</td><td class="num hide-s">${it.child_count+it.leaf_count} item${it.child_count+it.leaf_count===1?'':'s'}</td><td class="hide-s">${when(it.created_at)}</td><td class="hide-s"></td></tr>`;
       return`<tr data-k="${r.k}" class="${cls}" draggable="true"><td><div class="nmc"><svg class="ic"><use href="#i-${icon(it.object_type)}"/></svg><span class="nm">${esc(it.name)}</span>${it.folder?`<small>in ${esc(it.folder)}</small>`:''}</div></td><td${it.object_readable?'':' class="lock" title="You may see this entry but not open what it points to"'}>${esc(tlabel(it.object_type))}</td><td class="num hide-s">${size(it.size)}</td><td class="hide-s">${when(it.updated_at)}</td><td class="num hide-s">${it.link_count>1?`<span class="multi" title="Appears in ${it.link_count} places">${it.link_count}</span>`:''}</td></tr>`;
-    }).join('')+'</tbody></table>'+(R.length?'':'<div class="empty">This folder is empty.<br>Drop files here, or use New folder and New item.</div>');
+    }).join('')+'</tbody></table>'+(R.length?'':S.filter?`<div class="empty">Nothing here has “${esc(S.filter)}” in its name.</div>`:'<div class="empty">This folder is empty.<br>Drop files here, or use New folder and New item.</div>');
 }
 /* Selection changes repaint rows in place, so a double-click lands on the same row. */
 function paintSel(){for(const tr of list.querySelectorAll('tr[data-k]'))tr.classList.toggle('sel',S.sel.has(tr.dataset.k));renderStatus();renderButtons();renderInfo()}
@@ -318,6 +321,7 @@ function renderStatus(){
   const L=S.listing;if(!L){$('#status').textContent='';return}
   const n=L.nodes.length,l=L.leaves.length;
   let h=`<span>${n} folder${n===1?'':'s'}, ${l} item${l===1?'':'s'}${S.deep?' including subfolders':''}</span>`;
+  if(S.filter){const m=rows().length;h+=`<span>${m} match${m===1?'':'es'} “${esc(S.filter)}”</span>`}
   if(S.sel.size)h+=`<span>${S.sel.size} selected</span>`;
   if(S.clip){const c=S.clip.nodes.length+S.clip.leaves.length;h+=`<span><b>${c} ${S.clip.mode==='move'?'cut':'copied'}</b>: paste into a folder with Ctrl+V</span>`}
   $('#status').innerHTML=h;
@@ -672,17 +676,17 @@ async function editAcl(id,ro){
   try{[acl,people,S.types]=await Promise.all([api('GET',`/acls/${id}`),api('GET','/principals'),api('GET','/types')])}catch(e){return fail(e)}
   const w=can(acl,'write')&&!ro,kinds={group:'Groups',role:'Roles',user:'Users'};
   const opts=sel=>Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k).map(p=>`<option value="${p.id}"${p.id===sel?' selected':''}>${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
-  let shown=[...acl.object_types],cols=aclColumns(acl.aces,shown);
+  let shown=acl.object_types.slice(0,1),cols=aclColumns(acl.aces,shown);
   const row=(a,cols)=>`<tr><td class="pc"><select ${w?'':'disabled'} aria-label="Who">${opts(a.principal_id)}</select></td>${cols.map(r=>`<td class="c"><input type="checkbox" data-r="${r}"${a.rights.includes(r)?' checked':''}${w?'':' disabled'} aria-label="${esc(actionTitle(r))}"></td>`).join('')}<td>${w?'<button type="button" class="rm" aria-label="Remove entry">×</button>':''}</td></tr>`;
   const current=()=>[...dlg.querySelectorAll('#ab tr')].map(tr=>({principal_id:tr.querySelector('select').value,rights:[...tr.querySelectorAll('[data-r]:checked')].map(c=>c.dataset.r)}));
   const table=aces=>`<thead><tr><th class="pc">Who</th>${actionHead(cols)}<th></th></tr></thead><tbody id="ab">${aces.map(a=>row(a,cols)).join('')}</tbody>`;
-  const typeOpts=()=>`<option value="">Show the actions of a type…</option>`+(S.types||[]).filter(t=>t.actions.length&&!shown.includes(t.name)).map(t=>`<option value="${esc(t.name)}">${esc(t.title)} · ${t.actions.map(a=>esc(actionTitle(a))).join(', ')}</option>`).join('');
-  const shownText=()=>shown.length?'Showing the actions for: '+shown.map(t=>esc(tlabel(t))).join(', ')+'.':'';
+  const typeOpts=()=>`<option value=""${shown.length?'':' selected'}>Built-in actions only</option>`+(S.types||[]).filter(t=>t.actions.length||shown.includes(t.name)).map(t=>`<option value="${esc(t.name)}"${shown.includes(t.name)?' selected':''}>${esc(t.title)} · ${t.actions.map(a=>esc(actionTitle(a))).join(', ')||'no further actions'}</option>`).join('');
+  const shownText=()=>acl.object_types.length>1?`This policy controls objects of several types (${acl.object_types.map(t=>esc(tlabel(t))).join(', ')}). A policy is best kept for one type.`:'';
   const p=openDialog(`<h2>${w?'Edit':'View'} access policy</h2><label>Name<input name="name" value="${esc(acl.name)}" maxlength="255" ${w?'required':'readonly'}></label>
     <div style="overflow-x:auto"><table class="aces" id="at">${table(acl.aces)}</table></div>
-    <div class="row" style="margin-top:8px">${w?'<button type="button" class="btn" id="aadd">Add entry</button>':''}<select id="atype" aria-label="Show the actions of a type" style="flex:1">${typeOpts()}</select></div>
+    <div class="row" style="margin-top:8px">${w?'<button type="button" class="btn" id="aadd">Add entry</button>':''}<label style="display:flex;align-items:center;gap:8px;margin:0;flex:1;font-weight:400">Show actions for<select id="atype" aria-label="Show the actions of type" style="flex:1">${typeOpts()}</select></label></div>
     <p class="hint" id="ashown">${shownText()}</p>
-    <p class="hint">Each entry gives a user, group or role rights on everything this policy controls. Read: see it (a folder: list it). Write: change it (a folder: add and remove things in it). Delete: remove it. Change policy: put it under another policy. Further actions show when a type this policy controls lists them, or when an entry grants them; pick a type to show its actions. Rights add up; there is no deny. This policy itself is controlled by <b>${esc(acl.acl_name)}</b>.</p>`,f=>{
+    <p class="hint">Each entry gives a user, group or role rights on everything this policy controls. Read: see it (a folder: list it). Write: change it (a folder: add and remove things in it). Delete: remove it. Change policy: put it under another policy. Further actions show for the type chosen above, and whenever an entry grants them. Rights add up; there is no deny. This policy itself is controlled by <b>${esc(acl.acl_name)}</b>.</p>`,f=>{
       if(!w)return null;
       const aces=current();
       if(aces.some(a=>!a.rights.length))throw new Error('Every entry needs at least one right. Remove the entries without any.');
@@ -692,9 +696,9 @@ async function editAcl(id,ro){
   dlg.classList.add('wide');
   $('#dok').textContent=w?'Save':'Close';
   $('#atype').addEventListener('change',e=>{
-    const t=e.target.value;if(!t)return;
-    const aces=w?current():acl.aces;shown.push(t);cols=aclColumns(aces,shown);
-    $('#at').innerHTML=table(aces);e.target.innerHTML=typeOpts();$('#ashown').innerHTML=shownText();
+    const t=e.target.value;
+    const aces=w?current():acl.aces;shown=t?[t]:[];cols=aclColumns(aces,shown);
+    $('#at').innerHTML=table(aces);
   });
   if(w){
     $('#aadd').addEventListener('click',()=>{$('#ab').insertAdjacentHTML('beforeend',row({principal_id:'',rights:['read']},cols))});
@@ -847,6 +851,8 @@ $('#mkitem').addEventListener('click',newItem);
 $('#upbtn').addEventListener('click',()=>$('#upfile').click());
 $('#upfile').addEventListener('change',e=>{upload(S.cur,[...e.target.files]);e.target.value=''});
 $('#dup').addEventListener('click',()=>duplicateSel());
+$('#flt').addEventListener('input',e=>{S.filter=e.target.value.trim();const keys=new Set(rows().map(r=>r.k));for(const k of [...S.sel])if(!keys.has(k))S.sel.delete(k);renderList();renderStatus();renderButtons();renderInfo()});
+$('#flt').addEventListener('keydown',e=>{if(e.key==='Escape'&&e.target.value){e.preventDefault();e.target.value='';e.target.dispatchEvent(new Event('input'))}else if(e.key==='ArrowDown'){e.preventDefault();$('#list').focus()}});
 $('#rename').addEventListener('click',()=>{const k=[...S.sel][0];if(k)startRename(k)});
 $('#moveto').addEventListener('click',moveDialog);
 $('#linkto').addEventListener('click',linkDialog);
