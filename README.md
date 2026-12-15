@@ -289,6 +289,10 @@ is an object with `additionalProperties: false`.
 | Person | `string`, `format: "x-user-ref"`, `x-group`: the id of the group or role to pick from |
 | People | `array` of `x-user-ref` strings, `uniqueItems`, `x-group`, optional `minItems`/`maxItems` |
 
+Every object in a schema lists its field keys in `x-order`. The database
+stores JSON as `jsonb`, which sorts object keys, so the order of `properties`
+is not kept; the designer and the form pages show fields in `x-order` order.
+
 ### Conventions
 
 - **Display settings live in `x-ui`.** Anything that affects how a field is

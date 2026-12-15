@@ -350,7 +350,7 @@ function problems(f){
 function objSchema(fields){
   const o={type:'object',properties:{}};const req=[];
   for(const f of fields){o.properties[f.key]=fieldSchema(f);if(f.required)req.push(f.key)}
-  if(req.length)o.required=req;o.additionalProperties=false;return o;
+  if(req.length)o.required=req;o['x-order']=fields.map(f=>f.key);o.additionalProperties=false;return o;
 }
 function fieldSchema(f){
   const s={title:f.label};if(f.help)s.description=f.help;const ui={};
@@ -385,7 +385,7 @@ function fieldSchema(f){
 function toSchema(){const s={'$schema':'https://json-schema.org/draft/2020-12/schema',title:model.title};if(model.description)s.description=model.description;return Object.assign(s,objSchema(model.fields))}
 
 /* ---------- schema in ---------- */
-function fieldsFrom(o){const req=o.required||[];return Object.entries(o.properties||{}).map(([k,p])=>fieldFrom(k,p||{},req.includes(k)))}
+function fieldsFrom(o){const req=o.required||[],ord=o['x-order']||[],at=k=>{const i=ord.indexOf(k);return i<0?1e9:i};return Object.entries(o.properties||{}).sort((a,b)=>at(a[0])-at(b[0])).map(([k,p])=>fieldFrom(k,p||{},req.includes(k)))}
 function fieldFrom(key,p,req){
   const ui=p['x-ui']||{},w=ui.widget,it=p.items||{};let kind;
   if(w==='textarea'||w==='money'||w==='phone'||w==='attachment')kind=w;
@@ -573,8 +573,10 @@ document.addEventListener('dragstart',e=>{
   requestAnimationFrame(()=>document.body.classList.add('dragging'));
 });
 document.addEventListener('dragend',()=>{drag=null;document.body.classList.remove('dragging');document.querySelectorAll('.slot.over').forEach(s=>s.classList.remove('over'))});
-$('#paper').addEventListener('dragover',e=>{const s=e.target.closest('.slot');if(!drag||!s)return;e.preventDefault();document.querySelectorAll('.slot.over').forEach(x=>x!==s&&x.classList.remove('over'));s.classList.add('over')});
-$('#paper').addEventListener('drop',e=>{const s=e.target.closest('.slot');if(!drag||!s)return;e.preventDefault();const d=drag;drag=null;document.body.classList.remove('dragging');
+/* The slot under the pointer, or else the nearest one: a drop just past a thin slot still lands. */
+function slotAt(e){const s=e.target.closest('.slot');if(s)return s;let best=null,bd=Infinity;for(const x of $('#paper').querySelectorAll('.slot')){const b=x.getBoundingClientRect();if(!b.width)continue;const dx=Math.max(b.left-e.clientX,0,e.clientX-b.right),dy=Math.max(b.top-e.clientY,0,e.clientY-b.bottom),d=dx*4+dy;if(d<bd){bd=d;best=x}}return best}
+$('#paper').addEventListener('dragover',e=>{const s=slotAt(e);if(!drag||!s)return;e.preventDefault();document.querySelectorAll('.slot.over').forEach(x=>x!==s&&x.classList.remove('over'));s.classList.add('over')});
+$('#paper').addEventListener('drop',e=>{const s=slotAt(e);if(!drag||!s)return;e.preventDefault();const d=drag;drag=null;document.body.classList.remove('dragging');
   if(d.add)insert(d.add,s.dataset.list,+s.dataset.i);else move(d.move,s.dataset.list,+s.dataset.i)});
 
 /* ---------- try it ---------- */

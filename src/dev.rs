@@ -198,7 +198,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
             "requested_by": { "title": "Requested by", "type": "string" },
             "amount": { "title": "Amount", "type": "number", "multipleOf": 0.01, "x-ui": { "widget": "money", "currency": "EUR" } }
         },
-        "required": ["requested_by"], "additionalProperties": false
+        "required": ["requested_by"], "x-order": ["requested_by", "amount"], "additionalProperties": false
     }))).await?;
     let offer_form = add(forms, "form-definition", "Offer", Content::Form(json!({
         "title": "Offer", "type": "object",
@@ -206,7 +206,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
             "customer": { "title": "Customer", "type": "string" },
             "total": { "title": "Total", "type": "number", "multipleOf": 0.01, "x-ui": { "widget": "money", "currency": "EUR" } }
         },
-        "required": ["customer"], "additionalProperties": false
+        "required": ["customer"], "x-order": ["customer", "total"], "additionalProperties": false
     }))).await?;
     let acme_offer = add(
         offers,
