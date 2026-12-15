@@ -84,6 +84,9 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 .info .big{width:44px;height:44px;color:var(--muted)}
 .info .acts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
 .info h3{font-size:14px;margin:14px 0 6px}
+.icw{position:relative;display:inline-flex;flex:none}
+.icw .ho{position:absolute;right:-7px;bottom:-6px;font-size:12px;line-height:15px;min-width:15px;text-align:center;border-radius:50%;background:var(--mag,#c2185b);color:#fff;font-weight:700;box-shadow:0 0 0 2px var(--panel,#fff)}
+.grid td.acl{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:16em}
 .places{list-style:none;margin:0;padding:0;font-size:14px}
 .places li{margin:2px 0}
 .places a{color:var(--ink);text-decoration:none;display:block;padding:5px 8px;border-radius:6px;background:var(--sunk);overflow-wrap:anywhere}
@@ -296,8 +299,8 @@ const treeOf=()=>S.listing?.node.tree_id;
 function rows(){
   const L=S.listing;if(!L)return[];
   const {by,dir}=S.sort;
-  const ns=L.nodes.map(n=>({k:'n:'+n.id,f:true,it:n})).sort((a,b)=>by==='date'?dir*(a.it.created_at<b.it.created_at?-1:1):dir*coll.compare(a.it.name,b.it.name));
-  const cmp={name:(a,b)=>coll.compare(a.name,b.name),type:(a,b)=>coll.compare(tlabel(a.object_type),tlabel(b.object_type))||coll.compare(a.name,b.name),size:(a,b)=>(a.size??0)-(b.size??0),date:(a,b)=>a.updated_at<b.updated_at?-1:a.updated_at>b.updated_at?1:0,places:(a,b)=>a.link_count-b.link_count};
+  const ns=L.nodes.map(n=>({k:'n:'+n.id,f:true,it:n})).sort((a,b)=>by==='acl'?dir*(coll.compare(a.it.acl_name||'',b.it.acl_name||'')||coll.compare(a.it.name,b.it.name)):by==='date'?dir*(a.it.created_at<b.it.created_at?-1:1):dir*coll.compare(a.it.name,b.it.name));
+  const cmp={name:(a,b)=>coll.compare(a.name,b.name),type:(a,b)=>coll.compare(tlabel(a.object_type),tlabel(b.object_type))||coll.compare(a.name,b.name),size:(a,b)=>(a.size??0)-(b.size??0),date:(a,b)=>a.updated_at<b.updated_at?-1:a.updated_at>b.updated_at?1:0,acl:(a,b)=>coll.compare(a.object_acl_name||a.acl_name||'',b.object_acl_name||b.acl_name||'')||coll.compare(a.name,b.name)};
   const ls=L.leaves.map(l=>({k:'l:'+l.id,f:false,it:l})).sort((a,b)=>S.deep&&by==='name'?coll.compare(a.it.folder??'',b.it.folder??'')||coll.compare(a.it.name,b.it.name):dir*(cmp[by]||cmp.name)(a.it,b.it));
   const words=(S.filter||'').toLowerCase().split(/\s+/).filter(Boolean),hit=r=>words.every(w=>r.it.name.toLowerCase().includes(w));
   return words.length?[...ns.filter(hit),...ls.filter(hit)]:[...ns,...ls];
@@ -311,10 +314,10 @@ function renderList(){
   if(!S.listing){el.innerHTML='<div class="empty">Nothing to show.</div>';return}
   const R=rows(),cut=cutKeys(),{by,dir}=S.sort;
   const th=(k,l,c='')=>`<th data-sort="${k}" class="${c}${by===k?' on':''}" aria-sort="${by===k?(dir>0?'ascending':'descending'):'none'}">${l}${by===k?(dir>0?' ↑':' ↓'):''}</th>`;
-  el.innerHTML=`<table class="grid"><thead><tr>${th('name','Name')}${th('type','Type')}${th('size','Size','num hide-s')}${th('date','Modified','hide-s')}${th('places','Places','num hide-s')}</tr></thead><tbody>`+
+  el.innerHTML=`<table class="grid"><thead><tr>${th('name','Name')}${th('type','Type')}${th('size','Size','num hide-s')}${th('date','Modified','hide-s')}${th('acl','Access policy','hide-s')}</tr></thead><tbody>`+
     R.map(r=>{const it=r.it,cls=(S.sel.has(r.k)?'sel ':'')+(cut.has(r.k)?'cut':'');
-      if(r.f)return`<tr data-k="${r.k}" class="${cls}" draggable="true" data-drop="${it.id}"><td><div class="nmc"><svg class="ic f"><use href="#i-folder"/></svg><span class="nm">${esc(it.name)}</span></div></td><td>Folder</td><td class="num hide-s">${it.child_count+it.leaf_count} item${it.child_count+it.leaf_count===1?'':'s'}</td><td class="hide-s">${when(it.created_at)}</td><td class="hide-s"></td></tr>`;
-      return`<tr data-k="${r.k}" class="${cls}" draggable="true"><td><div class="nmc"><svg class="ic"><use href="#i-${icon(it.object_type)}"/></svg><span class="nm">${esc(it.name)}</span>${it.folder?`<small>in ${esc(it.folder)}</small>`:''}</div></td><td${it.object_readable?'':' class="lock" title="You may see this entry but not open what it points to"'}>${esc(tlabel(it.object_type))}</td><td class="num hide-s">${size(it.size)}</td><td class="hide-s">${when(it.updated_at)}</td><td class="num hide-s">${it.link_count>1?`<span class="multi" title="Appears in ${it.link_count} places">${it.link_count}</span>`:''}</td></tr>`;
+      if(r.f)return`<tr data-k="${r.k}" class="${cls}" draggable="true" data-drop="${it.id}"><td><div class="nmc"><svg class="ic f"><use href="#i-folder"/></svg><span class="nm">${esc(it.name)}</span></div></td><td>Folder</td><td class="num hide-s">${it.child_count+it.leaf_count} item${it.child_count+it.leaf_count===1?'':'s'}</td><td class="hide-s">${when(it.created_at)}</td><td class="hide-s acl">${esc(it.acl_name||'')}</td></tr>`;
+      return`<tr data-k="${r.k}" class="${cls}" draggable="true"><td><div class="nmc"><span class="icw"><svg class="ic"><use href="#i-${icon(it.object_type)}"/></svg>${it.proposed_owner?`<span class="ho" title="Being handed over to ${esc(it.proposed_owner_name||'')}">⇄</span>`:''}</span><span class="nm">${esc(it.name)}</span>${it.link_count>1?`<span class="multi" title="Appears in ${it.link_count} places">${it.link_count}</span>`:''}${it.folder?`<small>in ${esc(it.folder)}</small>`:''}</div></td><td${it.object_readable?'':' class="lock" title="You may see this entry but not open what it points to"'}>${esc(tlabel(it.object_type))}</td><td class="num hide-s">${size(it.size)}</td><td class="hide-s">${when(it.updated_at)}</td><td class="hide-s acl"${it.object_readable?'':' title="The entry\'s policy; you may not see the document\'s"'}>${esc(it.object_acl_name||it.acl_name||'')}</td></tr>`;
     }).join('')+'</tbody></table>'+(R.length?'':S.filter?`<div class="empty">Nothing here has “${esc(S.filter)}” in its name.</div>`:'<div class="empty">This folder is empty.<br>Drop files here, or use New folder and New item.</div>');
 }
 /* Selection changes repaint rows in place, so a double-click lands on the same row. */
