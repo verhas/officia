@@ -20,7 +20,7 @@ use crate::{
     AppState,
     access::{self, Ace, ActionIn, Actor, Target},
     error::{AppError, AppResult},
-    groups,
+    groups, owners,
     tree::{self, Content},
     types,
 };
@@ -56,6 +56,15 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects", get(list_objects))
         .route("/api/objects/{id}/form", get(get_form).put(put_form))
         .route("/api/objects/{id}/type", axum::routing::put(put_type))
+        .route(
+            "/api/objects/{id}/handover",
+            get(handover_candidates)
+                .post(start_handover)
+                .delete(cancel_handover),
+        )
+        .route("/api/objects/{id}/takeover", post(take_over))
+        .route("/api/objects/{id}/owner", axum::routing::put(put_owner))
+        .route("/api/inbox", get(inbox))
         .route("/api/limits", get(limits))
         .route("/api/objects/{id}/placements", get(placements))
         .route("/api/me", get(me))
@@ -422,6 +431,7 @@ async fn me(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoRespons
     Ok(Json(json!({
         "id": who.user_id, "username": name,
         "forest_rights": forest, "actions_rights": actions,
+        "admin": who.is_admin(),
     })))
 }
 
@@ -682,6 +692,62 @@ async fn get_form(
 #[derive(Deserialize)]
 struct FormLink {
     form_schema: Uuid,
+}
+
+#[derive(Deserialize)]
+struct UserPick {
+    user_id: Uuid,
+}
+
+/// The users a hand over can propose.
+async fn handover_candidates(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(owners::candidates(&s.db, &who, id).await?))
+}
+
+async fn start_handover(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<UserPick>,
+) -> AppResult<StatusCode> {
+    owners::hand_over(&s.db, &who, id, b.user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cancel_handover(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    owners::cancel(&s.db, &who, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn take_over(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    owners::take_over(&s.db, &who, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn put_owner(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<UserPick>,
+) -> AppResult<StatusCode> {
+    owners::set_owner(&s.db, &who, id, b.user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn inbox(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(owners::inbox(&s.db, &who).await?))
 }
 
 #[derive(Deserialize)]

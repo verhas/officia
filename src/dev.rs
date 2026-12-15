@@ -6,7 +6,7 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::{
-    access::{self, ADMINISTRATORS, Ace, Actor, EVERYONE, SYSTEM_ACL, Target},
+    access::{self, ADMINISTRATORS, Ace, Actor, EVERYONE, OWNER_ROLE, SYSTEM_ACL, Target},
     groups,
     tree::{self, Content},
 };
@@ -62,7 +62,9 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
 pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     let sales = groups::ensure_group(db, "group", "Sales").await?;
     let finance = groups::ensure_group(db, "group", "Finance").await?;
-    let managers = groups::ensure_group(db, "role", "Managers").await?;
+    let managers = groups::ensure_group(db, "group", "Managers").await?;
+    // A role: whoever a filled form names in its "approver" field.
+    groups::ensure_group(db, "role", "Approver").await?;
     for (name, group) in [("anna", sales), ("frank", finance), ("mia", managers)] {
         let hash = Argon2::default()
             .hash_password(name.as_bytes())
@@ -107,13 +109,14 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         .fetch_one(db)
         .await
     };
-    let (sales_g, finance_g, managers) = (
+    let (sales_g, finance_g, managers, approver) = (
         group("Sales").await?,
         group("Finance").await?,
         group("Managers").await?,
+        group("Approver").await?,
     );
+    const OWN: &[&str] = &["read", "write", "delete", "hand-over"];
     const ALL: &[&str] = &["read", "write", "delete", "change-policy"];
-    const WORK: &[&str] = &["read", "write", "delete"];
     // A custom action: nothing in the core checks it; workflow scripts do.
     sqlx::query(
         "insert into actions (name, title, description) values ('approve', 'Approve', \
@@ -145,8 +148,10 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     let sales_acl = acl(
         "Sales team",
         vec![
-            ace(sales_g, WORK),
-            ace(managers, &["read"]),
+            ace(sales_g, &["read", "write", "delete", "accept-ownership"]),
+            ace(managers, &["read", "accept-ownership"]),
+            ace(OWNER_ROLE, OWN),
+            ace(approver, &["read", "approve"]),
             ace(ADMINISTRATORS, ALL),
         ],
     )
@@ -154,8 +159,10 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     let finance_acl = acl(
         "Finance team",
         vec![
-            ace(finance_g, WORK),
+            ace(finance_g, &["read", "write", "delete", "accept-ownership"]),
             ace(managers, &["read", "approve"]),
+            ace(OWNER_ROLE, OWN),
+            ace(approver, &["read", "approve"]),
             ace(ADMINISTRATORS, ALL),
         ],
     )
@@ -204,9 +211,10 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         "title": "Offer", "type": "object",
         "properties": {
             "customer": { "title": "Customer", "type": "string" },
+            "approver": { "title": "Approver", "type": "string", "format": "x-user-ref", "x-role": approver.to_string(), "x-group": managers.to_string(), "x-ui": { "widget": "role" } },
             "total": { "title": "Total", "type": "number", "multipleOf": 0.01, "x-ui": { "widget": "money", "currency": "EUR" } }
         },
-        "required": ["customer"], "x-order": ["customer", "total"], "additionalProperties": false
+        "required": ["customer"], "x-order": ["customer", "total", "approver"], "additionalProperties": false
     }))).await?;
     let acme_offer = add(
         offers,
@@ -242,6 +250,24 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     for o in [&acme_offer, &globex_offer] {
         tree::set_form_schema(db, sys, o.object_id, offer_form.object_id).await?;
     }
+    // anna owns the offers and mia approves the ACME one.
+    let user = |name: &'static str| async move {
+        sqlx::query_scalar::<_, uuid::Uuid>("select id from users where username = $1")
+            .bind(name)
+            .fetch_one(db)
+            .await
+    };
+    let (anna, mia) = (user("anna").await?, user("mia").await?);
+    for o in [&acme_offer, &globex_offer] {
+        crate::owners::set_owner(db, sys, o.object_id, anna).await?;
+    }
+    tree::set_content(
+        db,
+        sys,
+        acme_offer.object_id,
+        json!({ "customer": "ACME Ltd", "total": 18400, "approver": mia.to_string() }),
+    )
+    .await?;
     let acme_contract = add(contracts, "file", "Framework contract ACME.txt", file("text/plain", "Framework contract between ACME Ltd and the Company.\nValid 2026-01-01 to 2027-12-31.\n")).await?;
     let invoice = add(invoices, "workflow-instance", "Invoice approval #1042", Content::Form(json!({ "workflow": "invoice-approval", "step": "manager", "invoice": "2026-1042", "amount": 3120 }))).await?;
     add(

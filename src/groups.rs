@@ -11,7 +11,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    access::{ADMINISTRATORS, Actor, DELETE, EVERYONE, Principal, SYSTEM_ACL, WRITE, need},
+    access::{
+        ADMINISTRATORS, Actor, DELETE, EVERYONE, OWNER_ROLE, Principal, SYSTEM_ACL, WRITE, need,
+    },
     error::{AppError, AppResult},
     tree::{self, clean_name},
 };
@@ -36,7 +38,7 @@ pub struct Group {
 }
 
 fn is_builtin(principal: Uuid) -> bool {
-    principal == EVERYONE || principal == ADMINISTRATORS
+    principal == EVERYONE || principal == ADMINISTRATORS || principal == OWNER_ROLE
 }
 
 fn check_kind(kind: &str) -> AppResult<()> {
@@ -154,6 +156,17 @@ pub async fn write_members(
     if principal_id == EVERYONE && !members.is_empty() {
         return Err(AppError::BadRequest(
             "Everyone has every user as a member; it takes no others".into(),
+        ));
+    }
+    let kind: String = sqlx::query_scalar("select kind::text from principals where id = $1")
+        .bind(principal_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if kind == "role" && !members.is_empty() {
+        return Err(AppError::BadRequest(
+            "a role has no members: people have a role through an object, as its owner or \
+             named in a form field for the role"
+                .into(),
         ));
     }
     sqlx::query("delete from memberships where group_id = $1")

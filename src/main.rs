@@ -7,6 +7,7 @@ mod config;
 mod dev;
 mod error;
 mod groups;
+mod owners;
 mod tree;
 mod types;
 

@@ -94,6 +94,8 @@ dialog{border:0;border-radius:12px;padding:20px;background:var(--panel);color:va
 dialog::backdrop{background:#0b1f4b99}
 dialog h2{font-size:20px;margin-bottom:12px}
 [hidden]{display:none!important}
+.badge{display:inline-block;min-width:18px;margin-left:6px;padding:0 5px;border-radius:999px;background:var(--acc,#c2185b);color:#fff;font-size:12px;line-height:18px;text-align:center}
+.inbox{list-style:none;margin:0;padding:0}.inbox li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.inbox .what{flex:1;min-width:200px}
 input.fsrch{justify-self:start;width:16em;max-width:100%;margin:2px 0 4px;padding:3px 8px 3px 24px;font-size:13px;font-weight:400;border:1px solid var(--line);border-radius:999px;background:var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.5'%3E%3Ccircle cx='10' cy='10' r='6'/%3E%3Cpath d='M15 15l5 5'/%3E%3C/svg%3E") no-repeat 7px center/12px;color:inherit}
 dialog label{display:grid;gap:4px;margin:10px 0;font-size:14px;font-weight:600}
 dialog input,dialog select,dialog textarea{border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:15px;font-weight:400;background:var(--panel);width:100%}
@@ -144,6 +146,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <a class="brand" href="/">Officia</a>
   <h1>Trees</h1>
   <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
+  <button class="btn" id="inboxbtn" title="Things waiting for you">Inbox<span id="inboxn" class="badge" hidden></span></button>
   <button class="btn" id="actbtn" title="The actions access policies can grant">Actions</button>
   <button class="btn" id="typbtn" title="Object types and the actions that apply to each">Types</button>
   <button class="btn" id="newtree">New tree</button>
@@ -358,7 +361,7 @@ async function renderInfo(){
   const it=s.items[0];
   if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
-  el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}</dl>
+  el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:''}</dl>${ownerButtons(it)}
   ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
   if(it.kind==='principal')api('GET',`/groups/${it.object_id}`).then(g=>{if(token===S.infoToken)$('#grpv').outerHTML=membersList(g)},e=>{if(token===S.infoToken)$('#grpv').textContent=e.message});
   if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces,aclColumns(a.aces,a.object_types))},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
@@ -372,8 +375,50 @@ $('#info').addEventListener('click',e=>{
   const a=e.target.closest('[data-act]');if(!a)return;
   if(a.dataset.act==='acl')return changeAcl(a.dataset.target,a.dataset.id,a.dataset.cur);
   if(a.dataset.act==='opn'){const it=selected().items[0];if(it)openItem(it,+a.dataset.i);return}
-  ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree,chtype:()=>changeType(selected().items[0])})[a.dataset.act]?.();
+  ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree,chtype:()=>changeType(selected().items[0]),handover:()=>handOver(selected().items[0]),cancelho:()=>cancelHandOver(selected().items[0]),takeover:()=>takeOver(selected().items[0]),setowner:()=>setOwner(selected().items[0])})[a.dataset.act]?.();
 });
+/* ---------- owners, hand over, inbox ---------- */
+function ownerButtons(it){
+  if(['acl','principal'].includes(it.kind))return'';
+  const r=it.object_rights||[],me=S.me?.id,b=[];
+  if(it.proposed_owner&&it.proposed_owner===me)b.push(`<button class="btn pri" data-act="takeover"${r.includes('accept-ownership')?'':' disabled title="You no longer have the right to accept ownership"'}>Take over</button>`);
+  if(it.proposed_owner&&(r.includes('hand-over')||it.proposed_owner===me))b.push(`<button class="btn" data-act="cancelho">${it.proposed_owner===me?'Decline':'Cancel hand over'}</button>`);
+  if(!it.proposed_owner&&r.includes('hand-over'))b.push('<button class="btn" data-act="handover">Hand over…</button>');
+  return b.length?`<div class="acts">${b.join('')}</div>`:'';
+}
+async function handOver(it){
+  if(!it)return;let users;try{users=await api('GET',`/objects/${it.object_id}/handover`)}catch(e){return fail(e)}
+  if(!users.length)return toast('Nobody else may accept ownership of this. An access policy entry must give someone the right “Accept ownership”.',true);
+  const v=await openDialog(`<h2>Hand over</h2><label>New owner of “${esc(it.name)}”<select name="u">${users.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label><p class="hint">Only users who may accept ownership of it are listed. It goes into their inbox; they become the owner when they take it over.</p>`,f=>f.elements.u.value);
+  if(!v)return;$('#dok');
+  await act(()=>api('POST',`/objects/${it.object_id}/handover`,{user_id:v}),'Handed over: waiting for them to take it over.');
+}
+async function cancelHandOver(it){if(it)await act(()=>api('DELETE',`/objects/${it.object_id}/handover`),it.proposed_owner===S.me?.id?'Declined.':'Hand over cancelled.');loadInbox()}
+async function takeOver(it){if(it)await act(()=>api('POST',`/objects/${it.object_id}/takeover`),'You are now the owner.');loadInbox()}
+async function setOwner(it){
+  if(!it)return;const users=S.users||[];
+  const v=await openDialog(`<h2>Set owner</h2><label>Owner of “${esc(it.name)}”<select name="u">${users.map(u=>`<option value="${u.id}"${u.id===it.owner_id?' selected':''}>${esc(u.name)}</option>`).join('')}</select></label><p class="hint">As an administrator you set the owner directly. A hand over in progress ends.</p>`,f=>f.elements.u.value);
+  if(v)await act(()=>api('PUT',`/objects/${it.object_id}/owner`,{user_id:v}),'Owner set.');loadInbox();
+}
+async function loadInbox(){
+  const L=await api('GET','/inbox').catch(()=>[]);S.inbox=L;
+  $('#inboxn').textContent=L.length;$('#inboxn').hidden=!L.length;
+}
+async function showInbox(){
+  await loadInbox();const L=S.inbox||[];
+  const li=i=>`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${esc(i.proposed_by_name||'Someone')} hands it over to you${i.owner_name?`; owner now: ${esc(i.owner_name)}`:''}${i.proposed_at?' · '+when(i.proposed_at):''}</span>${i.can_take?'':'<br><span class="hint">You no longer have the right to accept ownership of it.</span>'}</span>${i.leaf_id?`<button type="button" class="btn" data-go="${i.node_id}" data-leaf="${i.leaf_id}">Show</button>`:''}<button type="button" class="btn" data-decl="${i.object_id}">Decline</button><button type="button" class="btn pri" data-take="${i.object_id}"${i.can_take?'':' disabled'}>Take over</button></li>`;
+  openDialog(`<h2>Inbox</h2>${L.length?`<ul class="inbox">${L.map(li).join('')}</ul>`:'<p class="hint">Nothing is waiting for you.</p>'}`,()=>null);
+  $('#dok').textContent='Close';dlg.querySelector('[value=cancel]').hidden=true;
+  dlg.querySelector('form').addEventListener('click',async e=>{
+    const t=e.target.closest('[data-take],[data-decl],[data-go]');if(!t)return;e.preventDefault();
+    dlg.close('cancel');
+    if(t.dataset.go){S.pendingSel='l:'+t.dataset.leaf;return navigate(t.dataset.go)}
+    if(t.dataset.take)await act(()=>api('POST',`/objects/${t.dataset.take}/takeover`),'You are now the owner.');
+    else await act(()=>api('DELETE',`/objects/${t.dataset.decl}/handover`),'Declined.');
+    loadInbox();
+  });
+}
+$('#inboxbtn').addEventListener('click',showInbox);
 const KIND_TYPES={text:['note','workflow-definition'],file:['file'],blob:['file'],form:['form-definition','form-data','workflow-instance']};
 const BUILTIN_ONLY=['acl','group','role'];
 async function changeType(it){
@@ -561,20 +606,20 @@ async function editGroup(id,ro){
   let g,people;
   try{[g,people]=await Promise.all([api('GET',`/groups/${id}`),api('GET','/principals')])}catch(e){return fail(e)}
   const w=can(g,'write')&&!ro,everyone=g.principal_id==='00000000-0000-0000-0000-000000000001';
-  const kinds={user:'Users',group:'Groups',role:'Roles'};
+  const kinds={user:'Users',group:'Groups'},isRole=g.kind==='role',rkey=people.find(p=>p.id===g.principal_id)?.role_key;
   const opts=Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k&&p.id!==g.principal_id&&p.id!=='00000000-0000-0000-0000-000000000001').map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
   const row=m=>`<tr data-id="${m.id}"><td>${esc(m.name)}</td><td class="hint">${esc(m.kind)}</td><td>${w?'<button type="button" class="rm" aria-label="Remove member">×</button>':''}</td></tr>`;
   const p=openDialog(`<h2>${esc(g.kind==='role'?'Role':'Group')}</h2><label>Name<input name="name" value="${esc(g.name)}" maxlength="255" ${w&&!g.builtin?'required':'readonly'}></label>
-    ${everyone?'<p class="hint">Everyone has every user as a member, always. It takes no other members.</p>':`<table class="aces"><thead><tr><th>Member</th><th>Kind</th><th></th></tr></thead><tbody id="gm">${g.members.map(row).join('')}</tbody></table>
+    ${isRole?`<p>Form field key: <code>${esc(rkey||'')}</code></p><p class="hint">A role has no members. A user has it on an object: ${rkey==='owner'?'the owner of an object has the Owner role on it.':`a filled form gives it to the people named in its <code>${esc(rkey||'')}</code> field (a Role field in the form designer).`} Access policy entries for this role give their rights to those people, on that object only.</p>`:everyone?'<p class="hint">Everyone has every user as a member, always. It takes no other members.</p>':`<table class="aces"><thead><tr><th>Member</th><th>Kind</th><th></th></tr></thead><tbody id="gm">${g.members.map(row).join('')}</tbody></table>
     ${w?`<div class="row" style="margin-top:8px"><select id="gadd" aria-label="Member to add" style="flex:1">${opts}</select><button type="button" class="btn" id="gaddb">Add member</button></div>`:''}`}
-    <p class="hint">Members get every right that access policies give this ${esc(g.kind)}. Groups and roles can contain each other.${g.builtin?' This one is built in: it keeps its name and cannot be deleted.':''}</p>
+    ${isRole?'':'<p class="hint">Members get every right that access policies give this group. Groups can contain each other.</p>'}<p class="hint">${g.builtin?' This one is built in: it keeps its name and cannot be deleted.':''}</p>
     ${can(g,'delete')&&!g.builtin?'<button type="button" class="btn" id="gdel">Delete this '+esc(g.kind)+'…</button>':''}`,f=>{
       if(!w)return null;
       const name=f.elements.name.value.trim();if(!name)throw new Error('A name cannot be empty.');
-      return everyone?{name}:{name,members:[...f.querySelectorAll('#gm tr')].map(tr=>tr.dataset.id)};
+      return everyone||isRole?{name}:{name,members:[...f.querySelectorAll('#gm tr')].map(tr=>tr.dataset.id)};
     });
   $('#dok').textContent=w?'Save':'Close';
-  if(w&&!everyone){
+  if(w&&!everyone&&!isRole){
     $('#gaddb').addEventListener('click',()=>{const sel=$('#gadd'),o=sel.selectedOptions[0];if(!o||$(`#gm tr[data-id="${o.value}"]`))return;$('#gm').insertAdjacentHTML('beforeend',row({id:o.value,name:o.textContent,kind:o.parentElement.label.toLowerCase().replace(/s$/,'')}))});
     $('#gm').addEventListener('click',e=>{const b=e.target.closest('.rm');if(b)b.closest('tr').remove()});
   }
@@ -915,7 +960,7 @@ window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id&
 async function loadMe(){
   [S.actions,S.types]=await Promise.all([api('GET','/actions').catch(()=>[]),api('GET','/types').catch(()=>[])]);
   try{S.me=await api('GET','/me')}catch(e){if(S.user){S.user='';localStorage.removeItem(USER_KEY);S.me=await api('GET','/me').catch(()=>null)}}
-  const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');
+  const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');S.users=users;loadInbox();
   $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');
 }
 $('#who').addEventListener('change',async e=>{

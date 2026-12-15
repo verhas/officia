@@ -23,6 +23,8 @@ use crate::{
 
 pub const EVERYONE: Uuid = Uuid::from_u128(1);
 pub const ADMINISTRATORS: Uuid = Uuid::from_u128(2);
+/// The role of an object's owner.
+pub const OWNER_ROLE: Uuid = Uuid::from_u128(3);
 /// "Administrators only": the ACL the migration puts on everything.
 pub const SYSTEM_ACL: Uuid = Uuid::from_u128(0xa1);
 
@@ -69,6 +71,72 @@ macro_rules! rights {
     };
 }
 
+/// SQL that is true when one of the principals in `$p` has the role `r_`
+/// (a row of principals) on the object `$o`: Owner is the object's owner, and
+/// any other role is a field of the object's form data, keyed by the role's
+/// key, holding the user's id or a list of ids.
+#[macro_export]
+macro_rules! role_hit {
+    ($p:literal, $o:literal) => {
+        concat!(
+            "((r_.role_key = 'owner' and ",
+            $o,
+            ".owner_id = any(",
+            $p,
+            ")) or (r_.role_key <> 'owner' and ",
+            $o,
+            ".type <> 'form-definition' and jsonb_typeof(",
+            $o,
+            ".form_data) = 'object' and exists (select 1 from unnest(",
+            $p,
+            "::uuid[]) u_ where ",
+            $o,
+            ".form_data -> r_.role_key @> to_jsonb(u_::text))))"
+        )
+    };
+}
+
+/// Like [`can!`], for the object `$o`: entries for roles count when the
+/// actor has the role on that object.
+#[macro_export]
+macro_rules! can_obj {
+    ($acl:literal, $right:literal, $p:literal, $o:literal) => {
+        concat!(
+            "(",
+            can!($acl, $right, $p),
+            " or exists (select 1 from aces ace_ join principals r_ on r_.id = ace_.principal_id \
+             and r_.kind = 'role' where ace_.acl_id = ",
+            $acl,
+            " and '",
+            $right,
+            "' = any(ace_.rights) and ",
+            role_hit!($p, $o),
+            "))"
+        )
+    };
+}
+
+/// Like [`rights!`], for the object `$o`, counting the actor's roles on it.
+#[macro_export]
+macro_rules! rights_obj {
+    ($acl:literal, $p:literal, $o:literal) => {
+        concat!(
+            "(case when ",
+            $p,
+            "::uuid[] is null then (select array_agg(name order by name) from actions) \
+             else coalesce((select array_agg(distinct g_.right_ order by g_.right_) from aces ace_ \
+             left join principals r_ on r_.id = ace_.principal_id and r_.kind = 'role' \
+             cross join unnest(ace_.rights) as g_(right_) where ace_.acl_id = ",
+            $acl,
+            " and (ace_.principal_id = any(",
+            $p,
+            ") or (r_.id is not null and ",
+            role_hit!($p, $o),
+            "))), '{}') end)"
+        )
+    };
+}
+
 /// Who is acting: a user with the principals they act as, or the system.
 #[derive(Clone, Debug)]
 pub struct Actor {
@@ -102,6 +170,13 @@ impl Actor {
             user_id: Some(user_id),
             principals: Some(principals),
         })
+    }
+
+    /// The system, or a member of Administrators.
+    pub fn is_admin(&self) -> bool {
+        self.principals
+            .as_ref()
+            .is_none_or(|p| p.contains(&ADMINISTRATORS))
     }
 
     /// The value for the principals parameter of [`can!`] and [`rights!`].
@@ -159,6 +234,9 @@ pub struct Principal {
     pub id: Uuid,
     pub kind: String,
     pub name: String,
+    /// For roles: the form field key that names who has the role.
+    #[sqlx(default)]
+    pub role_key: Option<String>,
     /// The group's or role's object; null for users.
     pub object_id: Option<Uuid>,
 }
@@ -200,7 +278,7 @@ pub struct AclRef {
 
 pub async fn principals(db: &PgPool) -> AppResult<Vec<Principal>> {
     Ok(sqlx::query_as(
-        "select id, kind::text as kind, name, object_id from principals \
+        "select id, kind::text as kind, name, role_key, object_id from principals \
          order by kind, lower(name), name",
     )
     .fetch_all(db)
@@ -417,23 +495,17 @@ pub async fn set_acl(
     recursive: bool,
 ) -> AppResult<()> {
     macro_rules! q {
-        ($t:literal) => {
+        ($t:literal, $r:expr) => {
             (
-                concat!(
-                    "select ",
-                    rights!("t.acl_id", "$2"),
-                    " from ",
-                    $t,
-                    " t where t.id = $1"
-                ),
+                concat!("select ", $r, " from ", $t, " t where t.id = $1"),
                 concat!("update ", $t, " set acl_id = $2 where id = $1"),
             )
         };
     }
     let (read_q, update_q) = match target {
-        Target::Node => q!("nodes"),
-        Target::Leaf => q!("leaves"),
-        Target::Object => q!("objects"),
+        Target::Node => q!("nodes", rights!("t.acl_id", "$2")),
+        Target::Leaf => q!("leaves", rights!("t.acl_id", "$2")),
+        Target::Object => q!("objects", rights_obj!("t.acl_id", "$2", "t")),
     };
     let rights: Option<Vec<String>> = sqlx::query_scalar(read_q)
         .bind(id)

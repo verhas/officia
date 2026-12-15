@@ -141,8 +141,10 @@ with read. The JSON editor and viewer remain as further buttons.
 
 **Groups and roles** are objects as well, filed in trees (the sample tree
 *People*) and protected by their own policy: read shows the members, write
-changes them, delete deletes the group. Groups and roles can contain each
-other.
+changes them, delete deletes the group. Groups can contain each other.
+Roles have no members: Owner is the owner of each object, and a role such as
+Approver is given by a *Role* field in a filled form. Objects are handed over
+to a new owner through the receiver's **Inbox**.
 
 What a user may not read does not appear at all. A user who may read a leaf but
 not its object sees the leaf's name and nothing about the object. The full rules
@@ -157,7 +159,7 @@ under **Acting as** in the tree browser, or send the header
 | `admin` | Administrators | Everything, and may create trees |
 | `anna` | group Sales | Company (without Finance and HR), Customers; writes in Sales and Customers |
 | `frank` | group Finance | Company without Sales and HR; writes in Finance |
-| `mia` | role Managers | Reads Sales, Finance and Customers, writes nothing; may `approve` in Finance |
+| `mia` | group Managers | Reads Sales, Finance and Customers, writes nothing; may `approve` in Finance, and on the ACME offer as its Approver |
 
 In *Customers / Globex*, anna sees the entry *Invoice approval #1042* but cannot
 open it: the entry is Sales', the invoice is Finance's.
@@ -215,7 +217,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/objects/{id}/content` | An object's content; served sandboxed, because uploads are untrusted |
 | `GET /api/objects/{id}/placements` | Every place an object appears that you may see |
 | `GET /api/me` | The acting user and their rights on the forest |
-| `GET /api/principals` | Users, groups and roles |
+| `GET /api/principals` | Users, groups and roles; roles with their `role_key` |
 | `GET /api/principals/{id}/users` | The users in a group or role, nested members included; every user for Everyone |
 | `GET /api/acls` | The access policies you may read |
 | `GET /api/acls/{id}` | A policy with its entries |
@@ -230,6 +232,10 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT /api/objects/{id}/content` | Replace a text or form object's content; needs write |
 | `GET /api/objects?type=form-definition` | The objects of a type you may read, with a folder each is in |
 | `POST /api/leaves/{id}/duplicate` | Copy the item's object into the same folder as “Name Copy”, “Name Copy 1”, …; needs read on it and write on the folder |
+| `GET`, `POST`, `DELETE /api/objects/{id}/handover` | Who may accept it; propose `{user_id}` as owner; cancel or decline |
+| `POST /api/objects/{id}/takeover` | The proposed owner becomes the owner, if they may still accept ownership |
+| `PUT /api/objects/{id}/owner` | Administrators set the owner `{user_id}` |
+| `GET /api/inbox` | Objects waiting for you: hand overs to take |
 | `PUT /api/objects/{id}/type` | Change an object's type `{type}`; needs write, and the type must fit how the content is stored |
 | `GET`, `PUT /api/objects/{id}/form` | The form definition a filled form fills in; `PUT {form_schema}` links one |
 | `GET /api/objects/{id}/rights` | The actions the acting user holds on an object |

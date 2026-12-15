@@ -18,9 +18,9 @@ use uuid::Uuid;
 
 use crate::{
     access::{self, Ace, Actor, DELETE, READ, WRITE, has, need},
-    can,
+    can, can_obj,
     error::{AppError, AppResult},
-    rights,
+    rights, rights_obj, role_hit,
 };
 
 /// Columns of a [`Node`] for the principals in `$p`, followed by its FROM
@@ -53,7 +53,7 @@ macro_rules! leaf_sql {
             rights!("l.acl_id", $p),
             " as rights, \
              v.ok as object_readable, ",
-            rights!("o.acl_id", $p),
+            rights_obj!("o.acl_id", $p, "o"),
             " as object_rights, \
              case when v.ok then o.type end as object_type, \
              case when v.ok then o.kind::text end as kind, \
@@ -64,13 +64,17 @@ macro_rules! leaf_sql {
              case when v.ok then o.acl_id end as object_acl_id, \
              case when v.ok then oa.name end as object_acl_name, \
              case when v.ok then o.form_schema end as form_schema, \
+             case when v.ok then o.owner_id end as owner_id, \
+             case when v.ok then (select u.username from users u where u.id = o.owner_id) end as owner_name, \
+             o.proposed_owner, \
+             (select u.username from users u where u.id = o.proposed_owner) as proposed_owner_name, \
              (select count(*) from leaves x where x.object_id = l.object_id and ",
             can!("x.acl_id", "read", $p),
             ") as link_count \
              from leaves l join objects o on o.id = l.object_id \
              join objects la on la.id = l.acl_id join objects oa on oa.id = o.acl_id \
              cross join lateral (select ",
-            can!("o.acl_id", "read", $p),
+            can_obj!("o.acl_id", "read", $p, "o"),
             " as ok) v"
         )
     };
@@ -142,6 +146,12 @@ pub struct Leaf {
     pub object_acl_name: Option<String>,
     /// For filled forms: the form definition the data fills in.
     pub form_schema: Option<Uuid>,
+    /// Who owns the object; null for what the system made.
+    pub owner_id: Option<Uuid>,
+    pub owner_name: Option<String>,
+    /// During a hand over: who is to take the object over.
+    pub proposed_owner: Option<Uuid>,
+    pub proposed_owner_name: Option<String>,
     /// How many leaves the user can see, in any tree, point at the same object.
     pub link_count: i64,
     /// Path of the leaf's folder below the listed node, in deep listings.
@@ -631,7 +641,7 @@ pub async fn leaf(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Leaf> {
 pub async fn object_rights(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<String>> {
     let r: Option<Vec<String>> = sqlx::query_scalar(concat!(
         "select ",
-        rights!("x.acl_id", "$2"),
+        rights_obj!("x.acl_id", "$2", "x"),
         " from objects x where x.id = $1"
     ))
     .bind(id)
@@ -799,7 +809,7 @@ pub async fn objects_of_type(db: &PgPool, who: &Actor, ty: &str) -> AppResult<Ve
         "select x.id, x.name, (select n.name from leaves l join nodes n on n.id = l.node_id \
            where l.object_id = x.id order by n.name limit 1) as folder \
          from objects x where x.type = $1 and ",
-        can!("x.acl_id", "read", "$2"),
+        can_obj!("x.acl_id", "read", "$2", "x"),
         " order by lower(x.name), x.name, x.id"
     ))
     .bind(ty)
@@ -814,6 +824,18 @@ pub struct ObjectRef {
     pub name: String,
     /// A folder it is placed in, to group a long list by.
     pub folder: Option<String>,
+}
+
+/// Every object has an owner, so a form cannot have a field keyed `owner`:
+/// in form data that key would claim the Owner role.
+fn check_form_definition(ty: &str, v: &serde_json::Value) -> AppResult<()> {
+    if ty == "form-definition" && v.pointer("/properties/owner").is_some() {
+        return Err(AppError::BadRequest(
+            "a form cannot have a field with the key “owner”: every object has an owner already"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Replaces the content of a text or form object. Needs write on the object.
@@ -838,6 +860,11 @@ pub async fn set_content(
             return Err(AppError::BadRequest("text content must be a string".into()));
         }
         ("form", _) => {
+            let ty: String = sqlx::query_scalar("select type from objects where id = $1")
+                .bind(id)
+                .fetch_one(db)
+                .await?;
+            check_form_definition(&ty, &value)?;
             sqlx::query("update objects set form_data = $2, updated_at = now() where id = $1")
                 .bind(id)
                 .bind(value)
@@ -951,7 +978,10 @@ pub async fn add_object(
             None,
         ),
         Content::Form(v) => (
-            "form",
+            {
+                check_form_definition(object_type, &v)?;
+                "form"
+            },
             Some("application/json".to_string()),
             None,
             None,
@@ -1525,7 +1555,7 @@ mod tests {
         let ls = leaves(&db, &anna, groups_node.id, false).await.unwrap();
         assert_eq!(
             names(&ls, |l| &l.name),
-            ["Administrators", "Everyone", "Finance", "Sales"]
+            ["Administrators", "Everyone", "Finance", "Managers", "Sales"]
         );
 
         // anna can see Finance's members but not change them.
@@ -1602,7 +1632,7 @@ mod tests {
         let anna = as_user(&db, "anna").await;
         let t = types::object_type(&db, "form-data").await.unwrap();
         assert!(t.builtin);
-        assert_eq!(t.actions, ["approve"]);
+        assert_eq!(t.actions, ["accept-ownership", "approve", "hand-over"]);
         let input = |name: &str, actions: &[&str]| TypeIn {
             name: Some(name.into()),
             title: Some("Invoice".into()),
@@ -1900,5 +1930,109 @@ mod tests {
         // Someone who may not write the folder cannot duplicate into it.
         let anna = as_user(&db, "anna").await;
         assert!(duplicate(&db, &anna, n.id).await.is_err());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn roles_and_owners(db: PgPool) {
+        use crate::owners;
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let anna = as_user(&db, "anna").await;
+        let mia = as_user(&db, "mia").await;
+        let frank = as_user(&db, "frank").await;
+        let company = tree_root(&db, &admin, "Company").await;
+        let ls = leaves(&db, &admin, company, true).await.unwrap();
+        let acme = ls.iter().find(|l| l.name == "Offer ACME 2026-114").unwrap();
+        let globex = ls
+            .iter()
+            .find(|l| l.name == "Offer Globex 2026-120")
+            .unwrap();
+        assert_eq!(acme.owner_name.as_deref(), Some("anna"));
+
+        // mia is the ACME offer's approver: the Approver role gives her
+        // approve there, and not on the Globex offer.
+        assert!(has(
+            &object_rights(&db, &mia, acme.object_id).await.unwrap(),
+            "approve"
+        ));
+        assert!(!has(
+            &object_rights(&db, &mia, globex.object_id).await.unwrap(),
+            "approve"
+        ));
+        // The owner may hand over; others in Sales may not.
+        assert!(has(
+            &object_rights(&db, &anna, acme.object_id).await.unwrap(),
+            "hand-over"
+        ));
+
+        // A role takes no members.
+        let approver: Uuid =
+            sqlx::query_scalar("select object_id from principals where role_key = 'approver'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(matches!(
+            crate::groups::update_group(
+                &db,
+                &admin,
+                approver,
+                None,
+                Some(&[anna.user_id.unwrap()])
+            )
+            .await,
+            Err(AppError::BadRequest(_))
+        ));
+
+        // Hand over: only users who may accept are offered.
+        let c = owners::candidates(&db, &anna, acme.object_id)
+            .await
+            .unwrap();
+        let cn: Vec<&str> = c.iter().map(|u| u.name.as_str()).collect();
+        assert!(cn.contains(&"mia") && !cn.contains(&"frank") && !cn.contains(&"anna"));
+        assert!(matches!(
+            owners::hand_over(&db, &anna, acme.object_id, frank.user_id.unwrap()).await,
+            Err(AppError::BadRequest(_))
+        ));
+        owners::hand_over(&db, &anna, acme.object_id, mia.user_id.unwrap())
+            .await
+            .unwrap();
+        let inbox = owners::inbox(&db, &mia).await.unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert!(inbox[0].can_take);
+        assert!(
+            owners::take_over(&db, &frank, acme.object_id)
+                .await
+                .is_err()
+        );
+        owners::take_over(&db, &mia, acme.object_id).await.unwrap();
+        assert!(owners::inbox(&db, &mia).await.unwrap().is_empty());
+        let l = leaf(&db, &mia, acme.id).await.unwrap();
+        assert_eq!(l.owner_name.as_deref(), Some("mia"));
+        assert!(has(&l.object_rights, "hand-over"));
+        assert!(!has(
+            &object_rights(&db, &anna, acme.object_id).await.unwrap(),
+            "hand-over"
+        ));
+
+        // Only administrators set the owner directly.
+        assert!(matches!(
+            owners::set_owner(&db, &anna, globex.object_id, anna.user_id.unwrap()).await,
+            Err(AppError::Forbidden(_))
+        ));
+        owners::set_owner(&db, &admin, globex.object_id, mia.user_id.unwrap())
+            .await
+            .unwrap();
+
+        // A form cannot have an owner field.
+        let bad = add_object(
+            &db,
+            &admin,
+            company,
+            "form-definition",
+            "Bad",
+            Content::Form(serde_json::json!({ "type": "object", "properties": { "owner": {} } })),
+        )
+        .await;
+        assert!(matches!(bad, Err(AppError::BadRequest(_))));
     }
 }

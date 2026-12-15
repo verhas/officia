@@ -267,16 +267,49 @@ string) or a form object (any JSON). It needs write on the object.
 
 A group or role is two rows: a principal, which entries name and memberships
 link, and an object of kind `principal` with type `group` or `role`, which
-leaves place in trees. Groups and roles work the same in checks. The
-difference is meaning only: groups say who people are (Sales), roles what they
-do (Managers).
+leaves place in trees. Groups say who people are (Sales) and have members.
+**Roles have no members**: a role is a relation between a user and one
+object.
+
+- **Owner.** The built-in role Owner: the user who owns the object has it.
+- **Form roles.** Any other role has a key, its name in lower case with other
+  characters turned into `_` (Approver → `approver`). A filled form whose
+  field with that key names a user (a *Role* field in the designer) or a list
+  of users (*Role (several)*) gives them the role on that object. A form
+  cannot have a field keyed `owner`.
+
+An entry for a role in an ACL gives its rights, on each object the ACL
+controls, to whoever has the role on that object. The `can_obj!` and
+`rights_obj!` macros add that to the checks on objects; folders and leaves
+have no roles. Adding members to a role is refused (OF008), and the migration
+turned roles that had members into groups.
+
+### Owners and hand over
+
+Every object has an owner (`objects.owner_id`), the user who made it; the
+system's own objects have none. Ownership passes in two steps:
+
+1. Someone with the right **hand-over** proposes a user who has the right
+   **accept-ownership** on the object (`POST /api/objects/{id}/handover`
+   `{user_id}`; `GET` lists who may accept). This sets `proposed_owner`,
+   `proposed_by` and `proposed_at`. The object appears in that user's inbox
+   (`GET /api/inbox`) besides its usual places.
+2. The proposed owner **takes it over** (`POST /api/objects/{id}/takeover`).
+   The right is checked again at that moment, so someone who lost it since
+   cannot. The owner changes and the proposal is cleared.
+
+`DELETE /api/objects/{id}/handover` cancels (whoever may hand over) or
+declines (the proposed owner). Administrators set the owner directly with
+`PUT /api/objects/{id}/owner` `{user_id}`. Both actions are custom actions
+listed on every type except policies, groups and roles; grant them, usually to
+Owner (hand-over) and the team (accept-ownership).
 
 Because a group is an object, its ACL controls who may manage it:
 
 | Action | On a group or role |
 |---|---|
-| read | See its members |
-| write | Rename it; add and remove members |
+| read | See its members (a role: its key) |
+| write | Rename it; add and remove members (groups only) |
 | delete | Delete the group itself |
 | change-policy | Put it under another ACL |
 
@@ -284,7 +317,7 @@ Because a group is an object, its ACL controls who may manage it:
   removes the principal, its memberships both ways, every entry that names it,
   and its leaves in every tree. This is the first case of deleting an object
   rather than a leaf. The delete key in a folder still only removes the leaf.
-- **Built-in groups.** Everyone and Administrators cannot be renamed or
+- **Built-in principals.** Everyone, Administrators and Owner cannot be renamed or
   deleted. Everyone takes no members: every user belongs to it implicitly.
   Administrators always keeps at least one member, so nobody locks the system
   out by emptying it.
