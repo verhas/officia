@@ -28,7 +28,7 @@ async fn rights_of(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Option<Vec<S
     Ok(sqlx::query_scalar(concat!(
         "select ",
         rights_obj!("x.acl_id", "$2", "x"),
-        " from objects x where x.id = $1 and x.kind not in ('acl', 'principal')"
+        " from objects x where x.id = $1"
     ))
     .bind(id)
     .bind(who.p())

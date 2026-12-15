@@ -2022,6 +2022,15 @@ mod tests {
         owners::set_owner(&db, &admin, globex.object_id, mia.user_id.unwrap())
             .await
             .unwrap();
+        // Policies, groups and roles have owners too.
+        let sales_acl: Uuid =
+            sqlx::query_scalar("select id from objects where kind = 'acl' and name = 'Sales team'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        owners::set_owner(&db, &admin, sales_acl, mia.user_id.unwrap())
+            .await
+            .unwrap();
 
         // A form cannot have an owner field.
         let bad = add_object(

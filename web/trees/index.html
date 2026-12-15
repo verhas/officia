@@ -379,7 +379,6 @@ $('#info').addEventListener('click',e=>{
 });
 /* ---------- owners, hand over, inbox ---------- */
 function ownerButtons(it){
-  if(['acl','principal'].includes(it.kind))return'';
   const r=it.object_rights||[],me=S.me?.id,b=[];
   if(it.proposed_owner&&it.proposed_owner===me)b.push(`<button class="btn pri" data-act="takeover"${r.includes('accept-ownership')?'':' disabled title="You no longer have the right to accept ownership"'}>Take over</button>`);
   if(it.proposed_owner&&(r.includes('hand-over')||it.proposed_owner===me))b.push(`<button class="btn" data-act="cancelho">${it.proposed_owner===me?'Decline':'Cancel hand over'}</button>`);
