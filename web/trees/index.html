@@ -25,7 +25,8 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 :focus-visible{outline:3px solid var(--mag);outline-offset:1px}
 .top{display:flex;align-items:center;gap:16px;padding:10px max(16px,2vw);color:#fff;flex:none}
 .brand{color:#c9d3f0;text-decoration:none;font-weight:600}
-.top h1{font-size:22px;margin-right:auto}
+.top h1{font-size:22px}
+#inboxbtn{margin-right:auto}
 .btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:7px;padding:6px 11px;min-height:36px;cursor:pointer;font-weight:500;white-space:nowrap}
 .btn:hover:not(:disabled){border-color:var(--mag)}
 .btn:disabled{opacity:.4;cursor:default}
@@ -145,8 +146,8 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
 <header class="top">
   <a class="brand" href="/">Officia</a>
   <h1>Trees</h1>
-  <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
   <button class="btn" id="inboxbtn" title="Things waiting for you">Inbox<span id="inboxn" class="badge" hidden></span></button>
+  <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
   <button class="btn" id="actbtn" title="The actions access policies can grant">Actions</button>
   <button class="btn" id="typbtn" title="Object types and the actions that apply to each">Types</button>
   <button class="btn" id="newtree">New tree</button>
@@ -405,13 +406,17 @@ async function loadInbox(){
 }
 async function showInbox(){
   await loadInbox();const L=S.inbox||[];
-  const li=i=>`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${esc(i.proposed_by_name||'Someone')} hands it over to you${i.owner_name?`; owner now: ${esc(i.owner_name)}`:''}${i.proposed_at?' · '+when(i.proposed_at):''}</span>${i.can_take?'':'<br><span class="hint">You no longer have the right to accept ownership of it.</span>'}</span>${i.leaf_id?`<button type="button" class="btn" data-go="${i.node_id}" data-leaf="${i.leaf_id}">Show</button>`:''}<button type="button" class="btn" data-decl="${i.object_id}">Decline</button><button type="button" class="btn pri" data-take="${i.object_id}"${i.can_take?'':' disabled'}>Take over</button></li>`;
+  const show=i=>i.leaf_id?`<button type="button" class="btn" data-go="${i.node_id}" data-leaf="${i.leaf_id}">Show</button>`:'';
+  const li=i=>i.task==='owner-set'
+    ?`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${esc(i.proposed_by_name||'An administrator')} made you the owner${i.proposed_at?' · '+when(i.proposed_at):''}</span></span>${show(i)}<button type="button" class="btn pri" data-dism="${i.notice_id}">Dismiss</button></li>`
+    :`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${esc(i.proposed_by_name||'Someone')} hands it over to you${i.owner_name?`; owner now: ${esc(i.owner_name)}`:''}${i.proposed_at?' · '+when(i.proposed_at):''}</span>${i.can_take?'':'<br><span class="hint">You no longer have the right to accept ownership of it.</span>'}</span>${show(i)}<button type="button" class="btn" data-decl="${i.object_id}">Decline</button><button type="button" class="btn pri" data-take="${i.object_id}"${i.can_take?'':' disabled'}>Take over</button></li>`;
   openDialog(`<h2>Inbox</h2>${L.length?`<ul class="inbox">${L.map(li).join('')}</ul>`:'<p class="hint">Nothing is waiting for you.</p>'}`,()=>null);
   $('#dok').textContent='Close';dlg.querySelector('[value=cancel]').hidden=true;
   dlg.querySelector('form').addEventListener('click',async e=>{
-    const t=e.target.closest('[data-take],[data-decl],[data-go]');if(!t)return;e.preventDefault();
+    const t=e.target.closest('[data-take],[data-decl],[data-go],[data-dism]');if(!t)return;e.preventDefault();
     dlg.close('cancel');
     if(t.dataset.go){S.pendingSel='l:'+t.dataset.leaf;return navigate(t.dataset.go)}
+    if(t.dataset.dism){try{await api('DELETE',`/inbox/${t.dataset.dism}`)}catch(x){fail(x)}await loadInbox();return showInbox()}
     if(t.dataset.take)await act(()=>api('POST',`/objects/${t.dataset.take}/takeover`),'You are now the owner.');
     else await act(()=>api('DELETE',`/objects/${t.dataset.decl}/handover`),'Declined.');
     loadInbox();

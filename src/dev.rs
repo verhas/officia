@@ -57,27 +57,48 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
 }
 
 /// Development users without 2FA, each the password of their own name, to
-/// see what other people see: anna in Sales, frank in Finance, mia in the
-/// Managers role. Adds what is missing on every start.
+/// see what other people see: sophie in Sales, frank in Finance, mia in
+/// the Managers group. Adds what is missing on every start.
 pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     let sales = groups::ensure_group(db, "group", "Sales").await?;
     let finance = groups::ensure_group(db, "group", "Finance").await?;
     let managers = groups::ensure_group(db, "group", "Managers").await?;
     // A role: whoever a filled form names in its "approver" field.
     groups::ensure_group(db, "role", "Approver").await?;
-    for (name, group) in [("anna", sales), ("frank", finance), ("mia", managers)] {
+    // The Sales user was called anna before: s for Sales, like f for Finance
+    // and m for Managers. Rename her in databases made before.
+    sqlx::query(
+        "update users set username = 'sophie' where username = 'anna' \
+         and not exists (select 1 from users where username = 'sophie')",
+    )
+    .execute(db)
+    .await?;
+    for (name, group) in [("sophie", sales), ("frank", finance), ("mia", managers)] {
         let hash = Argon2::default()
             .hash_password(name.as_bytes())
             .map_err(|e| anyhow!("cannot hash password: {e}"))?
             .to_string();
-        let id: uuid::Uuid = sqlx::query_scalar(
-            "insert into users (username, password_hash) values ($1, $2) \
-             on conflict (username) do update set username = excluded.username returning id",
+        // Not an upsert: the trigger that makes the user's principal runs
+        // before the conflict is detected, and would collide on a restart.
+        let existing: Option<uuid::Uuid> = sqlx::query_scalar(
+            "update users set password_hash = $2 where username = $1 returning id",
         )
         .bind(name)
         .bind(&hash)
-        .fetch_one(db)
+        .fetch_optional(db)
         .await?;
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                sqlx::query_scalar(
+                    "insert into users (username, password_hash) values ($1, $2) returning id",
+                )
+                .bind(name)
+                .bind(&hash)
+                .fetch_one(db)
+                .await?
+            }
+        };
         access::add_member(db, group, id).await?;
     }
     Ok(())
@@ -197,7 +218,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     let hr = tree::create_node(db, sys, root, "HR").await?.id;
     set(hr, SYSTEM_ACL).await?;
 
-    add(root, "note", "Read me", text("Sample data, created on the first start in development mode.\nRun `just reset` to start over.\n\nSwitch the user at the top right to see what anna (Sales), frank (Finance) and mia (Managers) see.")).await?;
+    add(root, "note", "Read me", text("Sample data, created on the first start in development mode.\nRun `just reset` to start over.\n\nSwitch the user at the top right to see what sophie (Sales), frank (Finance) and mia (Managers) see.")).await?;
     add(forms, "form-definition", "Purchase request", Content::Form(json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Purchase request", "type": "object",
@@ -250,16 +271,16 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     for o in [&acme_offer, &globex_offer] {
         tree::set_form_schema(db, sys, o.object_id, offer_form.object_id).await?;
     }
-    // anna owns the offers and mia approves the ACME one.
+    // sophie owns the offers and mia approves the ACME one.
     let user = |name: &'static str| async move {
         sqlx::query_scalar::<_, uuid::Uuid>("select id from users where username = $1")
             .bind(name)
             .fetch_one(db)
             .await
     };
-    let (anna, mia) = (user("anna").await?, user("mia").await?);
+    let (sophie, mia) = (user("sophie").await?, user("mia").await?);
     for o in [&acme_offer, &globex_offer] {
-        crate::owners::set_owner(db, sys, o.object_id, anna).await?;
+        crate::owners::set_owner(db, sys, o.object_id, sophie).await?;
     }
     tree::set_content(
         db,
@@ -297,7 +318,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     tree::create_node(db, sys, customers.root_id, "Initech").await?;
     tree::link_leaves(db, sys, acme, &[acme_offer.id, acme_contract.id]).await?;
     tree::link_leaves(db, sys, globex, &[globex_offer.id]).await?;
-    // Sales sees this leaf, but the invoice itself is Finance's: anna sees the
+    // Sales sees this leaf, but the invoice itself is Finance's: sophie sees the
     // name and cannot open it.
     tree::link_leaves(db, sys, globex, &[invoice.id]).await?;
 

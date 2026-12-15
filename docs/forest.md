@@ -300,7 +300,8 @@ system's own objects have none. Ownership passes in two steps:
 
 `DELETE /api/objects/{id}/handover` cancels (whoever may hand over) or
 declines (the proposed owner). Administrators set the owner directly with
-`PUT /api/objects/{id}/owner` `{user_id}`. Both actions are custom actions
+`PUT /api/objects/{id}/owner` `{user_id}`. The new owner gets a notice in their
+inbox (table `inbox_notices`), which they dismiss with `DELETE /api/inbox/{id}`. Both actions are custom actions
 listed on every type except policies, groups and roles; grant them, usually to
 Owner (hand-over) and the team (accept-ownership).
 

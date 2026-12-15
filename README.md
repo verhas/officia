@@ -157,11 +157,11 @@ under **Acting as** in the tree browser, or send the header
 | User | Member of | Sees |
 |---|---|---|
 | `admin` | Administrators | Everything, and may create trees |
-| `anna` | group Sales | Company (without Finance and HR), Customers; writes in Sales and Customers |
+| `sophie` | group Sales | Company (without Finance and HR), Customers; writes in Sales and Customers |
 | `frank` | group Finance | Company without Sales and HR; writes in Finance |
 | `mia` | group Managers | Reads Sales, Finance and Customers, writes nothing; may `approve` in Finance, and on the ACME offer as its Approver |
 
-In *Customers / Globex*, anna sees the entry *Invoice approval #1042* but cannot
+In *Customers / Globex*, sophie sees the entry *Invoice approval #1042* but cannot
 open it: the entry is Sales', the invoice is Finance's.
 
 ### Tree browser
@@ -235,7 +235,8 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET`, `POST`, `DELETE /api/objects/{id}/handover` | Who may accept it; propose `{user_id}` as owner; cancel or decline |
 | `POST /api/objects/{id}/takeover` | The proposed owner becomes the owner, if they may still accept ownership |
 | `PUT /api/objects/{id}/owner` | Administrators set the owner `{user_id}` |
-| `GET /api/inbox` | Objects waiting for you: hand overs to take |
+| `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
+| `DELETE /api/inbox/{id}` | Dismiss a notice |
 | `PUT /api/objects/{id}/type` | Change an object's type `{type}`; needs write, and the type must fit how the content is stored |
 | `GET`, `PUT /api/objects/{id}/form` | The form definition a filled form fills in; `PUT {form_schema}` links one |
 | `GET /api/objects/{id}/rights` | The actions the acting user holds on an object |

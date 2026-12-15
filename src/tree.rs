@@ -1275,7 +1275,7 @@ mod tests {
     async fn users_see_only_what_they_may_read(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
-        let anna = as_user(&db, "anna").await;
+        let sophie = as_user(&db, "sophie").await;
         let mia = as_user(&db, "mia").await;
 
         let trees = list_trees(&db, &admin).await.unwrap();
@@ -1283,14 +1283,14 @@ mod tests {
             names(&trees, |t| &t.name),
             ["Access policies", "Company", "Customers", "People"]
         );
-        let trees = list_trees(&db, &anna).await.unwrap();
+        let trees = list_trees(&db, &sophie).await.unwrap();
         assert_eq!(
             names(&trees, |t| &t.name),
             ["Company", "Customers", "People"]
         );
 
-        let company = tree_root(&db, &anna, "Company").await;
-        let l = listing(&db, &anna, company, false).await.unwrap();
+        let company = tree_root(&db, &sophie, "Company").await;
+        let l = listing(&db, &sophie, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
             ["Forms", "Sales", "Workflows"]
@@ -1311,7 +1311,7 @@ mod tests {
         ));
 
         // A deep listing does not descend into folders the user may not read.
-        let deep = leaves(&db, &anna, company, true).await.unwrap();
+        let deep = leaves(&db, &sophie, company, true).await.unwrap();
         assert!(
             deep.iter()
                 .all(|l| l.object_type.as_deref() != Some("workflow-instance"))
@@ -1321,16 +1321,16 @@ mod tests {
     #[sqlx::test]
     async fn a_readable_leaf_can_hide_its_object(db: PgPool) {
         seeded(&db).await;
-        let anna = as_user(&db, "anna").await;
+        let sophie = as_user(&db, "sophie").await;
         let frank = as_user(&db, "frank").await;
-        let customers = tree_root(&db, &anna, "Customers").await;
-        let globex = children(&db, &anna, customers)
+        let customers = tree_root(&db, &sophie, "Customers").await;
+        let globex = children(&db, &sophie, customers)
             .await
             .unwrap()
             .into_iter()
             .find(|n| n.name == "Globex")
             .unwrap();
-        let ls = leaves(&db, &anna, globex.id, false).await.unwrap();
+        let ls = leaves(&db, &sophie, globex.id, false).await.unwrap();
         let invoice = ls
             .iter()
             .find(|l| l.name == "Invoice approval #1042")
@@ -1338,12 +1338,12 @@ mod tests {
         assert!(!invoice.object_readable);
         assert_eq!((invoice.object_type.as_deref(), invoice.size), (None, None));
         assert!(matches!(
-            object_rights(&db, &anna, invoice.object_id).await,
+            object_rights(&db, &sophie, invoice.object_id).await,
             Err(AppError::NotFound(_))
         ));
-        // Placements show only the leaves anna can see.
+        // Placements show only the leaves sophie can see.
         assert_eq!(
-            placements(&db, &anna, invoice.object_id)
+            placements(&db, &sophie, invoice.object_id)
                 .await
                 .unwrap()
                 .len(),
@@ -1361,38 +1361,41 @@ mod tests {
     async fn writing_and_deleting_need_their_rights(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
-        let anna = as_user(&db, "anna").await;
+        let sophie = as_user(&db, "sophie").await;
         let mia = as_user(&db, "mia").await;
-        let company = tree_root(&db, &anna, "Company").await;
+        let company = tree_root(&db, &sophie, "Company").await;
         let forbidden = |r: AppResult<_>| matches!(r, Err(AppError::Forbidden(_)));
 
         // Everyone reads the root, only Administrators write it.
         assert!(forbidden(
-            create_node(&db, &anna, company, "Mine").await.map(|_| ())
+            create_node(&db, &sophie, company, "Mine").await.map(|_| ())
         ));
-        let readme = leaves(&db, &anna, company, false).await.unwrap().remove(0);
+        let readme = leaves(&db, &sophie, company, false)
+            .await
+            .unwrap()
+            .remove(0);
         assert!(forbidden(
-            rename_leaf(&db, &anna, readme.id, "x").await.map(|_| ())
+            rename_leaf(&db, &sophie, readme.id, "x").await.map(|_| ())
         ));
-        assert!(forbidden(delete_leaf(&db, &anna, readme.id).await));
+        assert!(forbidden(delete_leaf(&db, &sophie, readme.id).await));
         assert!(forbidden(
-            create_tree(&db, &anna, "Anna's").await.map(|_| ())
+            create_tree(&db, &sophie, "Sophie's").await.map(|_| ())
         ));
 
-        // anna owns Sales; mia (Managers) only reads it.
-        let sales = children(&db, &anna, company)
+        // sophie owns Sales; mia (Managers) only reads it.
+        let sales = children(&db, &sophie, company)
             .await
             .unwrap()
             .into_iter()
             .find(|n| n.name == "Sales")
             .unwrap();
-        let mine = create_node(&db, &anna, sales.id, "Leads").await.unwrap();
+        let mine = create_node(&db, &sophie, sales.id, "Leads").await.unwrap();
         assert_eq!(mine.acl_name, "Sales team");
         assert!(forbidden(
             create_node(&db, &mia, sales.id, "x").await.map(|_| ())
         ));
 
-        // Something inside anna may not delete blocks deleting the folder.
+        // Something inside sophie may not delete blocks deleting the folder.
         let locked = create_node(&db, &admin, mine.id, "Locked").await.unwrap();
         access::set_acl(
             &db,
@@ -1404,15 +1407,15 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(stats(&db, &anna, mine.id).await.unwrap().undeletable, 1);
-        assert!(forbidden(delete_node(&db, &anna, mine.id).await));
+        assert_eq!(stats(&db, &sophie, mine.id).await.unwrap().undeletable, 1);
+        assert!(forbidden(delete_node(&db, &sophie, mine.id).await));
         delete_node(&db, &admin, locked.id).await.unwrap();
-        delete_node(&db, &anna, mine.id).await.unwrap();
+        delete_node(&db, &sophie, mine.id).await.unwrap();
 
         // Moving out of Sales into the read-only root is refused.
-        let offers = children(&db, &anna, sales.id).await.unwrap().remove(1);
+        let offers = children(&db, &sophie, sales.id).await.unwrap().remove(1);
         assert!(forbidden(
-            move_items(&db, &anna, company, &[offers.id], &[]).await
+            move_items(&db, &sophie, company, &[offers.id], &[]).await
         ));
     }
 
@@ -1420,7 +1423,7 @@ mod tests {
     async fn access_policies_guard_themselves(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
-        let anna = as_user(&db, "anna").await;
+        let sophie = as_user(&db, "sophie").await;
         // Removing Administrators from the system ACL would lock admin out.
         let r = access::set_aces(
             &db,
@@ -1436,8 +1439,8 @@ mod tests {
         )
         .await;
         assert!(matches!(r, Err(AppError::Conflict(_))));
-        // anna may not even read the ACLs, which the system ACL controls.
-        assert!(access::list_acls(&db, &anna).await.unwrap().is_empty());
+        // sophie may not even read the ACLs, which the system ACL controls.
+        assert!(access::list_acls(&db, &sophie).await.unwrap().is_empty());
         assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 4);
         // Only an ACL can control something.
         let company = tree_root(&db, &admin, "Company").await;
@@ -1457,19 +1460,19 @@ mod tests {
     async fn changing_a_policy_needs_change_policy(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
-        let anna = as_user(&db, "anna").await;
-        let company = tree_root(&db, &anna, "Company").await;
-        let sales = children(&db, &anna, company)
+        let sophie = as_user(&db, "sophie").await;
+        let company = tree_root(&db, &sophie, "Company").await;
+        let sales = children(&db, &sophie, company)
             .await
             .unwrap()
             .into_iter()
             .find(|n| n.name == "Sales")
             .unwrap();
-        // anna writes in Sales but may not change its policy.
+        // sophie writes in Sales but may not change its policy.
         assert!(has(&sales.rights, WRITE) && !has(&sales.rights, access::CHANGE_POLICY));
         let r = access::set_acl(
             &db,
-            &anna,
+            &sophie,
             access::Target::Node,
             sales.id,
             sales.acl_id,
@@ -1494,7 +1497,7 @@ mod tests {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
         let mia = as_user(&db, "mia").await;
-        let anna = as_user(&db, "anna").await;
+        let sophie = as_user(&db, "sophie").await;
         let company = tree_root(&db, &mia, "Company").await;
         let finance = children(&db, &mia, company)
             .await
@@ -1511,7 +1514,7 @@ mod tests {
             description: String::new(),
         };
         assert!(matches!(
-            access::create_action(&db, &anna, &new("sign")).await,
+            access::create_action(&db, &sophie, &new("sign")).await,
             Err(AppError::Forbidden(_))
         ));
         access::create_action(&db, &admin, &new("sign"))
@@ -1549,32 +1552,32 @@ mod tests {
     async fn groups_live_in_trees_and_change_rights(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
-        let anna = as_user(&db, "anna").await;
-        let people = tree_root(&db, &anna, "People").await;
-        let groups_node = children(&db, &anna, people).await.unwrap().remove(0);
-        let ls = leaves(&db, &anna, groups_node.id, false).await.unwrap();
+        let sophie = as_user(&db, "sophie").await;
+        let people = tree_root(&db, &sophie, "People").await;
+        let groups_node = children(&db, &sophie, people).await.unwrap().remove(0);
+        let ls = leaves(&db, &sophie, groups_node.id, false).await.unwrap();
         assert_eq!(
             names(&ls, |l| &l.name),
             ["Administrators", "Everyone", "Finance", "Managers", "Sales"]
         );
 
-        // anna can see Finance's members but not change them.
+        // sophie can see Finance's members but not change them.
         let fin = ls.iter().find(|l| l.name == "Finance").unwrap().object_id;
-        let g = crate::groups::group(&db, &anna, fin).await.unwrap();
+        let g = crate::groups::group(&db, &sophie, fin).await.unwrap();
         assert_eq!(names(&g.members, |p| &p.name), ["frank"]);
-        let anna_id = anna.user_id.unwrap();
+        let sophie_id = sophie.user_id.unwrap();
         assert!(matches!(
-            crate::groups::update_group(&db, &anna, fin, None, Some(&[anna_id])).await,
+            crate::groups::update_group(&db, &sophie, fin, None, Some(&[sophie_id])).await,
             Err(AppError::Forbidden(_))
         ));
         // Once admin adds her, she reads Finance in Company.
         let frank_id = g.members[0].id;
-        crate::groups::update_group(&db, &admin, fin, None, Some(&[frank_id, anna_id]))
+        crate::groups::update_group(&db, &admin, fin, None, Some(&[frank_id, sophie_id]))
             .await
             .unwrap();
-        let anna = as_user(&db, "anna").await;
-        let company = tree_root(&db, &anna, "Company").await;
-        let l = listing(&db, &anna, company, false).await.unwrap();
+        let sophie = as_user(&db, "sophie").await;
+        let company = tree_root(&db, &sophie, "Company").await;
+        let l = listing(&db, &sophie, company, false).await.unwrap();
         assert!(l.nodes.iter().any(|n| n.name == "Finance"));
 
         // A new group made in a folder; deleting it removes its leaf.
@@ -1584,7 +1587,7 @@ mod tests {
             groups_node.id,
             "group",
             "Auditors",
-            Content::Group(vec![anna_id]),
+            Content::Group(vec![sophie_id]),
         )
         .await
         .unwrap();
@@ -1629,7 +1632,7 @@ mod tests {
         use crate::types::{self, TypeIn};
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
-        let anna = as_user(&db, "anna").await;
+        let sophie = as_user(&db, "sophie").await;
         let t = types::object_type(&db, "form-data").await.unwrap();
         assert!(t.builtin);
         assert_eq!(t.actions, ["accept-ownership", "approve", "hand-over"]);
@@ -1643,7 +1646,7 @@ mod tests {
 
         // Only who may manage actions may manage types.
         assert!(matches!(
-            types::create_type(&db, &anna, &input("invoice", &[])).await,
+            types::create_type(&db, &sophie, &input("invoice", &[])).await,
             Err(AppError::Forbidden(_))
         ));
         // Built-in actions apply to every type and are not listed.
@@ -1780,19 +1783,19 @@ mod tests {
         let (sales, finance) = (id("Sales").await, id("Finance").await);
         assert_eq!(
             names(access::group_users(&db, sales).await.unwrap()),
-            ["anna"]
+            ["sophie"]
         );
-        // Sales inside Finance: Finance now offers anna as well.
+        // Sales inside Finance: Finance now offers sophie as well.
         access::add_member(&db, finance, sales).await.unwrap();
         assert_eq!(
             names(access::group_users(&db, finance).await.unwrap()),
-            ["anna", "frank"]
+            ["frank", "sophie"]
         );
         let all = names(access::group_users(&db, access::EVERYONE).await.unwrap());
-        assert_eq!(all, ["admin", "anna", "frank", "mia"]);
-        let anna = id("anna").await;
+        assert_eq!(all, ["admin", "frank", "mia", "sophie"]);
+        let sophie = id("sophie").await;
         assert!(matches!(
-            access::group_users(&db, anna).await,
+            access::group_users(&db, sophie).await,
             Err(AppError::BadRequest(_))
         ));
     }
@@ -1801,8 +1804,8 @@ mod tests {
     async fn filled_forms_know_their_form(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
-        let anna = as_user(&db, "anna").await;
-        let defs = objects_of_type(&db, &anna, "form-definition")
+        let sophie = as_user(&db, "sophie").await;
+        let defs = objects_of_type(&db, &sophie, "form-definition")
             .await
             .unwrap();
         assert!(defs.len() > 40, "the sample forms are listed");
@@ -1817,11 +1820,11 @@ mod tests {
         );
 
         // The seeded offers fill in Offer; their form is served with them.
-        let company = tree_root(&db, &anna, "Company").await;
-        let ls = leaves(&db, &anna, company, true).await.unwrap();
+        let company = tree_root(&db, &sophie, "Company").await;
+        let ls = leaves(&db, &sophie, company, true).await.unwrap();
         let acme = ls.iter().find(|l| l.name == "Offer ACME 2026-114").unwrap();
         assert_eq!(acme.form_schema, Some(offer));
-        let form = form_of(&db, &anna, acme.object_id).await.unwrap();
+        let form = form_of(&db, &sophie, acme.object_id).await.unwrap();
         assert_eq!(form["title"], "Offer");
 
         // Only form data fills in a form, and only a form definition is one.
@@ -1851,7 +1854,7 @@ mod tests {
         ));
         // A definition someone cannot read is refused as if it did not exist.
         assert!(matches!(
-            set_form_schema(&db, &anna, acme.object_id, f.object_id).await,
+            set_form_schema(&db, &sophie, acme.object_id, f.object_id).await,
             Err(AppError::BadRequest(_))
         ));
     }
@@ -1898,8 +1901,8 @@ mod tests {
             Err(AppError::BadRequest(_))
         ));
         // Changing a type needs write.
-        let anna = as_user(&db, "anna").await;
-        assert!(set_type(&db, &anna, n.object_id, "note").await.is_err());
+        let sophie = as_user(&db, "sophie").await;
+        assert!(set_type(&db, &sophie, n.object_id, "note").await.is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1928,8 +1931,8 @@ mod tests {
             .unwrap();
         assert_eq!(t, o);
         // Someone who may not write the folder cannot duplicate into it.
-        let anna = as_user(&db, "anna").await;
-        assert!(duplicate(&db, &anna, n.id).await.is_err());
+        let sophie = as_user(&db, "sophie").await;
+        assert!(duplicate(&db, &sophie, n.id).await.is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1937,7 +1940,7 @@ mod tests {
         use crate::owners;
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
-        let anna = as_user(&db, "anna").await;
+        let sophie = as_user(&db, "sophie").await;
         let mia = as_user(&db, "mia").await;
         let frank = as_user(&db, "frank").await;
         let company = tree_root(&db, &admin, "Company").await;
@@ -1947,7 +1950,7 @@ mod tests {
             .iter()
             .find(|l| l.name == "Offer Globex 2026-120")
             .unwrap();
-        assert_eq!(acme.owner_name.as_deref(), Some("anna"));
+        assert_eq!(acme.owner_name.as_deref(), Some("sophie"));
 
         // mia is the ACME offer's approver: the Approver role gives her
         // approve there, and not on the Globex offer.
@@ -1961,7 +1964,7 @@ mod tests {
         ));
         // The owner may hand over; others in Sales may not.
         assert!(has(
-            &object_rights(&db, &anna, acme.object_id).await.unwrap(),
+            &object_rights(&db, &sophie, acme.object_id).await.unwrap(),
             "hand-over"
         ));
 
@@ -1977,23 +1980,23 @@ mod tests {
                 &admin,
                 approver,
                 None,
-                Some(&[anna.user_id.unwrap()])
+                Some(&[sophie.user_id.unwrap()])
             )
             .await,
             Err(AppError::BadRequest(_))
         ));
 
         // Hand over: only users who may accept are offered.
-        let c = owners::candidates(&db, &anna, acme.object_id)
+        let c = owners::candidates(&db, &sophie, acme.object_id)
             .await
             .unwrap();
         let cn: Vec<&str> = c.iter().map(|u| u.name.as_str()).collect();
-        assert!(cn.contains(&"mia") && !cn.contains(&"frank") && !cn.contains(&"anna"));
+        assert!(cn.contains(&"mia") && !cn.contains(&"frank") && !cn.contains(&"sophie"));
         assert!(matches!(
-            owners::hand_over(&db, &anna, acme.object_id, frank.user_id.unwrap()).await,
+            owners::hand_over(&db, &sophie, acme.object_id, frank.user_id.unwrap()).await,
             Err(AppError::BadRequest(_))
         ));
-        owners::hand_over(&db, &anna, acme.object_id, mia.user_id.unwrap())
+        owners::hand_over(&db, &sophie, acme.object_id, mia.user_id.unwrap())
             .await
             .unwrap();
         let inbox = owners::inbox(&db, &mia).await.unwrap();
@@ -2010,18 +2013,26 @@ mod tests {
         assert_eq!(l.owner_name.as_deref(), Some("mia"));
         assert!(has(&l.object_rights, "hand-over"));
         assert!(!has(
-            &object_rights(&db, &anna, acme.object_id).await.unwrap(),
+            &object_rights(&db, &sophie, acme.object_id).await.unwrap(),
             "hand-over"
         ));
 
         // Only administrators set the owner directly.
         assert!(matches!(
-            owners::set_owner(&db, &anna, globex.object_id, anna.user_id.unwrap()).await,
+            owners::set_owner(&db, &sophie, globex.object_id, sophie.user_id.unwrap()).await,
             Err(AppError::Forbidden(_))
         ));
         owners::set_owner(&db, &admin, globex.object_id, mia.user_id.unwrap())
             .await
             .unwrap();
+        // The new owner finds it in their inbox, as a notice to dismiss.
+        let ib = owners::inbox(&db, &mia).await.unwrap();
+        assert_eq!(ib.len(), 1);
+        assert_eq!(ib[0].task, "owner-set");
+        owners::dismiss(&db, &mia, ib[0].notice_id.unwrap())
+            .await
+            .unwrap();
+        assert!(owners::inbox(&db, &mia).await.unwrap().is_empty());
         // Policies, groups and roles have owners too.
         let sales_acl: Uuid =
             sqlx::query_scalar("select id from objects where kind = 'acl' and name = 'Sales team'")

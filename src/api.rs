@@ -65,6 +65,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/takeover", post(take_over))
         .route("/api/objects/{id}/owner", axum::routing::put(put_owner))
         .route("/api/inbox", get(inbox))
+        .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
         .route("/api/limits", get(limits))
         .route("/api/objects/{id}/placements", get(placements))
         .route("/api/me", get(me))
@@ -743,6 +744,15 @@ async fn put_owner(
     Json(b): Json<UserPick>,
 ) -> AppResult<StatusCode> {
     owners::set_owner(&s.db, &who, id, b.user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn dismiss_notice(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    owners::dismiss(&s.db, &who, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
