@@ -59,7 +59,7 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
 /// Development users without 2FA, each the password of their own name, to
 /// see what other people see: sophie, sally, saul and smaug in Sales; frank,
 /// francis and fmungo in Finance; mia, marius and mikola in Managers; paul,
-/// peter, panni and pmoss in Production. smaug and fmungo are managers too. Adds what is missing on every start.
+/// peter, panni and pmoss in Production. smaug, fmungo and pmoss are managers too. Adds what is missing on every start.
 pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     let sales = groups::ensure_group(db, "group", "Sales").await?;
     let finance = groups::ensure_group(db, "group", "Finance").await?;
@@ -77,7 +77,7 @@ pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     .execute(db)
     .await?;
     // The first letter says the department: S Sales, F Finance, M Managers,
-    // P Production. smaug and fmungo also belong to Managers.
+    // P Production. smaug, fmungo and pmoss also belong to Managers.
     let people: &[(&str, &[uuid::Uuid])] = &[
         ("sophie", &[sales]),
         ("sally", &[sales]),
@@ -92,7 +92,7 @@ pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
         ("paul", &[production]),
         ("peter", &[production]),
         ("panni", &[production]),
-        ("pmoss", &[production]),
+        ("pmoss", &[production, managers]),
     ];
     for (name, groups) in people {
         // Not an upsert: the trigger that makes the user's principal runs

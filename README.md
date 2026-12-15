@@ -164,8 +164,8 @@ under **Acting as** in the tree browser, or send the header
 
 More demo users, each password their own name, the first letter saying the
 department: sally, saul and smaug in Sales; francis and fmungo in Finance;
-marius and mikola in Managers; peter, panni and pmoss in Production. smaug and
-fmungo are in Managers too.
+marius and mikola in Managers; peter, panni and pmoss in Production. smaug,
+fmungo and pmoss are in Managers too.
 
 Each department (Sales, Finance, Managers, Production) has a folder in
 *Access policies* with two policies: **G public** (the group does anything,
