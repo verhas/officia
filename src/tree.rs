@@ -1635,7 +1635,7 @@ mod tests {
         let sophie = as_user(&db, "sophie").await;
         let t = types::object_type(&db, "form-data").await.unwrap();
         assert!(t.builtin);
-        assert_eq!(t.actions, ["accept-ownership", "approve", "hand-over"]);
+        assert_eq!(t.actions, ["approve"]);
         let input = |name: &str, actions: &[&str]| TypeIn {
             name: Some(name.into()),
             title: Some("Invoice".into()),

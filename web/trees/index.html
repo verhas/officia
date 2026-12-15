@@ -202,7 +202,7 @@ const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 const TYPES={note:'Note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',group:'Group',role:'Role',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run'};
 const tlabel=t=>t?(S.types||[]).find(x=>x.name===t)?.title||TYPES[t]||t:'Hidden';
 const can=(it,r)=>!!it?.rights?.includes(r);
-const BUILTIN={read:1,write:1,delete:1,'change-policy':1};
+const BUILTIN={read:1,write:1,delete:1,'change-policy':1,'hand-over':1,'accept-ownership':1};
 const actionTitle=n=>(S.actions||[]).find(a=>a.name===n)?.title||n;
 const actionHead=names=>names.map(n=>{const a=(S.actions||[]).find(x=>x.name===n)||{title:n,description:''};return`<th class="c" title="${esc(a.description)}">${esc(a.title)}</th>`}).join('');
 /* The columns of a policy: the built-in actions always; a custom action only
@@ -596,7 +596,7 @@ function pick(title,ok,lock,hint,exclude){
 /* ---------- access ---------- */
 function mayText(it,folder){
   const r=it.rights||[],w=folder?{read:'see what is inside',write:'add and remove things','delete':'delete it'}:{read:'see it',write:'rename it','delete':'remove it'};
-  w['change-policy']='change its policy';
+  w['change-policy']='change its policy';w['hand-over']='hand it over';w['accept-ownership']='accept ownership';
   const out=r.map(x=>w[x]||actionTitle(x).toLowerCase());
   return out.length?esc(out.join(', ')):'nothing';
 }

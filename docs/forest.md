@@ -158,7 +158,7 @@ says that one principal holds some of the actions in the `actions` table. There 
 a user may do is the union of every entry that names the user, any group or
 role the user belongs to (directly or through other groups), or Everyone.
 
-The four built-in actions mean different things for different things:
+The six built-in actions mean different things for different things:
 
 | Action | On a tree or node | On a leaf | On an object |
 |---|---|---|---|
@@ -166,6 +166,8 @@ The four built-in actions mean different things for different things:
 | **write** | Add and remove children; rename the node | Rename the leaf | Change the content |
 | **delete** | Remove it from its parent | Remove the leaf from its node | Delete the object (groups now; other objects to come) |
 | **change-policy** | Put it under another ACL | Put the leaf under another ACL | Put the object under another ACL |
+| **hand-over** | — | — | Propose a new owner |
+| **accept-ownership** | — | — | Be proposed as owner, and take it over |
 
 A tree's rights are its root node's rights. Changing which ACL controls a thing
 needs change-policy on that thing and read on the new ACL. Changing an ACL's
@@ -301,9 +303,10 @@ system's own objects have none. Ownership passes in two steps:
 `DELETE /api/objects/{id}/handover` cancels (whoever may hand over) or
 declines (the proposed owner). Administrators set the owner directly with
 `PUT /api/objects/{id}/owner` `{user_id}`. The new owner gets a notice in their
-inbox (table `inbox_notices`), which they dismiss with `DELETE /api/inbox/{id}`. Both actions are custom actions
-listed on every type except policies, groups and roles; grant them, usually to
-Owner (hand-over) and the team (accept-ownership).
+inbox (table `inbox_notices`), which they dismiss with `DELETE /api/inbox/{id}`. Both are built-in actions, like
+read and write: they apply to every object and always show in the policy
+editor. Grant them, usually to Owner (hand-over) and the team
+(accept-ownership).
 
 Because a group is an object, its ACL controls who may manage it:
 

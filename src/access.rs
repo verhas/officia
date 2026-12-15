@@ -601,7 +601,8 @@ pub async fn actions(db: &PgPool) -> AppResult<Vec<Action>> {
     Ok(sqlx::query_as(
         "select name, title, description, builtin from actions \
          order by not builtin, case name when 'read' then 0 when 'write' then 1 \
-         when 'delete' then 2 else 3 end, name",
+         when 'delete' then 2 when 'change-policy' then 3 when 'hand-over' then 4 \
+         when 'accept-ownership' then 5 else 6 end, name",
     )
     .fetch_all(db)
     .await?)
