@@ -352,7 +352,7 @@ function problems(f){
   if(f.pattern){try{new RegExp(f.pattern,'u')}catch(e){p.push('The custom pattern is not a valid regular expression.')}}
   if(f.kind==='attachment'&&!f.objTypes.length)p.push('Allow at least one kind of object.');
   if(PK(f.kind)&&PEOPLE.groups&&!PEOPLE.failed&&!groupName(f.group))p.push('The group to pick from no longer exists. Choose another.');
-  if(ROLEK(f.kind)&&PEOPLE.groups&&!PEOPLE.failed&&!roleByKey(f.key))p.push(`No role is called “${f.key}” yet, so no access policy can name it. An administrator adds it in the People tree, under Roles.`);
+  if(ROLEK(f.kind)&&PEOPLE.groups&&!PEOPLE.failed&&!roleByKey(f.key))p.push(`No role is called “${f.key}” yet, so no access policy can name it. An administrator should add it in the People tree, under Roles.`);
   if(f.key==='owner')p.push('The key “owner” is reserved: every object has an owner already.');
   return p;
 }
@@ -510,7 +510,7 @@ function renderSpec(){
   if(k==='attachment')h+=`<div class="sec"><h3>What can be attached</h3>${OBJT.map(([t,l])=>`<label class="chk"><input type="checkbox" id="pp_ot_${t}" data-objt="${t}" ${f.objTypes.includes(t)?'checked':''}><span>${l}</span></label>`).join('')}<p class="help">The form stores a reference to an object already in the system.</p></div>`;
   if(k==='boolean')h+=`<div class="sec"><h3>Starting value</h3>${chk('def','Ticked when the form opens',f.def)}</div>`;
   if(ROLEK(k)){loadGroups();const m=roleByKey(f.key),rs=ROLES();
-    h+=`<div class="sec"><h3>Role</h3>${inp('key','Role name (the field key)',f.key,'spellcheck="false" autocapitalize="off"')}<p class="help">The people chosen here have the role <b>${esc(f.key)}</b> on the filled form. ${m?`It is the role <b>${esc(m.name)}</b>: access policy entries for it give their rights to these people, on this object.`:'No role has this name yet. An administrator adds it in the People tree, under Roles, so access policies can name it.'}</p>${rs.length?selp('pickrole','Or use an existing role',m?.id||'',[['',m?'':'Choose…'],...rs.map(x=>[x.id,`${x.name} (${x.role_key})`])]):''}</div>`}
+    h+=`<div class="sec"><h3>Role</h3>${inp('key','Role name (the field key)',f.key,'spellcheck="false" autocapitalize="off"')}<p class="help">The people chosen here have the role <b>${esc(f.key)}</b> on the filled form. ${m?`It is the role <b>${esc(m.name)}</b>: access policy entries for it give their rights to these people, on this object.`:'No role has this name yet. An administrator should add it in the People tree, under Roles, so access policies can name it.'}</p>${rs.length?selp('pickrole','Or use an existing role',m?.id||'',[['',m?'':'Choose…'],...rs.map(x=>[x.id,`${x.name} (${x.role_key})`])]):''}</div>`}
   if(PK(k)){
     loadGroups();
     const gs=PEOPLE.groups||[],cur=gs.some(x=>x.id===f.group)?[]:[[f.group,groupName(f.group)||'(missing group)']];
