@@ -286,6 +286,21 @@ controls, to whoever has the role on that object. The `can_obj!` and
 have no roles. Adding members to a role is refused (OF008), and the migration
 turned roles that had members into groups.
 
+### Users and principals
+
+A user is a principal with the same id. Triggers keep them in step: adding or
+renaming a user writes its principal (0004), and deleting a user deletes its
+principal (0013), which takes its memberships and the policy entries naming it
+along. Deleting the principal deletes the user, through the foreign key.
+
+Only administrators add and delete users and set passwords. A user who owns
+objects is deleted only when their objects go to another user
+(`?owner_to=`); the last administrator is never deleted. Roles, too, are made,
+changed and deleted by administrators only. Groups are ordinary objects:
+whoever their policy gives write changes their members. In the sample data,
+the policy *Managers edit groups* lets Managers keep Sales and Finance up to
+date.
+
 ### Owners and hand over
 
 Every object has an owner (`objects.owner_id`), the user who made it; the

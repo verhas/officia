@@ -41,6 +41,17 @@ fn is_builtin(principal: Uuid) -> bool {
     principal == EVERYONE || principal == ADMINISTRATORS || principal == OWNER_ROLE
 }
 
+/// Roles decide rights across all objects; only administrators make,
+/// change and delete them. Groups are ordinary objects under their policy.
+pub fn need_admin_for_role(who: &Actor, kind: &str) -> AppResult<()> {
+    if kind == "role" && !who.is_admin() {
+        return Err(AppError::Forbidden(
+            "only administrators make, change and delete roles".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn check_kind(kind: &str) -> AppResult<()> {
     if kind == "group" || kind == "role" {
         Ok(())
@@ -195,6 +206,7 @@ pub async fn update_group(
 ) -> AppResult<Group> {
     let g = group(db, who, id).await?;
     need(&g.rights, WRITE, "change this group")?;
+    need_admin_for_role(who, &g.kind)?;
     let mut tx = db.begin().await?;
     if let Some(name) = name {
         let name = clean_name(name)?;
@@ -251,6 +263,7 @@ pub async fn update_group(
 /// entries naming it and its leaves in every tree. Needs delete on it.
 pub async fn delete_group(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
     let g = group(db, who, id).await?;
+    need_admin_for_role(who, &g.kind)?;
     need(&g.rights, DELETE, "delete this group")?;
     if g.builtin {
         return Err(AppError::Conflict(format!(

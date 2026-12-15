@@ -331,20 +331,36 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     let roles_node = tree::create_node(db, sys, people.root_id, "Roles")
         .await?
         .id;
-    let rows: Vec<(uuid::Uuid, String)> = sqlx::query_as(
-        "select object_id, kind::text from principals where kind <> 'user' order by name",
+    // Managers keep the department groups up to date; the others only see them.
+    let managed = acl(
+        "Managers edit groups",
+        vec![
+            ace(EVERYONE, &["read"]),
+            ace(managers, &["read", "write"]),
+            ace(ADMINISTRATORS, ALL),
+        ],
+    )
+    .await?;
+    let rows: Vec<(uuid::Uuid, String, String)> = sqlx::query_as(
+        "select object_id, kind::text, name from principals where kind <> 'user' order by name",
     )
     .fetch_all(db)
     .await?;
-    for (object_id, kind) in rows {
+    for (object_id, kind, name) in rows {
         let node = if kind == "role" {
             roles_node
         } else {
             groups_node
         };
         tree::link_object(db, sys, node, object_id, None).await?;
-        // Everyone may see who is in a group; Administrators change it.
-        access::set_acl(db, sys, Target::Object, object_id, everyone_reads, false).await?;
+        // Everyone may see who is in a group; Administrators change it, and
+        // Managers change the department groups.
+        let policy = if name == "Sales" || name == "Finance" {
+            managed
+        } else {
+            everyone_reads
+        };
+        access::set_acl(db, sys, Target::Object, object_id, policy, false).await?;
     }
 
     tracing::info!("sample trees created: Access policies, Company, Customers and People");

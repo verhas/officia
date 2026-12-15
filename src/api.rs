@@ -22,7 +22,7 @@ use crate::{
     error::{AppError, AppResult},
     groups, owners,
     tree::{self, Content},
-    types,
+    types, users,
 };
 
 /// Largest upload accepted, in bytes.
@@ -65,6 +65,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/takeover", post(take_over))
         .route("/api/objects/{id}/owner", axum::routing::put(put_owner))
         .route("/api/inbox", get(inbox))
+        .route("/api/users", get(list_users).post(create_user))
+        .route("/api/users/{id}", axum::routing::delete(delete_user))
+        .route("/api/users/{id}/password", axum::routing::put(set_password))
         .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
         .route("/api/limits", get(limits))
         .route("/api/objects/{id}/placements", get(placements))
@@ -753,6 +756,56 @@ async fn dismiss_notice(
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
     owners::dismiss(&s.db, &who, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct NewUser {
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct Password {
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct Heir {
+    owner_to: Option<Uuid>,
+}
+
+async fn list_users(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(users::list(&s.db, &who).await?))
+}
+
+async fn create_user(
+    State(s): State<AppState>,
+    who: Actor,
+    Json(b): Json<NewUser>,
+) -> AppResult<impl IntoResponse> {
+    let id = users::create(&s.db, &who, &b.username, &b.password).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+async fn set_password(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<Password>,
+) -> AppResult<StatusCode> {
+    users::set_password(&s.db, &who, id, &b.password).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes a user; `?owner_to=` gives what they own to another user first.
+async fn delete_user(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Query(q): Query<Heir>,
+) -> AppResult<StatusCode> {
+    users::delete(&s.db, &who, id, q.owner_to).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -235,6 +235,9 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET`, `POST`, `DELETE /api/objects/{id}/handover` | Who may accept it; propose `{user_id}` as owner; cancel or decline |
 | `POST /api/objects/{id}/takeover` | The proposed owner becomes the owner, if they may still accept ownership |
 | `PUT /api/objects/{id}/owner` | Administrators set the owner `{user_id}` |
+| `GET`, `POST /api/users` | Administrators: list users; add one `{username, password}` |
+| `DELETE /api/users/{id}?owner_to=` | Administrators: delete a user, giving what they own to another user |
+| `PUT /api/users/{id}/password` | Administrators: set a user's password `{password}` |
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Dismiss a notice |
 | `PUT /api/objects/{id}/type` | Change an object's type `{type}`; needs write, and the type must fit how the content is stored |

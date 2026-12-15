@@ -10,6 +10,7 @@ mod groups;
 mod owners;
 mod tree;
 mod types;
+mod users;
 
 use std::time::Duration;
 

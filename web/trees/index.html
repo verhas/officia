@@ -25,8 +25,7 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 :focus-visible{outline:3px solid var(--mag);outline-offset:1px}
 .top{display:flex;align-items:center;gap:16px;padding:10px max(16px,2vw);color:#fff;flex:none}
 .brand{color:#c9d3f0;text-decoration:none;font-weight:600}
-.top h1{font-size:22px}
-#inboxbtn{margin-right:auto}
+.top h1{font-size:22px;margin-right:auto}
 .btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:7px;padding:6px 11px;min-height:36px;cursor:pointer;font-weight:500;white-space:nowrap}
 .btn:hover:not(:disabled){border-color:var(--mag)}
 .btn:disabled{opacity:.4;cursor:default}
@@ -146,8 +145,8 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
 <header class="top">
   <a class="brand" href="/">Officia</a>
   <h1>Trees</h1>
-  <button class="btn" id="inboxbtn" title="Things waiting for you">Inbox<span id="inboxn" class="badge" hidden></span></button>
   <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
+  <button class="btn" id="usrbtn" title="Add and remove users (administrators)" hidden>Users</button>
   <button class="btn" id="actbtn" title="The actions access policies can grant">Actions</button>
   <button class="btn" id="typbtn" title="Object types and the actions that apply to each">Types</button>
   <button class="btn" id="newtree">New tree</button>
@@ -241,7 +240,7 @@ async function loadListing(){
   S.listing=L;S.cur=L?L.node.id:null;
   if(L){
     // Fell back to another folder: correct the address without adding history.
-    if(S.cur!==wanted||!location.hash)history.replaceState(null,'','#'+S.cur);
+    if(S.view!=='inbox'&&(S.cur!==wanted||!location.hash))history.replaceState(null,'','#'+S.cur);
     for(const c of L.path.slice(0,-1)){S.open.add(c.id);if(!S.kids.has(c.id))await loadKids(c.id).catch(()=>{})}
     saveOpen();
   }
@@ -257,6 +256,7 @@ async function refresh(){
   await loadListing();render();
 }
 async function navigate(id){
+  S.view=null;
   if(id!==S.cur){S.sel.clear();S.anchor=null;S.filter='';$('#flt').value=''}
   S.cur=id;await loadListing();
   if(S.cur&&location.hash.slice(1)!==S.cur)location.hash=S.cur;
@@ -283,10 +283,11 @@ async function toggle(id,ctx){
   if(ctx.open.has(id)){ctx.open.delete(id);return}
   ctx.open.add(id);if(!S.kids.has(id))await loadKids(id);
 }
-function renderForest(){$('#forest').innerHTML=forestHTML({open:S.open,sel:S.cur,main:true})}
+function renderForest(){const n=(S.inbox||[]).length;$('#forest').innerHTML=`<div class="tn root${S.view==='inbox'?' cur':''}" id="inboxtn" data-inbox style="--d:0" role="button" tabindex="0">📥 <span class="nm">Inbox</span><span id="inboxn" class="badge"${n?'':' hidden'}>${n}</span></div>`+forestHTML({open:S.open,sel:S.view==='inbox'?null:S.cur,main:true})}
 $('#forest').addEventListener('click',async e=>{
   const tg=e.target.closest('[data-toggle]');
   if(tg){try{await toggle(tg.dataset.toggle,{open:S.open});saveOpen();renderForest()}catch(x){fail(x)}return}
+  if(e.target.closest('[data-inbox]'))return showInbox();
   const n=e.target.closest('.tn');if(n)navigate(n.dataset.node);
 });
 
@@ -306,6 +307,7 @@ const when=s=>{const d=new Date(s);return isNaN(d)?'':d.toLocaleString(undefined
 const cutKeys=()=>new Set(S.clip?.mode==='move'?[...S.clip.nodes.map(i=>'n:'+i),...S.clip.leaves.map(i=>'l:'+i)]:[]);
 function renderList(){
   const el=$('#list');
+  if(S.view==='inbox'){el.innerHTML=inboxHTML();return}
   if(!S.listing){el.innerHTML='<div class="empty">Nothing to show.</div>';return}
   const R=rows(),cut=cutKeys(),{by,dir}=S.sort;
   const th=(k,l,c='')=>`<th data-sort="${k}" class="${c}${by===k?' on':''}" aria-sort="${by===k?(dir>0?'ascending':'descending'):'none'}">${l}${by===k?(dir>0?' ↑':' ↓'):''}</th>`;
@@ -318,10 +320,12 @@ function renderList(){
 /* Selection changes repaint rows in place, so a double-click lands on the same row. */
 function paintSel(){for(const tr of list.querySelectorAll('tr[data-k]'))tr.classList.toggle('sel',S.sel.has(tr.dataset.k));renderStatus();renderButtons();renderInfo()}
 function renderCrumbs(){
+  if(S.view==='inbox'){$('#crumbs').innerHTML='<span>Inbox</span>';return}
   const P=S.listing?.path||[];
   $('#crumbs').innerHTML=P.map((c,i)=>(i?'<span class="sl">/</span>':'')+(c.readable===false?`<span class="sl" title="A folder you may not see">${esc(c.name)}</span>`:`<a href="#${c.id}" data-drop="${c.id}">${esc(c.name)}</a>`)).join('');
 }
 function renderStatus(){
+  if(S.view==='inbox'){const n=(S.inbox||[]).length;$('#status').innerHTML=`<span>${n} waiting</span>`;return}
   const L=S.listing;if(!L){$('#status').textContent='';return}
   const n=L.nodes.length,l=L.leaves.length;
   let h=`<span>${n} folder${n===1?'':'s'}, ${l} item${l===1?'':'s'}${S.deep?' including subfolders':''}</span>`;
@@ -336,6 +340,7 @@ function selected(){
   return s;
 }
 function renderButtons(){
+  if(S.view==='inbox'){for(const b of document.querySelectorAll('.bar button'))b.disabled=true;return}
   const s=selected(),any=s.nodes.length+s.leaves.length,has=!!S.listing;
   $('#up').disabled=!S.listing||S.listing.path.length<2;
   const w=can(S.listing?.node,'write'),dels=any&&s.items.every(i=>can(i,'delete'));
@@ -348,6 +353,7 @@ function render(){renderForest();renderCrumbs();renderList();renderStatus();rend
 
 /* ---------- details ---------- */
 async function renderInfo(){
+  if(S.view==='inbox'){$('#info').innerHTML='<svg class="ic big"><use href="#i-folder"/></svg><h2>Inbox</h2><p class="hint">Objects waiting for you: hand overs to take over or decline, and objects an administrator made you the owner of. An object stays in its folders too; Show goes there.</p>';return}
   const el=$('#info'),token=++S.infoToken,L=S.listing;
   if(!L){el.innerHTML='';return}
   const s=selected();
@@ -402,27 +408,55 @@ async function setOwner(it){
 }
 async function loadInbox(){
   const L=await api('GET','/inbox').catch(()=>[]);S.inbox=L;
-  $('#inboxn').textContent=L.length;$('#inboxn').hidden=!L.length;
+  const b=$('#inboxn');if(b){b.textContent=L.length;b.hidden=!L.length}
 }
-async function showInbox(){
-  await loadInbox();const L=S.inbox||[];
+/* The inbox is shown in the main pane, chosen from the top of the tree list. */
+function inboxHTML(){
+  const L=S.inbox||[];
   const show=i=>i.leaf_id?`<button type="button" class="btn" data-go="${i.node_id}" data-leaf="${i.leaf_id}">Show</button>`:'';
   const li=i=>i.task==='owner-set'
     ?`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${esc(i.proposed_by_name||'An administrator')} made you the owner${i.proposed_at?' · '+when(i.proposed_at):''}</span></span>${show(i)}<button type="button" class="btn pri" data-dism="${i.notice_id}">Dismiss</button></li>`
     :`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${esc(i.proposed_by_name||'Someone')} hands it over to you${i.owner_name?`; owner now: ${esc(i.owner_name)}`:''}${i.proposed_at?' · '+when(i.proposed_at):''}</span>${i.can_take?'':'<br><span class="hint">You no longer have the right to accept ownership of it.</span>'}</span>${show(i)}<button type="button" class="btn" data-decl="${i.object_id}">Decline</button><button type="button" class="btn pri" data-take="${i.object_id}"${i.can_take?'':' disabled'}>Take over</button></li>`;
-  openDialog(`<h2>Inbox</h2>${L.length?`<ul class="inbox">${L.map(li).join('')}</ul>`:'<p class="hint">Nothing is waiting for you.</p>'}`,()=>null);
-  $('#dok').textContent='Close';dlg.querySelector('[value=cancel]').hidden=true;
-  dlg.querySelector('form').addEventListener('click',async e=>{
-    const t=e.target.closest('[data-take],[data-decl],[data-go],[data-dism]');if(!t)return;e.preventDefault();
-    dlg.close('cancel');
-    if(t.dataset.go){S.pendingSel='l:'+t.dataset.leaf;return navigate(t.dataset.go)}
-    if(t.dataset.dism){try{await api('DELETE',`/inbox/${t.dataset.dism}`)}catch(x){fail(x)}await loadInbox();return showInbox()}
-    if(t.dataset.take)await act(()=>api('POST',`/objects/${t.dataset.take}/takeover`),'You are now the owner.');
-    else await act(()=>api('DELETE',`/objects/${t.dataset.decl}/handover`),'Declined.');
-    loadInbox();
+  return L.length?`<ul class="inbox" style="padding:0 14px">${L.map(li).join('')}</ul>`:'<div class="empty">Nothing is waiting for you.</div>';
+}
+async function showInbox(){
+  S.view='inbox';S.sel.clear();if(location.hash!=='#inbox')history.replaceState(null,'','#inbox');
+  await loadInbox();render();
+}
+$('#list').addEventListener('click',async e=>{
+  if(S.view!=='inbox')return;
+  const t=e.target.closest('[data-take],[data-decl],[data-go],[data-dism]');if(!t)return;e.preventDefault();e.stopPropagation();
+  if(t.dataset.go){S.pendingSel='l:'+t.dataset.leaf;return navigate(t.dataset.go)}
+  try{
+    if(t.dataset.dism)await api('DELETE',`/inbox/${t.dataset.dism}`);
+    else if(t.dataset.take){await api('POST',`/objects/${t.dataset.take}/takeover`);toast('You are now the owner.')}
+    else{await api('DELETE',`/objects/${t.dataset.decl}/handover`);toast('Declined.')}
+  }catch(x){fail(x)}
+  await loadInbox();render();
+},true);
+/* ---------- users (administrators) ---------- */
+async function manageUsers(){
+  let U;try{U=await api('GET','/users')}catch(e){return fail(e)}
+  const row=u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b>${u.admin?' <span class="hint">administrator</span>':''}</td><td class="hint">${esc(u.groups.join(', '))}</td><td class="num">${u.owns}</td><td style="white-space:nowrap"><button type="button" class="btn" data-pw="${u.id}">Password…</button> ${u.id===S.me?.id?'':`<button type="button" class="btn" data-del="${u.id}">Delete…</button>`}</td></tr>`;
+  openDialog(`<h2>Users</h2><div style="overflow-x:auto"><table class="aces"><thead><tr><th>User</th><th>Groups</th><th class="num">Owns</th><th></th></tr></thead><tbody>${U.map(row).join('')}</tbody></table></div>
+    <h3>Add a user</h3><div class="row" style="gap:6px;flex-wrap:wrap"><input id="unew" placeholder="User name" autocomplete="off" style="flex:1;min-width:10em"><input id="upw" type="password" placeholder="Password (8 or more characters)" autocomplete="new-password" style="flex:1;min-width:12em"><button type="button" class="btn" id="uadd">Add</button></div>
+    <p class="hint">Every user is also a principal that policies and groups can name; deleting a user removes them from every group and policy entry. Put new users into groups from the group's own editor.</p>`,()=>null);
+  dlg.classList.add('wide');$('#dok').textContent='Close';dlg.querySelector('[value=cancel]').hidden=true;
+  const again=async m=>{if(m)toast(m);await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});await loadMe();manageUsers()};
+  $('#uadd').addEventListener('click',async()=>{try{await api('POST','/users',{username:$('#unew').value.trim(),password:$('#upw').value});again('User added.')}catch(e){$('#derr').textContent=e.message}});
+  dlg.querySelector('tbody').addEventListener('click',async e=>{
+    const pw=e.target.closest('[data-pw]'),del=e.target.closest('[data-del]');if(!pw&&!del)return;
+    const u=U.find(x=>x.id===(pw||del).dataset[pw?'pw':'del']);
+    await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});
+    if(pw){const v=await openDialog(`<h2>New password for ${esc(u.username)}</h2><label>Password<input name="p" type="password" minlength="8" required autocomplete="new-password"></label>`,f=>f.elements.p.value);
+      if(v){try{await api('PUT',`/users/${u.id}/password`,{password:v});toast('Password changed.')}catch(x){fail(x)}}return manageUsers()}
+    const heirs=U.filter(x=>x.id!==u.id);
+    const v=await openDialog(`<h2>Delete user</h2><p>Delete <b>${esc(u.username)}</b>?</p>${u.owns?`<label>${u.owns} object${u.owns===1?'':'s'} they own go to<select name="h">${heirs.map(x=>`<option value="${x.id}"${x.id===S.me?.id?' selected':''}>${esc(x.username)}</option>`).join('')}</select></label>`:''}<p class="hint">They are removed from every group and policy entry. This cannot be undone.</p>`,f=>({h:f.elements.h?.value||''}));
+    if(v){try{await api('DELETE',`/users/${u.id}${v.h?`?owner_to=${v.h}`:''}`);toast('User deleted.');await loadMe();await refresh()}catch(x){fail(x)}}
+    manageUsers();
   });
 }
-$('#inboxbtn').addEventListener('click',showInbox);
+$('#usrbtn').addEventListener('click',manageUsers);
 const KIND_TYPES={text:['note','workflow-definition'],file:['file'],blob:['file'],form:['form-definition','form-data','workflow-instance']};
 const BUILTIN_ONLY=['acl','group','role'];
 async function changeType(it){
@@ -609,7 +643,7 @@ const membersList=g=>g.principal_id==='00000000-0000-0000-0000-000000000001'?'<p
 async function editGroup(id,ro){
   let g,people;
   try{[g,people]=await Promise.all([api('GET',`/groups/${id}`),api('GET','/principals')])}catch(e){return fail(e)}
-  const w=can(g,'write')&&!ro,everyone=g.principal_id==='00000000-0000-0000-0000-000000000001';
+  const w=can(g,'write')&&!ro&&(g.kind!=='role'||!!S.me?.admin),everyone=g.principal_id==='00000000-0000-0000-0000-000000000001';
   const kinds={user:'Users',group:'Groups'},isRole=g.kind==='role',rkey=people.find(p=>p.id===g.principal_id)?.role_key;
   const opts=Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k&&p.id!==g.principal_id&&p.id!=='00000000-0000-0000-0000-000000000001').map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
   const row=m=>`<tr data-id="${m.id}"><td>${esc(m.name)}</td><td class="hint">${esc(m.kind)}</td><td>${w?'<button type="button" class="rm" aria-label="Remove member">×</button>':''}</td></tr>`;
@@ -617,7 +651,7 @@ async function editGroup(id,ro){
     ${isRole?`<p>Form field key: <code>${esc(rkey||'')}</code></p><p class="hint">A role has no members. A user has it on an object: ${rkey==='owner'?'the owner of an object has the Owner role on it.':`a filled form gives it to the people named in its <code>${esc(rkey||'')}</code> field (a Role field in the form designer).`} Access policy entries for this role give their rights to those people, on that object only.</p>`:everyone?'<p class="hint">Everyone has every user as a member, always. It takes no other members.</p>':`<table class="aces"><thead><tr><th>Member</th><th>Kind</th><th></th></tr></thead><tbody id="gm">${g.members.map(row).join('')}</tbody></table>
     ${w?`<div class="row" style="margin-top:8px"><select id="gadd" aria-label="Member to add" style="flex:1">${opts}</select><button type="button" class="btn" id="gaddb">Add member</button></div>`:''}`}
     ${isRole?'':'<p class="hint">Members get every right that access policies give this group. Groups can contain each other.</p>'}<p class="hint">${g.builtin?' This one is built in: it keeps its name and cannot be deleted.':''}</p>
-    ${can(g,'delete')&&!g.builtin?'<button type="button" class="btn" id="gdel">Delete this '+esc(g.kind)+'…</button>':''}`,f=>{
+    ${can(g,'delete')&&!g.builtin&&(g.kind!=='role'||S.me?.admin)?'<button type="button" class="btn" id="gdel">Delete this '+esc(g.kind)+'…</button>':''}`,f=>{
       if(!w)return null;
       const name=f.elements.name.value.trim();if(!name)throw new Error('A name cannot be empty.');
       return everyone||isRole?{name}:{name,members:[...f.querySelectorAll('#gm tr')].map(tr=>tr.dataset.id)};
@@ -778,7 +812,7 @@ function wireFormSearch(box,sel,defs,cur,none,onChange){
   box.addEventListener('input',()=>{const keep=sel.value;sel.innerHTML=formOptions(defs,keep||cur,none,box.value);if(box.value&&!sel.value){const f=sel.querySelector('option[value]:not([value=""])');if(f)f.selected=true}onChange?.()});
 }
 async function newItem(){
-  const names=[...new Set([...Object.keys(TEMPLATES),...(S.types||[]).map(t=>t.name).filter(t=>t!=='file')])];
+  const names=[...new Set([...Object.keys(TEMPLATES),...(S.types||[]).map(t=>t.name).filter(t=>t!=='file')])].filter(t=>t!=='role'||S.me?.admin);
   const opts=names.map(t=>`<option value="${esc(t)}">${esc(tlabel(t))}</option>`).join('');
   const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden>Form definition<span id="nfs"></span><select name="form" id="nf"></select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
     const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='workflow-definition';
@@ -960,11 +994,12 @@ document.addEventListener('drop',async e=>{
 });
 
 /* ---------- start ---------- */
-window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id&&id!==S.cur)navigate(id)});
+window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id==='inbox'){if(S.view!=='inbox')showInbox();return}if(id&&(id!==S.cur||S.view))navigate(id)});
 async function loadMe(){
   [S.actions,S.types]=await Promise.all([api('GET','/actions').catch(()=>[]),api('GET','/types').catch(()=>[])]);
   try{S.me=await api('GET','/me')}catch(e){if(S.user){S.user='';localStorage.removeItem(USER_KEY);S.me=await api('GET','/me').catch(()=>null)}}
   const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');S.users=users;loadInbox();
+  $('#usrbtn').hidden=!S.me?.admin;
   $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');
 }
 $('#who').addEventListener('change',async e=>{
@@ -977,8 +1012,9 @@ $('#who').addEventListener('change',async e=>{
   await loadMe();
   try{S.trees=await api('GET','/trees')}catch(e){$('#list').innerHTML=`<div class="empty">The tree API is not available: ${esc(e.message)}.<br>Start the server in development mode (OFFICIA_DEV=1).</div>`;return}
   const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id).catch(()=>S.open.delete(id))));
-  S.cur=location.hash.slice(1)||S.trees[0]?.root_id||null;
-  await loadListing();render();
+  const h=location.hash.slice(1);S.cur=(h!=='inbox'&&h)||S.trees[0]?.root_id||null;
+  if(h==='inbox')S.view='inbox';
+  await loadListing();await loadInbox();render();
 })();
 }
 </script>

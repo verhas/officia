@@ -953,6 +953,7 @@ pub async fn add_object(
     crate::types::need_type(db, object_type).await?;
     let mut aces = None;
     if let Content::Group(members) = content {
+        crate::groups::need_admin_for_role(who, object_type)?;
         let mut tx = db.begin().await?;
         let (object_id, principal_id) =
             crate::groups::insert_group(&mut tx, object_type, &name, n.acl_id, who.user_id).await?;
@@ -1441,7 +1442,7 @@ mod tests {
         assert!(matches!(r, Err(AppError::Conflict(_))));
         // sophie may not even read the ACLs, which the system ACL controls.
         assert!(access::list_acls(&db, &sophie).await.unwrap().is_empty());
-        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 4);
+        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 5);
         // Only an ACL can control something.
         let company = tree_root(&db, &admin, "Company").await;
         let readme = leaves(&db, &admin, company, false).await.unwrap().remove(0);
@@ -2054,5 +2055,82 @@ mod tests {
         )
         .await;
         assert!(matches!(bad, Err(AppError::BadRequest(_))));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn administrators_manage_users_and_roles(db: PgPool) {
+        use crate::users;
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sophie = as_user(&db, "sophie").await;
+        let mia = as_user(&db, "mia").await;
+
+        // Only administrators add users; each user is a principal too.
+        assert!(matches!(
+            users::create(&db, &sophie, "tom", "password1").await,
+            Err(AppError::Forbidden(_))
+        ));
+        let tom = users::create(&db, &admin, "tom", "password1")
+            .await
+            .unwrap();
+        let p: i64 =
+            sqlx::query_scalar("select count(*) from principals where id = $1 and kind = 'user'")
+                .bind(tom)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(p, 1);
+
+        // tom owns something: deleting him needs an heir.
+        let root = tree_root(&db, &admin, "Company").await;
+        let n = note(&db, root, "Tom's note").await;
+        crate::owners::set_owner(&db, &admin, n.object_id, tom)
+            .await
+            .unwrap();
+        assert!(matches!(
+            users::delete(&db, &admin, tom, None).await,
+            Err(AppError::Conflict(_))
+        ));
+        users::delete(&db, &admin, tom, admin.user_id)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar("select count(*) from principals where id = $1")
+            .bind(tom)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "the principal goes with the user");
+        // Nobody deletes the last administrator.
+        let admin_id = admin.user_id.unwrap();
+        assert!(
+            users::delete(&db, &as_user(&db, "admin").await, admin_id, None)
+                .await
+                .is_err()
+        );
+
+        // Roles are for administrators; mia manages the Sales group.
+        let approver: Uuid =
+            sqlx::query_scalar("select object_id from principals where role_key = 'approver'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(matches!(
+            crate::groups::delete_group(&db, &mia, approver).await,
+            Err(AppError::Forbidden(_)) | Err(AppError::NotFound(_))
+        ));
+        let sales: Uuid = sqlx::query_scalar(
+            "select object_id from principals where kind = 'group' and name = 'Sales'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let members = [sophie.user_id.unwrap(), mia.user_id.unwrap()];
+        crate::groups::update_group(&db, &mia, sales, None, Some(&members))
+            .await
+            .unwrap();
+        assert!(matches!(
+            crate::groups::update_group(&db, &sophie, sales, None, Some(&members[..1])).await,
+            Err(AppError::Forbidden(_))
+        ));
     }
 }
