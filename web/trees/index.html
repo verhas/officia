@@ -511,6 +511,7 @@ function openDialog(html,onSubmit){
   dlg.innerHTML=`<form method="dialog">${html}<p class="derr" id="derr"></p><div class="dacts"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok" id="dok">OK</button></div></form>`;
   return new Promise(res=>{
     const f=dlg.querySelector('form');
+    f.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.matches('input:not([type=checkbox]):not([type=radio]),select')){e.preventDefault();$('#dok').click()}});
     f.addEventListener('submit',e=>{if(e.submitter?.value!=='ok')return;try{const v=onSubmit?onSubmit(f):true;if(v===undefined)return;f.dataset.v=JSON.stringify(v)}catch(x){e.preventDefault();$('#derr').textContent=x.message}});
     dlg.addEventListener('close',()=>{res(dlg.returnValue==='ok'&&f.dataset.v?JSON.parse(f.dataset.v):null)},{once:true});
     dlg.showModal();
