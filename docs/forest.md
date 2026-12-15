@@ -301,6 +301,18 @@ folder's policy. It needs write on the folder. This is how what was handed
 over from Sales reaches Finance without either department making a shared
 folder.
 
+### Activity log
+
+Every request through the data API that changes something writes a row to
+`activity_log` (a middleware, `src/audit.rs`, so no handler can forget):
+when, who was logged in (`X-Officia-Login`, admin until login exists), in
+whose name they acted (`X-Officia-User`; only administrators act as others),
+the action named from the route, the result status (refusals are logged
+too), and the ids involved: those in the path and, for creations, those in the
+response. Names are copied so the log outlives deleted users. Reads are not
+logged. Administrators browse it in the Trees page (Log), go to what an entry
+involves, and filter by user or object.
+
 ### Users and principals
 
 A user is a principal with the same id. Triggers keep them in step: adding or

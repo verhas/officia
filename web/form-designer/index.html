@@ -54,6 +54,10 @@ h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02e
 .phead{border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:10px;cursor:pointer;border-radius:4px}
 .phead.sel{outline:2px solid var(--mag);outline-offset:6px}
 .phead h2{font-size:clamp(26px,4vw,36px)}
+body.locked .tray,body.locked .card .tools,body.locked .imp,body.locked #undo,body.locked #redo,body.locked .slot{display:none!important}
+body.locked .card{cursor:default}
+.lockbar{display:none;margin:0 0 12px;padding:10px 14px;border-radius:8px;background:var(--magsoft);color:var(--ink);font-size:14px}
+body.locked .lockbar{display:block}
 .phead h2[data-ftitle]{cursor:text;border-radius:4px;outline:none}
 .phead h2[data-ftitle]:hover{background:var(--magsoft)}
 .phead h2[data-ftitle]:focus{background:var(--magsoft);box-shadow:0 0 0 2px var(--mag)}
@@ -192,6 +196,7 @@ body.sheet #design{padding-bottom:60vh}
       <div id="kinds"></div>
     </aside>
     <div class="sheetwrap">
+      <p class="lockbar" role="status">Read only: you may not change this form, so it cannot be edited here. Ask someone who may write it, or duplicate it in the tree to make your own copy.</p>
       <div class="paper" id="paper"></div>
     </div>
     <aside class="spec" id="spec" aria-label="Field settings"></aside>
@@ -529,7 +534,15 @@ function renderSpec(){
 function refreshWarn(){const r=find(sel);const w=$('#warns');if(r&&w)w.innerHTML=problems(r.f).map(p=>`<div>${esc(p)}</div>`).join('')}
 /* The title on the paper is edited in place; the paper is not re-rendered
    while typing, so the caret stays. */
-function titleEditable(){return !RO&&!DATA&&(!OBJ||canWrite)}
+function titleEditable(){return !LOCKED()&&!DATA}
+/* A form the user may not save is not editable at all: nothing is lost. */
+function LOCKED(){return RO||(!!OBJ&&!canWrite)}
+{const rs=renderSpec;renderSpec=function(){rs();lockUI()}}
+function lockUI(){document.body.classList.toggle('locked',LOCKED());if(LOCKED())for(const x of $('#spec').querySelectorAll('input,select,textarea,button:not([data-act=close])'))x.disabled=true}
+for(const [el,ev] of [['#kinds','click'],['#impgo','click'],['#undo','click'],['#redo','click']])document.querySelector(el).addEventListener(ev,e=>{if(LOCKED()){e.stopImmediatePropagation();e.preventDefault()}},true);
+$('#paper').addEventListener('click',e=>{if(LOCKED()&&e.target.closest('.tools'))e.stopImmediatePropagation()},true);
+document.addEventListener('dragstart',e=>{if(LOCKED())e.preventDefault()},true);
+document.addEventListener('keydown',e=>{if(LOCKED()&&(e.metaKey||e.ctrlKey)&&/^[zy]$/i.test(e.key))e.stopImmediatePropagation()},true);
 $('#paper').addEventListener('input',e=>{
   const h=e.target.closest('[data-ftitle]');if(!h)return;
   commit('formtitle');model.title=h.textContent.replace(/\s+/g,' ').trim();
@@ -751,8 +764,8 @@ async function loadObject(){
     model={title:s.title||'Untitled form',description:s.description||'',fields:s.properties?fieldsFrom(s):[]};
     savedJson=JSON.stringify(toSchema());hist=[];fut=[];sel=null;
     document.title=model.title+' · Form designer';
-    $('#objinfo').textContent=canWrite?'Editing the stored form':RO?'Preview':'Read only: you may not change this form';
-    $('#osave').hidden=!canWrite;
+    $('#objinfo').textContent=canWrite?'Editing the stored form':RO?'Preview: read only':'Read only: you may not change this form';
+    $('#osave').hidden=!canWrite;lockUI();
   }catch(e){$('#objinfo').textContent='Could not open the form: '+e.message;model=blank()}
   start();markDirty();
 }

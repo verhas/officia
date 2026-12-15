@@ -65,6 +65,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/takeover", post(take_over))
         .route("/api/objects/{id}/owner", axum::routing::put(put_owner))
         .route("/api/inbox", get(inbox))
+        .route("/api/log", get(activity_log))
         .route("/api/users", get(list_users).post(create_user))
         .route("/api/users/{id}", axum::routing::delete(delete_user))
         .route("/api/users/{id}/password", axum::routing::put(set_password))
@@ -825,6 +826,33 @@ async fn delete_user(
 ) -> AppResult<StatusCode> {
     users::delete(&s.db, &who, id, q.owner_to).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    before: Option<i64>,
+    limit: Option<i64>,
+    user: Option<String>,
+    object: Option<Uuid>,
+}
+
+/// The activity log, newest first; administrators only.
+async fn activity_log(
+    State(s): State<AppState>,
+    who: Actor,
+    Query(q): Query<LogQuery>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        crate::audit::page(
+            &s.db,
+            &who,
+            q.before,
+            q.limit.unwrap_or(100),
+            q.user.as_deref(),
+            q.object,
+        )
+        .await?,
+    ))
 }
 
 async fn inbox(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {

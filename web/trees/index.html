@@ -86,6 +86,7 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 .info h3{font-size:14px;margin:14px 0 6px}
 .icw{position:relative;display:inline-flex;flex:none}
 .icw .ho{position:absolute;right:-7px;bottom:-6px;font-size:12px;line-height:15px;min-width:15px;text-align:center;border-radius:50%;background:var(--mag,#c2185b);color:#fff;font-weight:700;box-shadow:0 0 0 2px var(--panel,#fff)}
+.grid tr.lfail td{color:var(--muted)}
 .grid td.acl{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:16em}
 .places{list-style:none;margin:0;padding:0;font-size:14px}
 .places li{margin:2px 0}
@@ -149,6 +150,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <a class="brand" href="/">Officia</a>
   <h1>Trees</h1>
   <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
+  <button class="btn" id="logbtn" title="Who did what, and when (administrators)" hidden>Log</button>
   <button class="btn" id="usrbtn" title="Add and remove users (administrators)" hidden>Users</button>
   <button class="btn" id="actbtn" title="The actions access policies can grant">Actions</button>
   <button class="btn" id="typbtn" title="Object types and the actions that apply to each">Types</button>
@@ -243,7 +245,7 @@ async function loadListing(){
   S.listing=L;S.cur=L?L.node.id:null;
   if(L){
     // Fell back to another folder: correct the address without adding history.
-    if(S.view!=='inbox'&&(S.cur!==wanted||!location.hash))history.replaceState(null,'','#'+S.cur);
+    if(!S.view&&(S.cur!==wanted||!location.hash))history.replaceState(null,'','#'+S.cur);
     for(const c of L.path.slice(0,-1)){S.open.add(c.id);if(!S.kids.has(c.id))await loadKids(c.id).catch(()=>{})}
     saveOpen();
   }
@@ -311,6 +313,7 @@ const cutKeys=()=>new Set(S.clip?.mode==='move'?[...S.clip.nodes.map(i=>'n:'+i),
 function renderList(){
   const el=$('#list');
   if(S.view==='inbox'){el.innerHTML=inboxHTML();return}
+  if(S.view==='log'){el.innerHTML=logHTML();return}
   if(!S.listing){el.innerHTML='<div class="empty">Nothing to show.</div>';return}
   const R=rows(),cut=cutKeys(),{by,dir}=S.sort;
   const th=(k,l,c='')=>`<th data-sort="${k}" class="${c}${by===k?' on':''}" aria-sort="${by===k?(dir>0?'ascending':'descending'):'none'}">${l}${by===k?(dir>0?' ↑':' ↓'):''}</th>`;
@@ -324,11 +327,13 @@ function renderList(){
 function paintSel(){for(const tr of list.querySelectorAll('tr[data-k]'))tr.classList.toggle('sel',S.sel.has(tr.dataset.k));renderStatus();renderButtons();renderInfo()}
 function renderCrumbs(){
   if(S.view==='inbox'){$('#crumbs').innerHTML='<span>Inbox</span>';return}
+  if(S.view==='log'){$('#crumbs').innerHTML='<span>Activity log</span>';return}
   const P=S.listing?.path||[];
   $('#crumbs').innerHTML=P.map((c,i)=>(i?'<span class="sl">/</span>':'')+(c.readable===false?`<span class="sl" title="A folder you may not see">${esc(c.name)}</span>`:`<a href="#${c.id}" data-drop="${c.id}">${esc(c.name)}</a>`)).join('');
 }
 function renderStatus(){
   if(S.view==='inbox'){const n=(S.inbox||[]).length;$('#status').innerHTML=`<span>${n} waiting</span>`;return}
+  if(S.view==='log'){$('#status').innerHTML=`<span>${S.log?.entries.length||0} entries shown</span>`;return}
   const L=S.listing;if(!L){$('#status').textContent='';return}
   const n=L.nodes.length,l=L.leaves.length;
   let h=`<span>${n} folder${n===1?'':'s'}, ${l} item${l===1?'':'s'}${S.deep?' including subfolders':''}</span>`;
@@ -343,7 +348,7 @@ function selected(){
   return s;
 }
 function renderButtons(){
-  if(S.view==='inbox'){for(const b of document.querySelectorAll('.bar button'))b.disabled=true;return}
+  if(S.view==='inbox'||S.view==='log'){for(const b of document.querySelectorAll('.bar button'))b.disabled=true;return}
   const s=selected(),any=s.nodes.length+s.leaves.length,has=!!S.listing;
   $('#up').disabled=!S.listing||S.listing.path.length<2;
   const w=can(S.listing?.node,'write'),dels=any&&s.items.every(i=>can(i,'delete'));
@@ -356,6 +361,7 @@ function render(){renderForest();renderCrumbs();renderList();renderStatus();rend
 
 /* ---------- details ---------- */
 async function renderInfo(){
+  if(S.view==='log'){$('#info').innerHTML='<h2>Activity log</h2><p class="hint">Every change, newest first: who was logged in and in whose name they acted, what they did, and what it involved. Click a name to go to it and open it; Alt-click an object to see only what involves it. Refused attempts show their error code.</p>';return}
   if(S.view==='inbox'){$('#info').innerHTML='<svg class="ic big"><use href="#i-folder"/></svg><h2>Inbox</h2><p class="hint">Objects waiting for you: hand overs to take over or decline, and objects an administrator made you the owner of. An object stays in its folders too; Show goes there.</p>';return}
   const el=$('#info'),token=++S.infoToken,L=S.listing;
   if(!L){el.innerHTML='';return}
@@ -447,6 +453,35 @@ $('#list').addEventListener('click',async e=>{
   }catch(x){fail(x)}
   await loadInbox();render();
 },true);
+/* ---------- activity log (administrators) ---------- */
+async function showLog(more){
+  const q=new URLSearchParams({limit:'100'});if(S.logUser)q.set('user',S.logUser);if(S.logObj)q.set('object',S.logObj);
+  if(more&&S.log?.entries.length)q.set('before',S.log.entries.at(-1).id);
+  let pg;try{pg=await api('GET','/log?'+q)}catch(e){return fail(e)}
+  if(more&&S.log){S.log.entries.push(...pg.entries);Object.assign(S.log.refs,pg.refs);S.log.done=pg.entries.length<100}else S.log={...pg,done:pg.entries.length<100};
+  S.view='log';S.sel.clear();if(location.hash!=='#log')history.replaceState(null,'','#log');render();
+}
+const REFK={object:'',leaf:'entry ',node:'folder ',user:'user ',group:'group ',role:'role '};
+function logHTML(){
+  const L=S.log||{entries:[],refs:{}},users=(S.users||[]).map(u=>u.name);
+  const ref=id=>{const r=L.refs[id];if(!r)return`<span class="hint" title="${id}">(deleted)</span>`;
+    const t=esc(REFK[r.kind]??'')+esc(r.name);
+    return r.node_id?`<a href="#${r.node_id}" data-lgo="${r.node_id}" data-lleaf="${r.leaf_id||''}" data-lobj="${r.kind==='object'?id:''}">${t}</a>`:`<span>${t}</span>`};
+  const row=e=>`<tr class="${e.status>=400?'lfail':''}"><td class="hint" style="white-space:nowrap">${when(e.at)}</td><td>${esc(e.login_name)}${e.login_name!==e.actor_name?` <span class="hint">as</span> ${esc(e.actor_name)}`:''}</td><td>${esc(e.action)}</td><td>${e.ids.map(ref).join(', ')}</td><td class="num">${e.status<400?'✓':`<span title="refused or failed">${e.status}</span>`}</td></tr>`;
+  return`<div class="row" style="gap:8px;padding:8px 14px;flex-wrap:wrap;align-items:center"><label class="chk" style="margin:0">User <select id="logu"><option value="">everyone</option>${users.map(u=>`<option${u===S.logUser?' selected':''}>${esc(u)}</option>`).join('')}</select></label>${S.logObj?`<span class="hint">Only what involves ${ref(S.logObj)}</span> <button type="button" class="btn" id="lognoobj">Show all</button>`:''}</div>
+  <table class="grid"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Involved</th><th class="num">Result</th></tr></thead><tbody>${L.entries.map(row).join('')}</tbody></table>
+  ${L.entries.length?'':'<div class="empty">Nothing logged yet.</div>'}${L.done?'':'<div style="padding:10px 14px"><button type="button" class="btn" id="logmore">Older…</button></div>'}`;
+}
+$('#logbtn').addEventListener('click',()=>{S.logObj=null;showLog()});
+$('#list').addEventListener('click',e=>{
+  if(S.view!=='log')return;
+  const a=e.target.closest('[data-lgo]');
+  if(a){e.preventDefault();e.stopPropagation();if(e.altKey&&a.dataset.lobj){S.logObj=a.dataset.lobj;return showLog()}if(a.dataset.lleaf)S.pendingSel='l:'+a.dataset.lleaf;return navigate(a.dataset.lgo)}
+  if(e.target.closest('#logmore')){e.stopPropagation();return showLog(true)}
+  if(e.target.closest('#lognoobj')){e.stopPropagation();S.logObj=null;return showLog()}
+},true);
+$('#list').addEventListener('change',e=>{if(S.view==='log'&&e.target.id==='logu'){S.logUser=e.target.value;showLog()}});
+
 /* ---------- users (administrators) ---------- */
 async function manageUsers(){
   let U;try{U=await api('GET','/users')}catch(e){return fail(e)}
@@ -470,14 +505,16 @@ async function manageUsers(){
   });
 }
 $('#usrbtn').addEventListener('click',manageUsers);
-const KIND_TYPES={text:['note','workflow-definition'],file:['file'],blob:['file'],form:['form-definition','form-data','workflow-instance']};
+const TEXTY=['note','workflow-definition','form-definition','form-data','workflow-instance'];
+/* Text and form data convert into each other, so a note made by mistake can become a filled form. */
+const KIND_TYPES={text:TEXTY,form:TEXTY,file:['file'],blob:['file']};
 const BUILTIN_ONLY=['acl','group','role'];
 async function changeType(it){
   if(!it)return;
   try{if(!S.types)S.types=await api('GET','/types')}catch(e){return fail(e)}
   const ok=S.types.filter(t=>!BUILTIN_ONLY.includes(t.name)&&(!t.builtin||(KIND_TYPES[it.kind]||[]).includes(t.name)));
-  let defs=[];if(it.kind==='form')defs=await api('GET','/objects?type=form-definition').catch(()=>[]);
-  const p=openDialog(`<h2>Change type</h2><label>Type of “${esc(it.name)}”<select name="type" id="ct">${ok.map(t=>`<option value="${t.name}"${t.name===it.object_type?' selected':''}>${esc(t.title)}</option>`).join('')}</select></label><label id="ctfl" hidden>Form definition${formSearch(defs)}<select name="form" id="ctf">${formOptions(defs,it.form_schema,it.form_schema?'Keep the current form':'No form: edit as JSON')}</select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><p class="hint">Only types that fit how the content is stored (${esc(it.kind)}) are offered. The type decides which actions apply and how the item opens.</p>`,f=>({type:f.elements.type.value,form:f.elements.form.value}));
+  let defs=[];if(it.kind==='form'||it.kind==='text')defs=await api('GET','/objects?type=form-definition').catch(()=>[]);
+  const p=openDialog(`<h2>Change type</h2><label>Type of “${esc(it.name)}”<select name="type" id="ct">${ok.map(t=>`<option value="${t.name}"${t.name===it.object_type?' selected':''}>${esc(t.title)}</option>`).join('')}</select></label><label id="ctfl" hidden>Form definition${formSearch(defs)}<select name="form" id="ctf">${formOptions(defs,it.form_schema,it.form_schema?'Keep the current form':'No form: edit as JSON')}</select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><p class="hint">Only types that fit how the content is stored (${esc(it.kind)}) are offered. Text becomes form data only when it is empty or JSON; form data becomes its JSON text. The type decides which actions apply and how the item opens.</p>`,f=>({type:f.elements.type.value,form:f.elements.form.value}));
   if(dlg.querySelector('#ctfl .fsrch'))wireFormSearch(dlg.querySelector('#ctfl .fsrch'),$('#ctf'),defs,it.form_schema,it.form_schema?'Keep the current form':'No form: edit as JSON');
   const sync=()=>{$('#ctfl').hidden=$('#ct').value!=='form-data'};$('#ct').addEventListener('change',sync);sync();
   const v=await p;if(!v)return;
@@ -1007,12 +1044,12 @@ document.addEventListener('drop',async e=>{
 });
 
 /* ---------- start ---------- */
-window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id==='inbox'){if(S.view!=='inbox')showInbox();return}if(id&&(id!==S.cur||S.view))navigate(id)});
+window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id==='inbox'){if(S.view!=='inbox')showInbox();return}if(id==='log'){if(S.view!=='log')showLog();return}if(id&&(id!==S.cur||S.view))navigate(id)});
 async function loadMe(){
   [S.actions,S.types]=await Promise.all([api('GET','/actions').catch(()=>[]),api('GET','/types').catch(()=>[])]);
   try{S.me=await api('GET','/me')}catch(e){if(S.user){S.user='';localStorage.removeItem(USER_KEY);S.me=await api('GET','/me').catch(()=>null)}}
   const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');S.users=users;loadInbox();
-  $('#usrbtn').hidden=!S.me?.admin;
+  $('#usrbtn').hidden=$('#logbtn').hidden=!S.me?.admin;
   $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');
 }
 $('#who').addEventListener('change',async e=>{
@@ -1025,9 +1062,9 @@ $('#who').addEventListener('change',async e=>{
   await loadMe();
   try{S.trees=await api('GET','/trees')}catch(e){$('#list').innerHTML=`<div class="empty">The tree API is not available: ${esc(e.message)}.<br>Start the server in development mode (OFFICIA_DEV=1).</div>`;return}
   const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id).catch(()=>S.open.delete(id))));
-  const h=location.hash.slice(1);S.cur=(h!=='inbox'&&h)||S.trees[0]?.root_id||null;
+  const h=location.hash.slice(1);S.cur=(h!=='inbox'&&h!=='log'&&h)||S.trees[0]?.root_id||null;
   if(h==='inbox')S.view='inbox';
-  await loadListing();await loadInbox();render();
+  await loadListing();await loadInbox();render();if(h==='log')showLog();
 })();
 }
 </script>

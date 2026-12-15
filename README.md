@@ -238,6 +238,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET`, `POST /api/users` | Administrators: list users; add one `{username, password}` |
 | `DELETE /api/users/{id}?owner_to=` | Administrators: delete a user, giving what they own to another user |
 | `PUT /api/users/{id}/password` | Administrators: set a user's password `{password}` |
+| `GET /api/log?before=&limit=&user=&object=` | Administrators: the activity log, newest first, with what each id is and where to find it |
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Remove an entry from your inbox; the object stays |
 | `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; it takes that folder's policy |

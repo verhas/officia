@@ -1,0 +1,233 @@
+//! The activity log: one row for every request that changes something.
+//!
+//! A middleware around the data API writes it, so no handler can forget.
+//! It records the logged-in user and the user acted as, the action (named
+//! from the route), the result status, and the ids involved: those in the
+//! path and, for creations, those in the response.
+
+use std::collections::HashMap;
+
+use axum::{
+    body::{Body, to_bytes},
+    extract::{MatchedPath, Request, State},
+    http::Method,
+    middleware::Next,
+    response::Response,
+};
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    AppState,
+    access::{Actor, header_users},
+    error::{AppError, AppResult},
+};
+
+/// A readable name for what a route does.
+fn action(method: &Method, route: &str) -> String {
+    let m = method.as_str();
+    let a = match (m, route) {
+        ("POST", "/api/trees") => "create tree",
+        ("DELETE", "/api/trees/{id}") => "delete tree",
+        ("POST", "/api/nodes") => "create folder",
+        ("PATCH", "/api/nodes/{id}") => "rename folder",
+        ("DELETE", "/api/nodes/{id}") => "delete folder",
+        ("POST", "/api/nodes/{id}/objects") => "create item",
+        ("POST", "/api/nodes/{id}/upload") => "upload files",
+        ("POST", "/api/leaves") => "place item",
+        ("PATCH", "/api/leaves/{id}") => "rename item",
+        ("DELETE", "/api/leaves/{id}") => "remove item",
+        ("POST", "/api/leaves/{id}/duplicate") => "duplicate item",
+        ("POST", "/api/move") => "move",
+        ("PUT", "/api/objects/{id}/content") => "change content",
+        ("PUT", "/api/objects/{id}/type") => "change type",
+        ("PUT", "/api/objects/{id}/form") => "link form",
+        ("PUT", "/api/objects/{id}/acl") => "change policy",
+        ("PUT", "/api/nodes/{id}/acl") => "change policy",
+        ("PUT", "/api/leaves/{id}/acl") => "change policy",
+        ("PUT", "/api/acls/{id}") => "edit policy",
+        ("POST", "/api/objects/{id}/handover") => "hand over",
+        ("DELETE", "/api/objects/{id}/handover") => "cancel or decline hand over",
+        ("POST", "/api/objects/{id}/takeover") => "take over",
+        ("PUT", "/api/objects/{id}/owner") => "set owner",
+        ("DELETE", "/api/inbox/{id}") => "remove from inbox",
+        ("POST", "/api/inbox/{id}/move") => "move from inbox",
+        ("POST", "/api/users") => "add user",
+        ("DELETE", "/api/users/{id}") => "delete user",
+        ("PUT", "/api/users/{id}/password") => "set password",
+        ("PUT", "/api/groups/{id}") => "edit group",
+        ("DELETE", "/api/groups/{id}") => "delete group",
+        ("POST", "/api/actions") => "add action",
+        ("PUT", "/api/actions/{name}") => "edit action",
+        ("DELETE", "/api/actions/{name}") => "delete action",
+        ("POST", "/api/types") => "add type",
+        ("PUT", "/api/types/{name}") => "edit type",
+        ("DELETE", "/api/types/{name}") => "delete type",
+        _ => "",
+    };
+    if a.is_empty() {
+        format!("{m} {route}")
+    } else {
+        a.to_string()
+    }
+}
+
+/// Uuids in a JSON response worth logging: ids of what was made.
+fn response_ids(v: &Value, out: &mut Vec<Uuid>) {
+    match v {
+        Value::Array(a) => a.iter().for_each(|x| response_ids(x, out)),
+        Value::Object(o) => {
+            for k in ["id", "object_id", "node_id"] {
+                if let Some(id) = o
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse().ok())
+                    && !out.contains(&id)
+                {
+                    out.push(id);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The middleware. Reads pass through unlogged.
+pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    if method == Method::GET || method == Method::HEAD {
+        return next.run(req).await;
+    }
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_else(|| req.uri().path().to_string());
+    let mut ids: Vec<Uuid> = req
+        .uri()
+        .path()
+        .split('/')
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    let (parts, body) = req.into_parts();
+    let (login, user) = header_users(&parts);
+    let res = next.run(Request::from_parts(parts, body)).await;
+    let status = res.status();
+    let res = if method == Method::POST && status.is_success() {
+        let (rp, rb) = res.into_parts();
+        match to_bytes(rb, 4 * 1024 * 1024).await {
+            Ok(bytes) => {
+                if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                    response_ids(&v, &mut ids);
+                }
+                Response::from_parts(rp, Body::from(bytes))
+            }
+            Err(_) => Response::from_parts(rp, Body::empty()),
+        }
+    } else {
+        res
+    };
+    let db = s.db.clone();
+    let act = action(&method, &route);
+    tokio::spawn(async move {
+        let r = sqlx::query(
+            "insert into activity_log (login_id, login_name, actor_id, actor_name, action, method, route, status, ids) \
+             values ((select id from users where username = $1), $1, \
+                     (select id from users where username = $2), $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&login)
+        .bind(&user)
+        .bind(&act)
+        .bind(method.as_str())
+        .bind(&route)
+        .bind(i32::from(status.as_u16()))
+        .bind(&ids)
+        .execute(&db)
+        .await;
+        if let Err(e) = r {
+            tracing::error!("cannot write the activity log: {e}");
+        }
+    });
+    res
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct Entry {
+    pub id: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    pub login_name: String,
+    pub actor_name: String,
+    pub action: String,
+    pub route: String,
+    pub status: i32,
+    pub ids: Vec<Uuid>,
+}
+
+/// What an id in the log is, to show and to go to.
+#[derive(Debug, Serialize, FromRow)]
+pub struct Ref {
+    pub id: Uuid,
+    /// object, leaf, node, user, group or role.
+    pub kind: String,
+    pub name: String,
+    /// Where to go to see it: a folder, and an entry to select in it.
+    pub node_id: Option<Uuid>,
+    pub leaf_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Page {
+    pub entries: Vec<Entry>,
+    pub refs: HashMap<Uuid, Ref>,
+}
+
+/// A page of the log, newest first. Administrators only.
+pub async fn page(
+    db: &PgPool,
+    who: &Actor,
+    before: Option<i64>,
+    limit: i64,
+    user: Option<&str>,
+    object: Option<Uuid>,
+) -> AppResult<Page> {
+    if !who.is_admin() {
+        return Err(AppError::Forbidden(
+            "only administrators read the activity log".into(),
+        ));
+    }
+    let entries: Vec<Entry> = sqlx::query_as(
+        "select id, at, login_name, actor_name, action, route, status, ids from activity_log \
+         where ($1::bigint is null or id < $1) \
+           and ($2::text is null or actor_name = $2 or login_name = $2) \
+           and ($3::uuid is null or $3 = any(ids)) \
+         order by id desc limit $4",
+    )
+    .bind(before)
+    .bind(user)
+    .bind(object)
+    .bind(limit.clamp(1, 500))
+    .fetch_all(db)
+    .await?;
+    let all: Vec<Uuid> = entries.iter().flat_map(|e| e.ids.iter().copied()).collect();
+    let refs: Vec<Ref> = sqlx::query_as(
+        "select o.id, 'object' as kind, o.name, \
+           (select l.node_id from leaves l where l.object_id = o.id order by l.id limit 1) as node_id, \
+           (select l.id from leaves l where l.object_id = o.id order by l.id limit 1) as leaf_id \
+         from objects o where o.id = any($1) \
+         union all select l.id, 'leaf', l.name, l.node_id, l.id from leaves l where l.id = any($1) \
+         union all select n.id, 'node', n.name, n.id, null from nodes n where n.id = any($1) \
+         union all select p.id, p.kind::text, p.name, null, null from principals p \
+           where p.id = any($1) and p.object_id is null",
+    )
+    .bind(&all)
+    .fetch_all(db)
+    .await?;
+    Ok(Page {
+        entries,
+        refs: refs.into_iter().map(|r| (r.id, r)).collect(),
+    })
+}

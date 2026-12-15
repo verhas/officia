@@ -776,16 +776,64 @@ pub async fn set_type(db: &PgPool, who: &Actor, id: Uuid, ty: &str) -> AppResult
             "access policies, groups and roles cannot change their type".into(),
         ));
     }
-    if !kinds_for(ty).contains(&kind.as_str()) {
-        return Err(AppError::BadRequest(format!(
-            "a {kind} object cannot have the type {ty}"
-        )));
+    if kinds_for(ty).contains(&kind.as_str()) {
+        sqlx::query("update objects set type = $2, updated_at = now() where id = $1")
+            .bind(id)
+            .bind(ty)
+            .execute(db)
+            .await?;
+        return Ok(());
     }
-    sqlx::query("update objects set type = $2, updated_at = now() where id = $1")
-        .bind(id)
-        .bind(ty)
-        .execute(db)
-        .await?;
+    // Text and form data convert into each other: a note made by mistake can
+    // become a filled form. Text must be empty or JSON; form data becomes its
+    // JSON text.
+    match (
+        kind.as_str(),
+        kinds_for(ty).contains(&"form"),
+        kinds_for(ty).contains(&"text"),
+    ) {
+        ("text", true, _) => {
+            let text: String = sqlx::query_scalar("select text_content from objects where id = $1")
+                .bind(id)
+                .fetch_one(db)
+                .await?;
+            let data: serde_json::Value = if text.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&text).map_err(|_| {
+                    AppError::BadRequest(format!(
+                        "the text is not JSON, so it cannot become {ty} data; empty it first or keep it as text"
+                    ))
+                })?
+            };
+            check_form_definition(ty, &data)?;
+            sqlx::query(
+                "update objects set kind = 'form', type = $2, form_data = $3, text_content = null, \
+                 content_type = 'application/json', updated_at = now() where id = $1",
+            )
+            .bind(id)
+            .bind(ty)
+            .bind(data)
+            .execute(db)
+            .await?;
+        }
+        ("form", _, true) => {
+            sqlx::query(
+                "update objects set kind = 'text', type = $2, text_content = jsonb_pretty(form_data), \
+                 form_data = null, form_schema = null, content_type = 'text/plain; charset=utf-8', \
+                 updated_at = now() where id = $1",
+            )
+            .bind(id)
+            .bind(ty)
+            .execute(db)
+            .await?;
+        }
+        _ => {
+            return Err(AppError::BadRequest(format!(
+                "a {kind} object cannot have the type {ty}"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -1287,7 +1335,7 @@ mod tests {
         let trees = list_trees(&db, &sophie).await.unwrap();
         assert_eq!(
             names(&trees, |t| &t.name),
-            ["Company", "Customers", "People"]
+            ["Access policies", "Company", "Customers", "People"]
         );
 
         let company = tree_root(&db, &sophie, "Company").await;
@@ -1354,7 +1402,7 @@ mod tests {
         assert!(object_rights(&db, &frank, invoice.object_id).await.is_ok());
         assert_eq!(
             names(&list_trees(&db, &frank).await.unwrap(), |t| &t.name),
-            ["Company", "People"]
+            ["Access policies", "Company", "People"]
         );
     }
 
@@ -1425,11 +1473,18 @@ mod tests {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
         let sophie = as_user(&db, "sophie").await;
-        // Removing Administrators from the system ACL would lock admin out.
+        // "Everyone reads" controls every policy, itself included: removing
+        // Administrators from it would lock admin out.
+        let everyone_reads: Uuid = sqlx::query_scalar(
+            "select id from objects where kind = 'acl' and name = 'Everyone reads'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
         let r = access::set_aces(
             &db,
             &admin,
-            access::SYSTEM_ACL,
+            everyone_reads,
             None,
             &[Ace {
                 principal_id: access::EVERYONE,
@@ -1440,8 +1495,8 @@ mod tests {
         )
         .await;
         assert!(matches!(r, Err(AppError::Conflict(_))));
-        // sophie may not even read the ACLs, which the system ACL controls.
-        assert!(access::list_acls(&db, &sophie).await.unwrap().is_empty());
+        // In the sample data everyone reads the policies, to choose from them.
+        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 5);
         assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 5);
         // Only an ACL can control something.
         let company = tree_root(&db, &admin, "Company").await;
@@ -1888,10 +1943,24 @@ mod tests {
         assert_eq!(ty, "minutes");
         // Text cannot become form data, unknown types are refused, and a
         // policy keeps its type.
+        // Text that is not JSON cannot become form data; empty text can.
         assert!(matches!(
             set_type(&db, &admin, n.object_id, "form-data").await,
             Err(AppError::BadRequest(_))
         ));
+        set_content(&db, &admin, n.object_id, serde_json::json!(""))
+            .await
+            .unwrap();
+        set_type(&db, &admin, n.object_id, "form-data")
+            .await
+            .unwrap();
+        let k: String = sqlx::query_scalar("select kind::text from objects where id = $1")
+            .bind(n.object_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(k, "form");
+        set_type(&db, &admin, n.object_id, "note").await.unwrap();
         assert!(set_type(&db, &admin, n.object_id, "nope").await.is_err());
         let acl: Uuid = sqlx::query_scalar("select id from objects where kind = 'acl' limit 1")
             .fetch_one(&db)

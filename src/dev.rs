@@ -363,6 +363,25 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         access::set_acl(db, sys, Target::Object, object_id, policy, false).await?;
     }
 
+    // Everyone reads the policies: whoever may change who has access to a
+    // thing must be able to see the policies to choose from. Administrators
+    // still change them.
+    access::set_acl(
+        db,
+        sys,
+        Target::Node,
+        policies.root_id,
+        everyone_reads,
+        true,
+    )
+    .await?;
+    let all_acls: Vec<uuid::Uuid> = sqlx::query_scalar("select id from objects where kind = 'acl'")
+        .fetch_all(db)
+        .await?;
+    for id in all_acls {
+        access::set_acl(db, sys, Target::Object, id, everyone_reads, false).await?;
+    }
+
     tracing::info!("sample trees created: Access policies, Company, Customers and People");
     Ok(())
 }

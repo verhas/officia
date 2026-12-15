@@ -3,6 +3,7 @@
 
 mod access;
 mod api;
+mod audit;
 mod config;
 mod dev;
 mod error;
@@ -57,17 +58,24 @@ async fn main() -> anyhow::Result<()> {
         dev::seed_trees(&db).await?;
     }
 
+    let state = AppState { db };
     let mut app = Router::new().route("/api/health", get(health));
     // No login yet, so the data API is only available in development mode.
+    // Every change through it is written to the activity log.
     if cfg.dev {
-        app = app.merge(api::router());
+        app = app.merge(
+            api::router().route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                audit::record,
+            )),
+        );
     } else {
         tracing::warn!("not in development mode: the data API is disabled until login exists");
     }
     let app = app
         .fallback_service(ServeDir::new(&cfg.web_dir))
         .layer(TraceLayer::new_for_http())
-        .with_state(AppState { db });
+        .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(cfg.addr)
         .await

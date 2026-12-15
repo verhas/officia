@@ -197,21 +197,45 @@ impl Actor {
 /// In development the acting user comes from the `X-Officia-User` header
 /// (a user name), defaulting to `admin`. Replaced by the session once login
 /// exists.
+/// The logged-in user and the user acted as, from the development headers
+/// `X-Officia-Login` (default admin) and `X-Officia-User` (default: the
+/// logged-in user). Login replaces the first once it exists.
+pub fn header_users(parts: &Parts) -> (String, String) {
+    let get = |h: &str| {
+        parts
+            .headers
+            .get(h)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let login = get("x-officia-login").unwrap_or_else(|| "admin".into());
+    let user = get("x-officia-user").unwrap_or_else(|| login.clone());
+    (login, user)
+}
+
 impl FromRequestParts<AppState> for Actor {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> AppResult<Self> {
-        let name = parts
-            .headers
-            .get("x-officia-user")
-            .and_then(|v| v.to_str().ok())
-            .filter(|v| !v.is_empty())
-            .unwrap_or("admin");
-        let id: Uuid = sqlx::query_scalar("select id from users where username = $1")
-            .bind(name)
-            .fetch_optional(&s.db)
-            .await?
-            .ok_or_else(|| AppError::Unauthorized(format!("there is no user `{name}`")))?;
+        let (login, name) = header_users(parts);
+        let find = |n: String| async move {
+            let id: Option<Uuid> = sqlx::query_scalar("select id from users where username = $1")
+                .bind(&n)
+                .fetch_optional(&s.db)
+                .await?;
+            id.ok_or_else(|| AppError::Unauthorized(format!("there is no user `{n}`")))
+        };
+        let id = find(name.clone()).await?;
+        if login != name {
+            // Acting in someone else's name is for administrators.
+            let login_actor = Actor::user(&s.db, find(login.clone()).await?).await?;
+            if !login_actor.is_admin() {
+                return Err(AppError::Forbidden(format!(
+                    "{login} may not act as {name}: only administrators act as others"
+                )));
+            }
+        }
         Actor::user(&s.db, id).await
     }
 }
