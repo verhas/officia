@@ -235,3 +235,104 @@ pub async fn page(
         refs: refs.into_iter().map(|r| (r.id, r)).collect(),
     })
 }
+
+/// One side of a change: what an object looked like.
+#[derive(Debug, Serialize, FromRow)]
+pub struct Version {
+    pub name: String,
+    #[sqlx(rename = "type")]
+    #[serde(rename = "type")]
+    pub object_type: String,
+    pub owner: Option<String>,
+    pub policy: Option<String>,
+    pub text_content: Option<String>,
+    pub form_data: Option<Value>,
+    pub size: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Change {
+    pub id: Uuid,
+    /// None when the object was made by this action.
+    pub before: Option<Version>,
+    /// None when the object was deleted by this action.
+    pub after: Option<Version>,
+}
+
+macro_rules! version_cols {
+    () => {
+        "o.name, o.type, (select username from users u where u.id = o.owner_id) as owner, \
+     (select a.name from objects a where a.id = o.acl_id) as policy, o.text_content, o.form_data, \
+     octet_length(o.bytes) as size"
+    };
+}
+
+/// What a logged action changed in each object it involved: the version saved
+/// in `object_history` by that action, and the one after it.
+pub async fn changes(db: &PgPool, who: &Actor, entry: i64) -> AppResult<Vec<Change>> {
+    if !who.is_admin() {
+        return Err(AppError::Forbidden(
+            "only administrators read the activity log".into(),
+        ));
+    }
+    let (at, ids): (OffsetDateTime, Vec<Uuid>) =
+        sqlx::query_as("select at, ids from activity_log where id = $1")
+            .bind(entry)
+            .fetch_optional(db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("no such log entry".into()))?;
+    let mut out = Vec::new();
+    for id in ids {
+        // The version this action replaced: saved just before it was logged.
+        let before: Option<(i64, OffsetDateTime)> = sqlx::query_as(
+            "select history_id, replaced_at from object_history where id = $1 \
+             and replaced_at <= $2 and replaced_at > $2 - interval '30 seconds' \
+             order by replaced_at desc, history_id desc limit 1",
+        )
+        .bind(id)
+        .bind(at)
+        .fetch_optional(db)
+        .await?;
+        let Some((hid, replaced)) = before else {
+            continue;
+        };
+        let old: Version = sqlx::query_as(concat!(
+            "select ",
+            version_cols!(),
+            " from object_history o where history_id = $1"
+        ))
+        .bind(hid)
+        .fetch_one(db)
+        .await?;
+        // The next saved version, or the object as it is now.
+        let next: Option<Version> = sqlx::query_as(concat!(
+            "select ",
+            version_cols!(),
+            " from object_history o where id = $1 and replaced_at > $2 \
+             order by replaced_at, history_id limit 1"
+        ))
+        .bind(id)
+        .bind(replaced)
+        .fetch_optional(db)
+        .await?;
+        let after = match next {
+            Some(v) => Some(v),
+            None => {
+                sqlx::query_as(concat!(
+                    "select ",
+                    version_cols!(),
+                    " from objects o where id = $1"
+                ))
+                .bind(id)
+                .fetch_optional(db)
+                .await?
+            }
+        };
+        out.push(Change {
+            id,
+            before: Some(old),
+            after,
+        });
+    }
+    Ok(out)
+}

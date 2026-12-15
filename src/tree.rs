@@ -1930,6 +1930,37 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn changes_keep_the_old_version(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let root = tree_root(&db, &admin, "Company").await;
+        let leaf = add_object(
+            &db,
+            &admin,
+            root,
+            "note",
+            "Diary",
+            Content::Text("one".into()),
+        )
+        .await
+        .unwrap();
+        set_content(&db, &admin, leaf.object_id, serde_json::json!("two"))
+            .await
+            .unwrap();
+        set_content(&db, &admin, leaf.object_id, serde_json::json!("three"))
+            .await
+            .unwrap();
+        let old: Vec<String> = sqlx::query_scalar(
+            "select text_content from object_history where id = $1 order by replaced_at, history_id",
+        )
+        .bind(leaf.object_id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(old, ["one", "two"]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn objects_change_type(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;

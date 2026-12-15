@@ -301,6 +301,20 @@ folder's policy. It needs write on the folder. This is how what was handed
 over from Sales reaches Finance without either department making a shared
 folder.
 
+### Object history
+
+Before an object row changes or is deleted, a trigger copies the old row to
+`object_history`: the same columns as `objects`, plus `replaced_at` (when the
+new version was made, or the object deleted) and `history_id`. The history
+has no foreign key, so it outlives the object. In the activity log, *Changes*
+on an entry shows each involved object before and after that action: name,
+type, owner and policy; changed form fields, key by key; a line diff for text.
+The entries of a policy and the members of a group live in their own tables,
+so their history is not kept here.
+
+Columns added to `objects` later must be added to `object_history` in the
+same position, before `replaced_at`, since the trigger copies by position.
+
 ### God mode
 
 An administrator can switch on god mode in the top line of the Trees page.

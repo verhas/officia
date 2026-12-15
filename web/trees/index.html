@@ -89,6 +89,10 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 .info h3{font-size:14px;margin:14px 0 6px}
 .icw{position:relative;display:inline-flex;flex:none}
 .icw .ho{position:absolute;right:-7px;bottom:-6px;font-size:12px;line-height:15px;min-width:15px;text-align:center;border-radius:50%;background:var(--mag,#c2185b);color:#fff;font-weight:700;box-shadow:0 0 0 2px var(--panel,#fff)}
+.grid tr.lchg>td{background:var(--paper);padding:8px 14px 14px}
+.grid.chg{margin:4px 0 8px;width:auto}.grid.chg td{vertical-align:top;max-width:420px;overflow-wrap:anywhere}
+.del{background:#fde7e7;text-decoration:line-through}.ins{background:#e3f6e5}
+pre.diff{margin:4px 0;padding:8px;background:#fafafa;border:1px solid var(--line);border-radius:6px;max-height:320px;overflow:auto;font-size:13px}pre.diff .del{text-decoration:none}
 .grid tr.lfail td{color:var(--muted)}
 .grid td.acl{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:16em}
 .places{list-style:none;margin:0;padding:0;font-size:14px}
@@ -466,13 +470,50 @@ async function showLog(more){
   if(more&&S.log){S.log.entries.push(...pg.entries);Object.assign(S.log.refs,pg.refs);S.log.done=pg.entries.length<100}else S.log={...pg,done:pg.entries.length<100};
   S.view='log';S.sel.clear();if(location.hash!=='#log')history.replaceState(null,'','#log');render();
 }
+/* What one logged action changed, object by object. */
+function lineDiff(a,b){
+  const A=a.split('\n'),B=b.split('\n'),n=A.length,m=B.length;
+  if(n*m>250000)return [['-',a],['+',b]];
+  const L=Array.from({length:n+1},()=>new Int32Array(m+1));
+  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)L[i][j]=A[i]===B[j]?L[i+1][j+1]+1:Math.max(L[i+1][j],L[i][j+1]);
+  const out=[];let i=0,j=0;
+  while(i<n||j<m){if(i<n&&j<m&&A[i]===B[j]){out.push([' ',A[i]]);i++;j++}else if(j<m&&(i>=n||L[i][j+1]>=L[i+1][j]))out.push(['+',B[j++]]);else out.push(['-',A[i++]])}
+  // keep 2 lines of context around changes
+  return out.filter((x,k)=>x[0]!==' '||out.slice(Math.max(0,k-2),k+3).some(y=>y[0]!==' '));
+}
+function flat(v,p='',o={}){if(v&&typeof v==='object'&&!Array.isArray(v)){for(const k of Object.keys(v))flat(v[k],p?p+'.'+k:k,o)}else o[p||'(value)']=v;return o}
+const show=v=>v===undefined?'—':esc(typeof v==='string'?v:JSON.stringify(v));
+function changeHTML(c){
+  const b=c.before||{},a=c.after,rows=[];
+  if(!a)return`<p><b>${esc(b.name)}</b> was deleted.</p>`;
+  for(const [k,l] of [['name','Name'],['type','Type'],['owner','Owner'],['policy','Access policy'],['size','File size']])
+    if(b[k]!==a[k])rows.push(`<tr><td>${l}</td><td class="del">${show(b[k]??undefined)}</td><td class="ins">${show(a[k]??undefined)}</td></tr>`);
+  if((b.form_data||a.form_data)&&JSON.stringify(b.form_data)!==JSON.stringify(a.form_data)){
+    const x=flat(b.form_data||{}),y=flat(a.form_data||{});
+    for(const k of [...new Set([...Object.keys(x),...Object.keys(y)])].sort())
+      if(JSON.stringify(x[k])!==JSON.stringify(y[k]))rows.push(`<tr><td><code>${esc(k)}</code></td><td class="del">${show(x[k])}</td><td class="ins">${show(y[k])}</td></tr>`);
+  }
+  let text='';
+  if((b.text_content??null)!==(a.text_content??null))
+    text=`<pre class="diff">${lineDiff(b.text_content||'',a.text_content||'').map(([t,l])=>`<span class="${t==='+'?'ins':t==='-'?'del':''}">${t} ${esc(l)}</span>`).join('\n')}</pre>`;
+  if(!rows.length&&!text)return`<p><b>${esc(a.name)}</b>: nothing in the object itself changed.</p>`;
+  return`<p><b>${esc(a.name)}</b></p>${rows.length?`<table class="grid chg"><thead><tr><th></th><th>Before</th><th>After</th></tr></thead><tbody>${rows.join('')}</tbody></table>`:''}${text}`;
+}
+async function showChanges(btn){
+  const tr=btn.closest('tr'),nx=tr.nextElementSibling;
+  if(nx?.classList.contains('lchg')){nx.remove();return}
+  let cs;try{cs=await api('GET',`/log/${btn.dataset.lchg}/changes`)}catch(e){return fail(e)}
+  const row=document.createElement('tr');row.className='lchg';
+  row.innerHTML=`<td colspan="5">${cs.length?cs.map(changeHTML).join(''):'<p class="hint">No saved version for this action: it did not change an object itself (for example the entries of a policy, a group\'s members, or a folder).</p>'}</td>`;
+  tr.after(row);
+}
 const REFK={object:'',leaf:'entry ',node:'folder ',user:'user ',group:'group ',role:'role '};
 function logHTML(){
   const L=S.log||{entries:[],refs:{}},users=(S.users||[]).map(u=>u.name);
   const ref=id=>{const r=L.refs[id];if(!r)return`<span class="hint" title="${id}">(deleted)</span>`;
     const t=esc(REFK[r.kind]??'')+esc(r.name);
     return r.node_id?`<a href="#${r.node_id}" data-lgo="${r.node_id}" data-lleaf="${r.leaf_id||''}" data-lobj="${r.kind==='object'?id:''}">${t}</a>`:`<span>${t}</span>`};
-  const row=e=>`<tr class="${e.status>=400?'lfail':''}"><td class="hint" style="white-space:nowrap">${when(e.at)}</td><td>${esc(e.login_name)}${e.login_name!==e.actor_name?` <span class="hint">as</span> ${esc(e.actor_name)}`:''}</td><td>${esc(e.action)}${e.god?' <b style="color:#b3261e" title="Done in god mode, past every access policy">god mode</b>':''}</td><td>${e.ids.map(ref).join(', ')}</td><td class="num">${e.status<400?'✓':`<span title="refused or failed">${e.status}</span>`}</td></tr>`;
+  const row=e=>`<tr class="${e.status>=400?'lfail':''}"><td class="hint" style="white-space:nowrap">${when(e.at)}</td><td>${esc(e.login_name)}${e.login_name!==e.actor_name?` <span class="hint">as</span> ${esc(e.actor_name)}`:''}</td><td>${esc(e.action)}${e.god?' <b style="color:#b3261e" title="Done in god mode, past every access policy">god mode</b>':''}</td><td>${e.ids.map(ref).join(', ')}</td><td class="num" style="white-space:nowrap">${e.status<400&&e.ids.length&&!/^(create|add|upload|place|remove from inbox)/.test(e.action)?`<button type="button" class="btn" data-lchg="${e.id}" style="padding:1px 8px;font-size:12px">Changes</button> `:''}${e.status<400?'✓':`<span title="refused or failed">${e.status}</span>`}</td></tr>`;
   return`<div class="row" style="gap:8px;padding:8px 14px;flex-wrap:wrap;align-items:center"><label class="chk" style="margin:0">User <select id="logu"><option value="">everyone</option>${users.map(u=>`<option${u===S.logUser?' selected':''}>${esc(u)}</option>`).join('')}</select></label>${S.logObj?`<span class="hint">Only what involves ${ref(S.logObj)}</span> <button type="button" class="btn" id="lognoobj">Show all</button>`:''}</div>
   <table class="grid"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Involved</th><th class="num">Result</th></tr></thead><tbody>${L.entries.map(row).join('')}</tbody></table>
   ${L.entries.length?'':'<div class="empty">Nothing logged yet.</div>'}${L.done?'':'<div style="padding:10px 14px"><button type="button" class="btn" id="logmore">Older…</button></div>'}`;
@@ -482,6 +523,7 @@ $('#list').addEventListener('click',e=>{
   if(S.view!=='log')return;
   const a=e.target.closest('[data-lgo]');
   if(a){e.preventDefault();e.stopPropagation();if(e.altKey&&a.dataset.lobj){S.logObj=a.dataset.lobj;return showLog()}if(a.dataset.lleaf)S.pendingSel='l:'+a.dataset.lleaf;return navigate(a.dataset.lgo)}
+  const c=e.target.closest('[data-lchg]');if(c){e.stopPropagation();return showChanges(c)}
   if(e.target.closest('#logmore')){e.stopPropagation();return showLog(true)}
   if(e.target.closest('#lognoobj')){e.stopPropagation();S.logObj=null;return showLog()}
 },true);

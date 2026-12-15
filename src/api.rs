@@ -66,6 +66,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/owner", axum::routing::put(put_owner))
         .route("/api/inbox", get(inbox))
         .route("/api/log", get(activity_log))
+        .route("/api/log/{id}/changes", get(log_changes))
         .route("/api/users", get(list_users).post(create_user))
         .route("/api/users/{id}", axum::routing::delete(delete_user))
         .route("/api/users/{id}/password", axum::routing::put(set_password))
@@ -868,6 +869,15 @@ async fn activity_log(
         )
         .await?,
     ))
+}
+
+/// What one logged action changed: each object before and after.
+async fn log_changes(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<i64>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(crate::audit::changes(&s.db, &who, id).await?))
 }
 
 async fn inbox(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
