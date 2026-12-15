@@ -1614,21 +1614,32 @@ mod tests {
         let ls = leaves(&db, &sophie, groups_node.id, false).await.unwrap();
         assert_eq!(
             names(&ls, |l| &l.name),
-            ["Administrators", "Everyone", "Finance", "Managers", "Production", "Sales"]
+            [
+                "Administrators",
+                "Everyone",
+                "Finance",
+                "Managers",
+                "Production",
+                "Sales"
+            ]
         );
 
         // sophie can see Finance's members but not change them.
         let fin = ls.iter().find(|l| l.name == "Finance").unwrap().object_id;
         let g = crate::groups::group(&db, &sophie, fin).await.unwrap();
-        assert_eq!(names(&g.members, |p| &p.name), ["frank"]);
+        assert_eq!(
+            names(&g.members, |p| &p.name),
+            ["fmungo", "francis", "frank"]
+        );
         let sophie_id = sophie.user_id.unwrap();
         assert!(matches!(
             crate::groups::update_group(&db, &sophie, fin, None, Some(&[sophie_id])).await,
             Err(AppError::Forbidden(_))
         ));
         // Once admin adds her, she reads Finance in Company.
-        let frank_id = g.members[0].id;
-        crate::groups::update_group(&db, &admin, fin, None, Some(&[frank_id, sophie_id]))
+        let mut members: Vec<Uuid> = g.members.iter().map(|m| m.id).collect();
+        members.push(sophie_id);
+        crate::groups::update_group(&db, &admin, fin, None, Some(&members))
             .await
             .unwrap();
         let sophie = as_user(&db, "sophie").await;
@@ -1839,16 +1850,19 @@ mod tests {
         let (sales, finance) = (id("Sales").await, id("Finance").await);
         assert_eq!(
             names(access::group_users(&db, sales).await.unwrap()),
-            ["sophie"]
+            ["sally", "saul", "smaug", "sophie"]
         );
-        // Sales inside Finance: Finance now offers sophie as well.
+        // Sales inside Finance: Finance now offers Sales as well.
         access::add_member(&db, finance, sales).await.unwrap();
         assert_eq!(
             names(access::group_users(&db, finance).await.unwrap()),
-            ["frank", "sophie"]
+            [
+                "fmungo", "francis", "frank", "sally", "saul", "smaug", "sophie"
+            ]
         );
         let all = names(access::group_users(&db, access::EVERYONE).await.unwrap());
-        assert_eq!(all, ["admin", "frank", "mia", "paul", "sophie"]);
+        assert_eq!(all.len(), 15);
+        assert_eq!(all[0], "admin");
         let sophie = id("sophie").await;
         assert!(matches!(
             access::group_users(&db, sophie).await,

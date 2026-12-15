@@ -162,6 +162,11 @@ under **Acting as** in the tree browser, or send the header
 | `mia` | group Managers | Reads Sales, Finance and Customers, writes nothing; may `approve` in Finance, and on the ACME offer as its Approver |
 | `paul` | group Production | Company / Production; reads what everyone reads |
 
+More demo users, each password their own name, the first letter saying the
+department: sally, saul and smaug in Sales; francis and fmungo in Finance;
+marius and mikola in Managers; peter, panni and pmoss in Production. smaug and
+fmungo are in Managers too.
+
 Each department (Sales, Finance, Managers, Production) has a folder in
 *Access policies* with two policies: **G public** (the group does anything,
 everyone else reads) and **G private** (the group does anything, nobody else

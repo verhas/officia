@@ -57,8 +57,9 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
 }
 
 /// Development users without 2FA, each the password of their own name, to
-/// see what other people see: sophie in Sales, frank in Finance, mia in
-/// the Managers group, paul in Production. Adds what is missing on every start.
+/// see what other people see: sophie, sally, saul and smaug in Sales; frank,
+/// francis and fmungo in Finance; mia, marius and mikola in Managers; paul,
+/// peter, panni and pmoss in Production. smaug and fmungo are managers too. Adds what is missing on every start.
 pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     let sales = groups::ensure_group(db, "group", "Sales").await?;
     let finance = groups::ensure_group(db, "group", "Finance").await?;
@@ -75,28 +76,41 @@ pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     )
     .execute(db)
     .await?;
-    for (name, group) in [
-        ("sophie", sales),
-        ("frank", finance),
-        ("mia", managers),
-        ("paul", production),
-    ] {
-        let hash = Argon2::default()
-            .hash_password(name.as_bytes())
-            .map_err(|e| anyhow!("cannot hash password: {e}"))?
-            .to_string();
+    // The first letter says the department: S Sales, F Finance, M Managers,
+    // P Production. smaug and fmungo also belong to Managers.
+    let people: &[(&str, &[uuid::Uuid])] = &[
+        ("sophie", &[sales]),
+        ("sally", &[sales]),
+        ("saul", &[sales]),
+        ("smaug", &[sales, managers]),
+        ("frank", &[finance]),
+        ("francis", &[finance]),
+        ("fmungo", &[finance, managers]),
+        ("mia", &[managers]),
+        ("marius", &[managers]),
+        ("mikola", &[managers]),
+        ("paul", &[production]),
+        ("peter", &[production]),
+        ("panni", &[production]),
+        ("pmoss", &[production]),
+    ];
+    for (name, groups) in people {
         // Not an upsert: the trigger that makes the user's principal runs
         // before the conflict is detected, and would collide on a restart.
-        let existing: Option<uuid::Uuid> = sqlx::query_scalar(
-            "update users set password_hash = $2 where username = $1 returning id",
-        )
-        .bind(name)
-        .bind(&hash)
-        .fetch_optional(db)
-        .await?;
+        // Existing users keep their password, so a start hashes only for
+        // new ones.
+        let existing: Option<uuid::Uuid> =
+            sqlx::query_scalar("select id from users where username = $1")
+                .bind(name)
+                .fetch_optional(db)
+                .await?;
         let id = match existing {
             Some(id) => id,
             None => {
+                let hash = Argon2::default()
+                    .hash_password(name.as_bytes())
+                    .map_err(|e| anyhow!("cannot hash password: {e}"))?
+                    .to_string();
                 sqlx::query_scalar(
                     "insert into users (username, password_hash) values ($1, $2) returning id",
                 )
@@ -106,7 +120,9 @@ pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
                 .await?
             }
         };
-        access::add_member(db, group, id).await?;
+        for g in *groups {
+            access::add_member(db, *g, id).await?;
+        }
     }
     Ok(())
 }
