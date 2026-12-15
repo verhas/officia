@@ -1058,11 +1058,11 @@ async function loadMe(){
   try{S.me=await api('GET','/me')}catch(e){if(S.user){S.user='';localStorage.removeItem(USER_KEY);S.me=await api('GET','/me').catch(()=>null)}}
   const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');S.users=users;loadInbox();
   $('#usrbtn').hidden=$('#logbtn').hidden=!S.me?.admin;
-  $('#godsw').hidden=!S.me?.login_admin;if(!S.me?.login_admin&&S.god)setGod(false);
+  $('#godsw').hidden=!S.me?.god_allowed;if(!S.me?.god_allowed&&S.god)setGod(false);
   $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');
 }
 $('#who').addEventListener('change',async e=>{
-  S.user=e.target.value;localStorage.setItem(USER_KEY,S.user);
+  S.user=e.target.value;localStorage.setItem(USER_KEY,S.user);if(S.god){setGod(false);toast('God mode is off: it is not available while acting as someone else.')}
   S.kids.clear();S.sel.clear();S.clip=null;await loadMe();
   const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id)));
   await refresh();toast(`Now acting as ${S.user}.`);

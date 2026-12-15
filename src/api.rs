@@ -431,6 +431,15 @@ async fn me(
     headers: axum::http::HeaderMap,
 ) -> AppResult<impl IntoResponse> {
     let login_admin = access::login_is_admin(&s.db, &headers).await?;
+    // Whether the user acted as is an administrator by membership; god mode
+    // is offered only then.
+    let actor_admin: bool = sqlx::query_scalar(
+        "select exists (select 1 from memberships where group_id = $1 and member_id = $2)",
+    )
+    .bind(access::ADMINISTRATORS)
+    .bind(who.user_id)
+    .fetch_one(&s.db)
+    .await?;
     let name: String = sqlx::query_scalar("select username from users where id = $1")
         .bind(who.user_id)
         .fetch_one(&s.db)
@@ -443,7 +452,7 @@ async fn me(
         "id": who.user_id, "username": name,
         "forest_rights": forest, "actions_rights": actions,
         "admin": who.is_admin(),
-        "login_admin": login_admin, "god": who.god,
+        "login_admin": login_admin, "god_allowed": login_admin && actor_admin, "god": who.god,
     })))
 }
 

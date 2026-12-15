@@ -251,18 +251,21 @@ impl FromRequestParts<AppState> for Actor {
         let id = find(name.clone()).await?;
         // God mode: the logged-in user must be in Administrators. Membership,
         // not a policy, decides, so no policy change can take it away.
+        // Both the logged-in user and the one acted as must be administrators:
+        // acting for someone else is no way past their policies.
         if god_requested(&parts.headers) {
             let login_id = find(login.clone()).await?;
             let is_admin: bool = sqlx::query_scalar(
-                "select exists (select 1 from memberships where group_id = $1 and member_id = $2)",
+                "select count(distinct member_id) = cardinality(array(select distinct unnest($2::uuid[]))) \
+                 from memberships where group_id = $1 and member_id = any($2)",
             )
             .bind(ADMINISTRATORS)
-            .bind(login_id)
+            .bind(vec![login_id, id])
             .fetch_one(&s.db)
             .await?;
             if !is_admin {
                 return Err(AppError::Forbidden(format!(
-                    "{login} may not use god mode: it is for administrators"
+                    "god mode is for administrators acting as themselves or another administrator, not as {name}"
                 )));
             }
             return Ok(Actor {
