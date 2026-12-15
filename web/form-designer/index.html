@@ -54,6 +54,10 @@ h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02e
 .phead{border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:10px;cursor:pointer;border-radius:4px}
 .phead.sel{outline:2px solid var(--mag);outline-offset:6px}
 .phead h2{font-size:clamp(26px,4vw,36px)}
+.phead h2[data-ftitle]{cursor:text;border-radius:4px;outline:none}
+.phead h2[data-ftitle]:hover{background:var(--magsoft)}
+.phead h2[data-ftitle]:focus{background:var(--magsoft);box-shadow:0 0 0 2px var(--mag)}
+.phead h2[data-ftitle]:empty::before{content:'Untitled form';color:var(--muted)}
 .phead p{margin:8px 0 0;color:var(--muted)}
 .target{font-size:13px;color:var(--muted);margin:0 0 6px}
 .target b{color:var(--mag);font-weight:600}
@@ -462,7 +466,7 @@ function card(f,i,n){
   ${mock(f)}${f.help?`<p class="help">${esc(f.help)}</p>`:''}${f.children?`<div class="kids">${f.kind==='table'?'<p class="help" style="margin:0 0 4px">Columns of each row</p>':''}${cards(f.children,f.id)}</div>`:''}</div>`;
 }
 function renderPaper(){
-  $('#paper').innerHTML=`<div class="phead${sel==='form'?' sel':''}" data-act="form"><h2>${esc(model.title)||'Untitled form'}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div>${cards(model.fields,'root')}`;
+  $('#paper').innerHTML=`<div class="phead${sel==='form'?' sel':''}" data-act="form"><h2${titleEditable()?' contenteditable="plaintext-only" spellcheck="true" data-ftitle title="Click to edit the title" aria-label="Form title"':''}>${titleEditable()?esc(model.title):esc(model.title)||'Untitled form'}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div>${cards(model.fields,'root')}`;
 }
 const inp=(p,l,v,a='')=>`<label class="fld"><span>${l}</span><input id="pp_${p}" data-prop="${p}" value="${esc(v??'')}" ${a}></label>`;
 const nump=(p,l,v)=>inp(p,l,v,'inputmode="decimal"');
@@ -522,6 +526,20 @@ function renderSpec(){
   sp.innerHTML=h;
 }
 function refreshWarn(){const r=find(sel);const w=$('#warns');if(r&&w)w.innerHTML=problems(r.f).map(p=>`<div>${esc(p)}</div>`).join('')}
+/* The title on the paper is edited in place; the paper is not re-rendered
+   while typing, so the caret stays. */
+function titleEditable(){return !RO&&!DATA&&(!OBJ||canWrite)}
+$('#paper').addEventListener('input',e=>{
+  const h=e.target.closest('[data-ftitle]');if(!h)return;
+  commit('formtitle');model.title=h.textContent.replace(/\s+/g,' ').trim();
+  const i=$('#pp_title');if(i&&i!==document.activeElement)i.value=model.title;
+  if(tab==='json')renderJson();save();
+});
+$('#paper').addEventListener('keydown',e=>{
+  const h=e.target.closest('[data-ftitle]');if(!h)return;
+  if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();h.blur()}
+});
+$('#paper').addEventListener('focusout',e=>{if(e.target.closest?.('[data-ftitle]'))renderPaper()});
 function after(full){
   if(sel&&sel!=='form'&&!find(sel))sel=null;
   renderPaper();renderKinds();if(full)renderSpec();
@@ -534,6 +552,7 @@ function after(full){
 $('#kinds').addEventListener('click',e=>{const b=e.target.closest('[data-add]');if(!b)return;const t=target();insert(b.dataset.add,t.lid,t.i)});
 $('#paper').addEventListener('click',e=>{
   const a=e.target.closest('[data-act]');const c=e.target.closest('.card');
+  if(e.target.closest('[data-ftitle]')){if(sel!=='form'){sel='form';sheetOpen=true;$('#paper .phead').classList.add('sel');for(const c of $('#paper').querySelectorAll('.card.sel'))c.classList.remove('sel');renderSpec()}return}
   if(a&&a.dataset.act==='form'){sel='form';sheetOpen=true;after(true);return}
   if(a&&c){const r=find(c.dataset.id);const i=r.list.indexOf(r.f);const act=a.dataset.act;
     if(act==='up'&&i>0){commit();r.list.splice(i-1,0,r.list.splice(i,1)[0])}
@@ -701,7 +720,7 @@ document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.cl
 $('#undo').addEventListener('click',undo);$('#redo').addEventListener('click',redo);
 $('#blank').addEventListener('click',()=>{commit();model=blank();sel='form';sheetOpen=false;after(true);toast('Started a blank form.',true)});
 $('#example').addEventListener('click',()=>{commit();model=example();sel=null;after(true);toast('Loaded the purchase request example.',true)});
-document.addEventListener('keydown',e=>{if(!(e.metaKey||e.ctrlKey))return;if(e.target.closest('input,textarea,select'))return;const k=e.key.toLowerCase();if(k==='z'){e.preventDefault();e.shiftKey?redo():undo()}else if(k==='y'){e.preventDefault();redo()}});
+document.addEventListener('keydown',e=>{if(!(e.metaKey||e.ctrlKey))return;if(e.target.closest('input,textarea,select,[contenteditable]'))return;const k=e.key.toLowerCase();if(k==='z'){e.preventDefault();e.shiftKey?redo():undo()}else if(k==='y'){e.preventDefault();redo()}});
 let tt;function toast(m,u){$('#toastmsg').textContent=m;$('#toastundo').style.display=u?'':'none';$('#toast').classList.add('on');clearTimeout(tt);tt=setTimeout(()=>$('#toast').classList.remove('on'),5000)}
 $('#toastundo').addEventListener('click',()=>{undo();$('#toast').classList.remove('on')});
 const mq=matchMedia('(max-width:900px)');mq.addEventListener?.('change',()=>renderSpec());
