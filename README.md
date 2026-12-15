@@ -228,7 +228,8 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT /api/types/{name}` `{title?, description?, actions?, openers?}` | Change a type; a built-in one only its actions |
 | `DELETE /api/types/{name}` | Remove a custom type no object has |
 | `PUT /api/objects/{id}/content` | Replace a text or form object's content; needs write |
-| `GET /api/objects?type=form-definition` | The objects of a type you may read |
+| `GET /api/objects?type=form-definition` | The objects of a type you may read, with a folder each is in |
+| `POST /api/leaves/{id}/duplicate` | Copy the item's object into the same folder as “Name Copy”, “Name Copy 1”, …; needs read on it and write on the folder |
 | `PUT /api/objects/{id}/type` | Change an object's type `{type}`; needs write, and the type must fit how the content is stored |
 | `GET`, `PUT /api/objects/{id}/form` | The form definition a filled form fills in; `PUT {form_schema}` links one |
 | `GET /api/objects/{id}/rights` | The actions the acting user holds on an object |

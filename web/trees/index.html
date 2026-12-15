@@ -93,6 +93,7 @@ dialog{border:0;border-radius:12px;padding:20px;background:var(--panel);color:va
 dialog::backdrop{background:#0b1f4b99}
 dialog h2{font-size:20px;margin-bottom:12px}
 [hidden]{display:none!important}
+input.fsrch{margin-bottom:4px;font-weight:400}
 dialog label{display:grid;gap:4px;margin:10px 0;font-size:14px;font-weight:600}
 dialog input,dialog select,dialog textarea{border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:15px;font-weight:400;background:var(--panel);width:100%}
 dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:13px;resize:vertical}
@@ -158,6 +159,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
       <input type="file" id="upfile" multiple hidden>
       <span class="sep"></span>
       <button class="btn" id="rename" title="Rename (F2)">Rename</button>
+      <button class="btn" id="dup" title="Duplicate (Ctrl/⌘+D)">Duplicate</button>
       <button class="btn" id="moveto">Move to…</button>
       <button class="btn" id="linkto" title="Place the selected items in another folder too">Also place in…</button>
       <button class="btn" id="del" title="Delete (Del)">Delete</button>
@@ -238,7 +240,8 @@ async function loadListing(){
     saveOpen();
   }
   const keys=new Set(rows().map(r=>r.k));for(const k of [...S.sel])if(!keys.has(k))S.sel.delete(k);
-  if(S.pendingSel&&keys.has(S.pendingSel)){S.sel=new Set([S.pendingSel]);S.anchor=S.pendingSel}
+  if(Array.isArray(S.pendingSel)){const ks=S.pendingSel.filter(k=>keys.has(k));if(ks.length){S.sel=new Set(ks);S.anchor=ks[0]}}
+  else if(S.pendingSel&&keys.has(S.pendingSel)){S.sel=new Set([S.pendingSel]);S.anchor=S.pendingSel}
   S.pendingSel=null;
 }
 async function refresh(){
@@ -329,7 +332,7 @@ function renderButtons(){
   $('#up').disabled=!S.listing||S.listing.path.length<2;
   const w=can(S.listing?.node,'write'),dels=any&&s.items.every(i=>can(i,'delete'));
   for(const id of ['mkdir','mkitem','upbtn'])$('#'+id).disabled=!has||!w;
-  $('#rename').disabled=any!==1||!can(s.items[0],'write');$('#moveto').disabled=!dels||!w;$('#del').disabled=!dels||!w;$('#linkto').disabled=!s.leaves.length||!!s.nodes.length;
+  $('#rename').disabled=any!==1||!can(s.items[0],'write');$('#moveto').disabled=!dels||!w;$('#del').disabled=!dels||!w;$('#linkto').disabled=!s.leaves.length||!!s.nodes.length;$('#dup').disabled=!dupable(s)||!w;
   $('#newtree').disabled=!S.me?.forest_rights?.includes('write');
   $('#deep').checked=S.deep;
 }
@@ -374,7 +377,8 @@ async function changeType(it){
   try{if(!S.types)S.types=await api('GET','/types')}catch(e){return fail(e)}
   const ok=S.types.filter(t=>!BUILTIN_ONLY.includes(t.name)&&(!t.builtin||(KIND_TYPES[it.kind]||[]).includes(t.name)));
   let defs=[];if(it.kind==='form')defs=await api('GET','/objects?type=form-definition').catch(()=>[]);
-  const p=openDialog(`<h2>Change type</h2><label>Type of “${esc(it.name)}”<select name="type" id="ct">${ok.map(t=>`<option value="${t.name}"${t.name===it.object_type?' selected':''}>${esc(t.title)}</option>`).join('')}</select></label><label id="ctfl" hidden>Form definition<select name="form">${defs.map(d=>`<option value="${d.id}"${d.id===it.form_schema?' selected':''}>${esc(d.name)}</option>`).join('')}<option value=""${it.form_schema?'':' selected'}>${it.form_schema?'Keep the current form':'No form: edit as JSON'}</option></select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><p class="hint">Only types that fit how the content is stored (${esc(it.kind)}) are offered. The type decides which actions apply and how the item opens.</p>`,f=>({type:f.elements.type.value,form:f.elements.form.value}));
+  const p=openDialog(`<h2>Change type</h2><label>Type of “${esc(it.name)}”<select name="type" id="ct">${ok.map(t=>`<option value="${t.name}"${t.name===it.object_type?' selected':''}>${esc(t.title)}</option>`).join('')}</select></label><label id="ctfl" hidden>Form definition${formSearch(defs)}<select name="form" id="ctf">${formOptions(defs,it.form_schema,it.form_schema?'Keep the current form':'No form: edit as JSON')}</select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><p class="hint">Only types that fit how the content is stored (${esc(it.kind)}) are offered. The type decides which actions apply and how the item opens.</p>`,f=>({type:f.elements.type.value,form:f.elements.form.value}));
+  if(dlg.querySelector('#ctfl .fsrch'))wireFormSearch(dlg.querySelector('#ctfl .fsrch'),$('#ctf'),defs,it.form_schema,it.form_schema?'Keep the current form':'No form: edit as JSON');
   const sync=()=>{$('#ctfl').hidden=$('#ct').value!=='form-data'};$('#ct').addEventListener('change',sync);sync();
   const v=await p;if(!v)return;
   try{
@@ -707,10 +711,23 @@ async function newFolder(){
   S.kids.delete(S.cur);await refresh();S.sel=new Set(['n:'+n.id]);S.anchor='n:'+n.id;render();startRename('n:'+n.id);
 }
 const TEMPLATES={note:'','workflow-definition':'def on_submit(data):\n    pass\n','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','form-data':'{}',acl:'',group:'',role:'','workflow-instance':'{}'};
+/* A form-definition picker that stays usable with many forms: grouped by
+   folder, with a search box that narrows the list as you type. */
+function formOptions(defs,cur,none,q=''){
+  const words=q.toLowerCase().split(/\s+/).filter(Boolean),hit=d=>words.every(w=>(d.name+' '+(d.folder||'')).toLowerCase().includes(w));
+  const by=new Map();for(const d of defs.filter(hit)){const g=d.folder||'Other';if(!by.has(g))by.set(g,[]);by.get(g).push(d)}
+  const opt=d=>`<option value="${d.id}"${d.id===cur?' selected':''}>${esc(d.name)}</option>`;
+  const groups=[...by.keys()].sort((a,b)=>a.localeCompare(b)).map(g=>`<optgroup label="${esc(g)}">${by.get(g).map(opt).join('')}</optgroup>`).join('');
+  return (groups||`<option value="" disabled>No form matches “${esc(q)}”</option>`)+`<option value=""${cur||words.length?'':' selected'}>${esc(none)}</option>`;
+}
+function formSearch(defs,cur,none){return `<input type="search" class="fsrch" placeholder="Search ${defs.length} forms…" aria-label="Search forms" autocomplete="off"${defs.length>8?'':' hidden'}>`}
+function wireFormSearch(box,sel,defs,cur,none,onChange){
+  box.addEventListener('input',()=>{const keep=sel.value;sel.innerHTML=formOptions(defs,keep||cur,none,box.value);if(box.value&&!sel.value){const f=sel.querySelector('option[value]:not([value=""])');if(f)f.selected=true}onChange?.()});
+}
 async function newItem(){
   const names=[...new Set([...Object.keys(TEMPLATES),...(S.types||[]).map(t=>t.name).filter(t=>t!=='file')])];
   const opts=names.map(t=>`<option value="${esc(t)}">${esc(tlabel(t))}</option>`).join('');
-  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden>Form definition<select name="form" id="nf"></select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
+  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden>Form definition<span id="nfs"></span><select name="form" id="nf"></select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
     const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='workflow-definition';
     if(!name)throw new Error('A name cannot be empty.');
     if(type==='acl')return{type,name,kind:'acl',content:[]};
@@ -726,7 +743,8 @@ async function newItem(){
   const syncForm=async()=>{
     const isData=$('#nt').value==='form-data';$('#nfl').hidden=!isData;if(!isData)return;
     if(!defs){$('#nf').innerHTML='<option value="">Loading…</option>';defs=await api('GET','/objects?type=form-definition').catch(()=>[]);
-      $('#nf').innerHTML=defs.map(d=>`<option value="${d.id}">${esc(d.name)}</option>`).join('')+'<option value="">No form: enter JSON</option>'}
+      const none='No form: enter JSON';$('#nf').innerHTML=formOptions(defs,defs[0]?.id,none);$('#nfs').innerHTML=formSearch(defs);
+      wireFormSearch($('#nfs input'),$('#nf'),defs,null,none,syncForm)}
     const raw=!$('#nf').value;$('#nc').parentElement.hidden=!raw;
     $('#nh').textContent=raw?'Stored as JSON form data, with no form to fill it in.':'An empty filled form. It opens in its form next.';
   };
@@ -747,6 +765,15 @@ async function upload(target,files){
   if(max&&tot>max)return toast(`These files are ${size(tot)} together; at most ${size(max)} can be uploaded at once. Upload them in smaller batches.`,true);
   const fd=new FormData();for(const f of files)fd.append('file',f,f.name);
   await act(()=>api('POST',`/nodes/${target}/upload`,fd),r=>`Uploaded ${r.length} file${r.length===1?'':'s'}.`);
+}
+/* Duplicate: copies documents into the same folder as "Name Copy", "Name Copy 1", ... */
+const dupable=s=>s.leaves.length&&!s.nodes.length&&s.items.every(l=>l.object_readable&&!['acl','principal'].includes(l.kind));
+async function duplicateSel(){
+  const s=selected();if(!dupable(s))return;
+  const made=[],errs=[];
+  for(const l of s.items){try{made.push(await api('POST',`/leaves/${l.id}/duplicate`))}catch(e){errs.push(`${l.name}: ${e.message}`)}}
+  S.pendingSel=made.map(m=>'l:'+m.id);await refresh();
+  if(errs.length)toast(errs.join(' · '),true);else toast(made.length===1?`Made “${made[0].name}”.`:`Made ${made.length} copies.`);
 }
 function startRename(k){
   const tr=list.querySelector(`tr[data-k="${k}"]`);if(!tr)return;
@@ -819,6 +846,7 @@ $('#mkdir').addEventListener('click',newFolder);
 $('#mkitem').addEventListener('click',newItem);
 $('#upbtn').addEventListener('click',()=>$('#upfile').click());
 $('#upfile').addEventListener('change',e=>{upload(S.cur,[...e.target.files]);e.target.value=''});
+$('#dup').addEventListener('click',()=>duplicateSel());
 $('#rename').addEventListener('click',()=>{const k=[...S.sel][0];if(k)startRename(k)});
 $('#moveto').addEventListener('click',moveDialog);
 $('#linkto').addEventListener('click',linkDialog);
@@ -831,6 +859,7 @@ document.addEventListener('keydown',e=>{
   const mod=e.metaKey||e.ctrlKey,k=e.key;
   if(k==='ArrowDown'||k==='ArrowUp'){if(e.altKey&&k==='ArrowUp'){e.preventDefault();goUp();return}e.preventDefault();moveCursor(k==='ArrowDown'?1:-1,e.shiftKey)}
   else if(k==='Enter'){if(S.sel.size){e.preventDefault();openSel()}}
+  else if(mod&&(k==='d'||k==='D')){if(!$('#dup').disabled){e.preventDefault();duplicateSel()}}
   else if(k==='F2'){if(S.sel.size===1){e.preventDefault();startRename([...S.sel][0])}}
   else if(k==='Delete'||(k==='Backspace'&&mod)){if(S.sel.size){e.preventDefault();del()}}
   else if(k==='Backspace'){e.preventDefault();goUp()}

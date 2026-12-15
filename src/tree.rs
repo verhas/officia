@@ -677,6 +677,63 @@ pub async fn set_form_schema(db: &PgPool, who: &Actor, id: Uuid, schema: Uuid) -
     Ok(())
 }
 
+/// Copies the object behind a leaf into the same folder, so editing can start
+/// from an existing state. Needs read on the object and write on the folder.
+/// The copy is named "<name> Copy", then "<name> Copy 1", "<name> Copy 2" and
+/// so on, whichever is free in the folder. It gets the folder's policy and the
+/// actor as owner, like a new object. Policies, groups and roles are not
+/// copied.
+pub async fn duplicate(db: &PgPool, who: &Actor, leaf_id: Uuid) -> AppResult<Leaf> {
+    let l = leaf(db, who, leaf_id).await?;
+    let n = node(db, who, l.node_id).await?;
+    need(&n.rights, WRITE, "put things into this folder")?;
+    object_rights(db, who, l.object_id).await?;
+    let kind: String = sqlx::query_scalar("select kind::text from objects where id = $1")
+        .bind(l.object_id)
+        .fetch_one(db)
+        .await?;
+    if matches!(kind.as_str(), "acl" | "principal") {
+        return Err(AppError::BadRequest(
+            "access policies, groups and roles cannot be duplicated".into(),
+        ));
+    }
+    let taken: Vec<String> = sqlx::query_scalar("select name from leaves where node_id = $1")
+        .bind(l.node_id)
+        .fetch_all(db)
+        .await?;
+    let base = format!("{} Copy", l.name);
+    let mut name = base.clone();
+    let mut i = 1;
+    while taken.contains(&name) {
+        name = format!("{base} {i}");
+        i += 1;
+    }
+    let name = clean_name(&name)?;
+    let mut tx = db.begin().await?;
+    let object_id: Uuid = sqlx::query_scalar(
+        "insert into objects (kind, type, name, owner_id, content_type, bytes, text_content, form_data, form_schema, acl_id) \
+         select kind, type, $2, $3, content_type, bytes, text_content, form_data, form_schema, $4 \
+         from objects where id = $1 returning id",
+    )
+    .bind(l.object_id)
+    .bind(&name)
+    .bind(who.user_id)
+    .bind(n.acl_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let new_leaf: Uuid = sqlx::query_scalar(
+        "insert into leaves (node_id, object_id, name, acl_id) values ($1, $2, $3, $4) returning id",
+    )
+    .bind(l.node_id)
+    .bind(object_id)
+    .bind(&name)
+    .bind(n.acl_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    leaf(db, who, new_leaf).await
+}
+
 /// The storage kind a built-in type needs; custom types fit any kind of
 /// content except policies and principals.
 fn kinds_for(ty: &str) -> &'static [&'static str] {
@@ -739,7 +796,9 @@ pub async fn form_of(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<serde_json
 /// The objects of one type the actor may read, to choose from.
 pub async fn objects_of_type(db: &PgPool, who: &Actor, ty: &str) -> AppResult<Vec<ObjectRef>> {
     Ok(sqlx::query_as(concat!(
-        "select x.id, x.name from objects x where x.type = $1 and ",
+        "select x.id, x.name, (select n.name from leaves l join nodes n on n.id = l.node_id \
+           where l.object_id = x.id order by n.name limit 1) as folder \
+         from objects x where x.type = $1 and ",
         can!("x.acl_id", "read", "$2"),
         " order by lower(x.name), x.name, x.id"
     ))
@@ -753,6 +812,8 @@ pub async fn objects_of_type(db: &PgPool, who: &Actor, ty: &str) -> AppResult<Ve
 pub struct ObjectRef {
     pub id: Uuid,
     pub name: String,
+    /// A folder it is placed in, to group a long list by.
+    pub folder: Option<String>,
 }
 
 /// Replaces the content of a text or form object. Needs write on the object.
@@ -1714,8 +1775,16 @@ mod tests {
         let defs = objects_of_type(&db, &anna, "form-definition")
             .await
             .unwrap();
-        assert_eq!(names(&defs, |d| &d.name), ["Offer", "Purchase request"]);
-        let offer = defs[0].id;
+        assert!(defs.len() > 40, "the sample forms are listed");
+        let offer = defs.iter().find(|d| d.name == "Offer").unwrap().id;
+        assert_eq!(
+            defs.iter()
+                .find(|d| d.name == "Leave request")
+                .unwrap()
+                .folder
+                .as_deref(),
+            Some("Human resources")
+        );
 
         // The seeded offers fill in Offer; their form is served with them.
         let company = tree_root(&db, &anna, "Company").await;
@@ -1801,5 +1870,35 @@ mod tests {
         // Changing a type needs write.
         let anna = as_user(&db, "anna").await;
         assert!(set_type(&db, &anna, n.object_id, "note").await.is_err());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn duplicates_are_numbered(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let root = tree_root(&db, &admin, "Company").await;
+        let n = note(&db, root, "Memo").await;
+        let a = duplicate(&db, &admin, n.id).await.unwrap();
+        let b = duplicate(&db, &admin, n.id).await.unwrap();
+        let c = duplicate(&db, &admin, n.id).await.unwrap();
+        assert_eq!(
+            [a.name.as_str(), b.name.as_str(), c.name.as_str()],
+            ["Memo Copy", "Memo Copy 1", "Memo Copy 2"]
+        );
+        assert_ne!(a.object_id, n.object_id);
+        let t: String = sqlx::query_scalar("select text_content from objects where id = $1")
+            .bind(a.object_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let o: String = sqlx::query_scalar("select text_content from objects where id = $1")
+            .bind(n.object_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(t, o);
+        // Someone who may not write the folder cannot duplicate into it.
+        let anna = as_user(&db, "anna").await;
+        assert!(duplicate(&db, &anna, n.id).await.is_err());
     }
 }

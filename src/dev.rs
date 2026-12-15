@@ -222,6 +222,22 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         Content::Form(json!({ "customer": "Globex", "total": 5250.5 })),
     )
     .await?;
+    // Many more form definitions, the way a real company collects them, to
+    // try choosing among dozens of forms.
+    for (area, forms_in) in SAMPLE_FORMS {
+        let folder = tree::create_node(db, sys, forms, area).await?.id;
+        for (name, fields) in *forms_in {
+            tree::add_object(
+                db,
+                sys,
+                folder,
+                "form-definition",
+                name,
+                Content::Form(sample_form(name, fields)),
+            )
+            .await?;
+        }
+    }
     // The offers fill in the Offer form.
     for o in [&acme_offer, &globex_offer] {
         tree::set_form_schema(db, sys, o.object_id, offer_form.object_id).await?;
@@ -286,4 +302,449 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
 
     tracing::info!("sample trees created: Access policies, Company, Customers and People");
     Ok(())
+}
+
+/// Sample form definitions by area. A field is `key:Title:kind`, where kind is
+/// text, textarea, number, money, date, email, yes (a checkbox) or a list of
+/// choices separated by `|`. A leading `*` marks a required field.
+/// A form's name and its fields.
+type SampleForm = (&'static str, &'static [&'static str]);
+
+const SAMPLE_FORMS: &[(&str, &[SampleForm])] = &[
+    (
+        "Human resources",
+        &[
+            (
+                "Leave request",
+                &[
+                    "*employee:Employee:text",
+                    "*from:First day:date",
+                    "*to:Last day:date",
+                    "kind:Kind of leave:Annual|Sick|Unpaid|Parental",
+                    "note:Note:textarea",
+                ],
+            ),
+            (
+                "Overtime claim",
+                &[
+                    "*employee:Employee:text",
+                    "*date:Date:date",
+                    "*hours:Hours:number",
+                    "reason:Reason:textarea",
+                ],
+            ),
+            (
+                "New hire onboarding",
+                &[
+                    "*name:Full name:text",
+                    "*start:Start date:date",
+                    "*role:Role:text",
+                    "email:Private email:email",
+                    "laptop:Needs a laptop:yes",
+                ],
+            ),
+            (
+                "Exit interview",
+                &[
+                    "*name:Employee:text",
+                    "last:Last day:date",
+                    "reason:Main reason for leaving:Pay|Career|Management|Relocation|Other",
+                    "comments:Comments:textarea",
+                ],
+            ),
+            (
+                "Training request",
+                &[
+                    "*employee:Employee:text",
+                    "*course:Course:text",
+                    "cost:Cost:money",
+                    "date:Date:date",
+                ],
+            ),
+            (
+                "Performance review",
+                &[
+                    "*employee:Employee:text",
+                    "*period:Period:text",
+                    "rating:Rating:Below|Meets|Exceeds",
+                    "goals:Goals for next period:textarea",
+                ],
+            ),
+            (
+                "Home office request",
+                &[
+                    "*employee:Employee:text",
+                    "days:Days per week:number",
+                    "from:From:date",
+                ],
+            ),
+            (
+                "Address change",
+                &[
+                    "*employee:Employee:text",
+                    "*address:New address:textarea",
+                    "from:Valid from:date",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Finance",
+        &[
+            (
+                "Expense report",
+                &[
+                    "*employee:Employee:text",
+                    "*date:Date:date",
+                    "*amount:Amount:money",
+                    "category:Category:Travel|Meals|Lodging|Supplies|Other",
+                    "receipt:Receipt attached:yes",
+                ],
+            ),
+            (
+                "Travel advance",
+                &[
+                    "*employee:Employee:text",
+                    "*trip:Trip:text",
+                    "*amount:Amount:money",
+                    "depart:Departure:date",
+                ],
+            ),
+            (
+                "Invoice approval",
+                &[
+                    "*supplier:Supplier:text",
+                    "*number:Invoice number:text",
+                    "*amount:Amount:money",
+                    "due:Due date:date",
+                ],
+            ),
+            (
+                "Budget change",
+                &[
+                    "*department:Department:text",
+                    "*amount:Change:money",
+                    "reason:Reason:textarea",
+                ],
+            ),
+            (
+                "Credit note request",
+                &[
+                    "*customer:Customer:text",
+                    "*invoice:Invoice:text",
+                    "*amount:Amount:money",
+                    "reason:Reason:textarea",
+                ],
+            ),
+            (
+                "New supplier",
+                &[
+                    "*name:Company name:text",
+                    "vat:VAT number:text",
+                    "iban:IBAN:text",
+                    "email:Billing email:email",
+                ],
+            ),
+            (
+                "Petty cash",
+                &[
+                    "*employee:Employee:text",
+                    "*amount:Amount:money",
+                    "purpose:Purpose:text",
+                ],
+            ),
+            (
+                "Write-off request",
+                &[
+                    "*asset:Asset:text",
+                    "value:Book value:money",
+                    "reason:Reason:textarea",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Procurement",
+        &[
+            (
+                "Supplier evaluation",
+                &[
+                    "*supplier:Supplier:text",
+                    "quality:Quality:Poor|Fair|Good|Excellent",
+                    "delivery:Delivery:Poor|Fair|Good|Excellent",
+                    "notes:Notes:textarea",
+                ],
+            ),
+            (
+                "Request for quotation",
+                &[
+                    "*item:Item:text",
+                    "*quantity:Quantity:number",
+                    "needed:Needed by:date",
+                    "spec:Specification:textarea",
+                ],
+            ),
+            (
+                "Contract renewal",
+                &[
+                    "*contract:Contract:text",
+                    "*ends:Ends on:date",
+                    "renew:Renew:yes",
+                    "value:Yearly value:money",
+                ],
+            ),
+            (
+                "Goods receipt",
+                &[
+                    "*order:Order number:text",
+                    "*received:Received on:date",
+                    "complete:Complete delivery:yes",
+                    "issues:Issues:textarea",
+                ],
+            ),
+            (
+                "Return to supplier",
+                &[
+                    "*supplier:Supplier:text",
+                    "*item:Item:text",
+                    "quantity:Quantity:number",
+                    "reason:Reason:Damaged|Wrong item|Late|Other",
+                ],
+            ),
+        ],
+    ),
+    (
+        "IT",
+        &[
+            (
+                "Access request",
+                &[
+                    "*user:User:text",
+                    "*system:System:ERP|CRM|Email|VPN|File share",
+                    "level:Level:Read|Write|Admin",
+                    "until:Until:date",
+                ],
+            ),
+            (
+                "Hardware request",
+                &[
+                    "*user:User:text",
+                    "*item:Item:Laptop|Monitor|Phone|Headset|Other",
+                    "reason:Reason:textarea",
+                ],
+            ),
+            (
+                "Incident report",
+                &[
+                    "*reporter:Reported by:text",
+                    "*when:When:date",
+                    "severity:Severity:Low|Medium|High|Critical",
+                    "*what:What happened:textarea",
+                ],
+            ),
+            (
+                "Software install",
+                &[
+                    "*user:User:text",
+                    "*software:Software:text",
+                    "licence:Licence needed:yes",
+                ],
+            ),
+            (
+                "Change request",
+                &[
+                    "*title:Title:text",
+                    "*system:System:text",
+                    "planned:Planned for:date",
+                    "risk:Risk:Low|Medium|High",
+                    "rollback:Rollback plan:textarea",
+                ],
+            ),
+            ("Password reset", &["*user:User:text", "system:System:text"]),
+        ],
+    ),
+    (
+        "Sales",
+        &[
+            (
+                "Customer registration",
+                &[
+                    "*name:Company name:text",
+                    "vat:VAT number:text",
+                    "contact:Contact person:text",
+                    "email:Email:email",
+                ],
+            ),
+            (
+                "Discount approval",
+                &[
+                    "*customer:Customer:text",
+                    "*discount:Discount (%):number",
+                    "deal:Deal value:money",
+                    "reason:Reason:textarea",
+                ],
+            ),
+            (
+                "Sales visit report",
+                &[
+                    "*customer:Customer:text",
+                    "*date:Date:date",
+                    "outcome:Outcome:Order|Follow-up|No interest",
+                    "notes:Notes:textarea",
+                ],
+            ),
+            (
+                "Lead qualification",
+                &[
+                    "*company:Company:text",
+                    "budget:Budget:money",
+                    "decision:Decision by:date",
+                    "fit:Fit:Poor|Fair|Good",
+                ],
+            ),
+            (
+                "Complaint",
+                &[
+                    "*customer:Customer:text",
+                    "*date:Date:date",
+                    "*complaint:Complaint:textarea",
+                    "refund:Refund requested:yes",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Facilities",
+        &[
+            (
+                "Meeting room booking",
+                &[
+                    "*room:Room:Aurora|Borealis|Cosmos|Delta",
+                    "*date:Date:date",
+                    "people:People:number",
+                ],
+            ),
+            (
+                "Maintenance request",
+                &[
+                    "*location:Location:text",
+                    "*problem:Problem:textarea",
+                    "urgent:Urgent:yes",
+                ],
+            ),
+            (
+                "Parking permit",
+                &[
+                    "*employee:Employee:text",
+                    "*plate:Licence plate:text",
+                    "from:From:date",
+                ],
+            ),
+            (
+                "Key request",
+                &["*employee:Employee:text", "*door:Door or area:text"],
+            ),
+            (
+                "Visitor registration",
+                &[
+                    "*visitor:Visitor:text",
+                    "company:Company:text",
+                    "*date:Date:date",
+                    "host:Host:text",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Quality and legal",
+        &[
+            (
+                "Non-conformity report",
+                &[
+                    "*product:Product:text",
+                    "*found:Found on:date",
+                    "*description:Description:textarea",
+                    "action:Corrective action:textarea",
+                ],
+            ),
+            (
+                "Audit finding",
+                &[
+                    "*audit:Audit:text",
+                    "severity:Severity:Minor|Major|Critical",
+                    "*finding:Finding:textarea",
+                    "due:Fix by:date",
+                ],
+            ),
+            (
+                "NDA request",
+                &[
+                    "*party:Other party:text",
+                    "purpose:Purpose:textarea",
+                    "mutual:Mutual:yes",
+                ],
+            ),
+            (
+                "Data protection request",
+                &[
+                    "*person:Data subject:text",
+                    "*kind:Request:Access|Correction|Deletion|Portability",
+                    "received:Received on:date",
+                ],
+            ),
+            (
+                "Safety incident",
+                &[
+                    "*where:Where:text",
+                    "*when:When:date",
+                    "injured:Anyone injured:yes",
+                    "*what:What happened:textarea",
+                ],
+            ),
+        ],
+    ),
+];
+
+/// Builds a form definition from the compact field list of SAMPLE_FORMS.
+fn sample_form(title: &str, fields: &[&str]) -> serde_json::Value {
+    let mut props = serde_json::Map::new();
+    let (mut order, mut required) = (Vec::new(), Vec::new());
+    for f in fields {
+        let (req, f) = match f.strip_prefix('*') {
+            Some(rest) => (true, rest),
+            None => (false, *f),
+        };
+        let mut parts = f.splitn(3, ':');
+        let (key, label, kind) = (
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        );
+        let p = match kind {
+            "text" => json!({ "title": label, "type": "string" }),
+            "textarea" => {
+                json!({ "title": label, "type": "string", "x-ui": { "widget": "textarea" } })
+            }
+            "number" => json!({ "title": label, "type": "number" }),
+            "money" => {
+                json!({ "title": label, "type": "number", "multipleOf": 0.01, "x-ui": { "widget": "money", "currency": "EUR" } })
+            }
+            "date" => json!({ "title": label, "type": "string", "format": "date" }),
+            "email" => json!({ "title": label, "type": "string", "format": "email" }),
+            "yes" => json!({ "title": label, "type": "boolean" }),
+            choices => {
+                json!({ "title": label, "type": "string", "enum": choices.split('|').collect::<Vec<_>>() })
+            }
+        };
+        props.insert(key.to_string(), p);
+        order.push(key);
+        if req {
+            required.push(key);
+        }
+    }
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": title, "type": "object", "properties": props,
+        "required": required, "x-order": order, "additionalProperties": false
+    })
 }

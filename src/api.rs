@@ -49,6 +49,7 @@ pub fn router() -> Router<AppState> {
             "/api/leaves/{id}",
             get(get_leaf).patch(rename_leaf).delete(delete_leaf),
         )
+        .route("/api/leaves/{id}/duplicate", post(duplicate_leaf))
         .route("/api/move", post(move_items))
         .route("/api/link", post(link_leaves))
         .route("/api/objects/{id}/content", get(content).put(put_content))
@@ -250,6 +251,18 @@ async fn get_leaf(
     Path(id): Path<Uuid>,
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(tree::leaf(&s.db, &who, id).await?))
+}
+
+/// Copies the object behind a leaf into the same folder.
+async fn duplicate_leaf(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(tree::duplicate(&s.db, &who, id).await?),
+    ))
 }
 
 async fn rename_leaf(
