@@ -521,7 +521,7 @@ function renderSpec(){
     const t={date:'date',datetime:'datetime-local'}[k]||'text';
     h+=`<div class="sec"><h3>Starting value</h3>`+(k==='choice'?selp('def','Pre-selected option',f.def||'',[['','None'],...f.options.map(o=>[o.v,o.l])]):inp('def','Value when the form opens',f.def,`type="${t}"`))+'</div>';
   }
-  h+=`<details><summary>Developer details</summary>${inp('key','Key (property name)',f.key,'spellcheck="false" autocapitalize="off"'+(ROLEK(k)?' readonly':''))}<p class="help">Used in the saved data and in Starlark scripts. Follows the label until you change it here.</p></details>`;
+  h+=`<details><summary>Developer details</summary>${inp('key','Key (property name)',f.key,'spellcheck="false" autocapitalize="off"'+(ROLEK(k)?' readonly':''))}<p class="help">${ROLEK(k)?'Set by the role and locked: the key is how the role finds the people named here. To change it, choose another role, or rename the role in the People tree (administrators).':'Used in the saved data and in Starlark scripts. Follows the label until you change it here.'}</p></details>`;
   h+=`<div class="warns" id="warns">${problems(f).map(p=>`<div>${esc(p)}</div>`).join('')}</div>`;
   sp.innerHTML=h;
 }
