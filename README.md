@@ -208,7 +208,8 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `POST /api/move` `{target_id, node_ids, leaf_ids}` | Move folders and leaves, all or nothing |
 | `POST /api/link` `{target_id, leaf_ids}` | Place the leaves' objects in another folder too |
 | `POST /api/nodes/{id}/objects` `{type, name, kind, content}` | Create a text or form object and place it |
-| `POST /api/nodes/{id}/upload` | Upload files (multipart) and place them |
+| `POST /api/nodes/{id}/upload` | Upload files (multipart) and place them; over 100 MiB answers 413 |
+| `GET /api/limits` | Limits the browser checks first, such as `max_upload` in bytes |
 | `POST /api/leaves` `{node_id, object_id, name?}` | Place an existing object |
 | `GET`, `PATCH` `{name}`, `DELETE /api/leaves/{id}` | Read, rename or remove a leaf |
 | `GET /api/objects/{id}/content` | An object's content; served sandboxed, because uploads are untrusted |
@@ -228,6 +229,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `DELETE /api/types/{name}` | Remove a custom type no object has |
 | `PUT /api/objects/{id}/content` | Replace a text or form object's content; needs write |
 | `GET /api/objects?type=form-definition` | The objects of a type you may read |
+| `PUT /api/objects/{id}/type` | Change an object's type `{type}`; needs write, and the type must fit how the content is stored |
 | `GET`, `PUT /api/objects/{id}/form` | The form definition a filled form fills in; `PUT {form_schema}` links one |
 | `GET /api/objects/{id}/rights` | The actions the acting user holds on an object |
 | `GET /api/groups/{id}` | A group or role (by its object id) with members |

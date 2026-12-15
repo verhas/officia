@@ -54,6 +54,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/content", get(content).put(put_content))
         .route("/api/objects", get(list_objects))
         .route("/api/objects/{id}/form", get(get_form).put(put_form))
+        .route("/api/objects/{id}/type", axum::routing::put(put_type))
+        .route("/api/limits", get(limits))
         .route("/api/objects/{id}/placements", get(placements))
         .route("/api/me", get(me))
         .route("/api/actions", get(list_actions).post(create_action))
@@ -308,20 +310,12 @@ async fn upload(
     mut form: Multipart,
 ) -> AppResult<impl IntoResponse> {
     let mut created = Vec::new();
-    while let Some(field) = form
-        .next_field()
-        .await
-        .map_err(|e| AppError::BadRequest(format!("bad upload: {e}")))?
-    {
+    while let Some(field) = form.next_field().await.map_err(upload_error)? {
         let Some(name) = field.file_name().map(str::to_string) else {
             continue;
         };
         let content_type = field.content_type().map(str::to_string);
-        let bytes = field
-            .bytes()
-            .await
-            .map_err(|e| AppError::BadRequest(format!("bad upload: {e}")))?
-            .to_vec();
+        let bytes = field.bytes().await.map_err(upload_error)?.to_vec();
         let content = Content::File {
             content_type,
             bytes,
@@ -675,6 +669,40 @@ async fn get_form(
 #[derive(Deserialize)]
 struct FormLink {
     form_schema: Uuid,
+}
+
+#[derive(Deserialize)]
+struct TypeChange {
+    #[serde(rename = "type")]
+    ty: String,
+}
+
+/// Changes an object's type.
+async fn put_type(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<TypeChange>,
+) -> AppResult<StatusCode> {
+    tree::set_type(&s.db, &who, id, &b.ty).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Limits the browser checks before it sends anything.
+async fn limits() -> Json<serde_json::Value> {
+    Json(json!({ "max_upload": MAX_UPLOAD }))
+}
+
+/// Explains a failed upload; a body over the limit gets its own message.
+fn upload_error(e: axum::extract::multipart::MultipartError) -> AppError {
+    if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        AppError::TooLarge(format!(
+            "the upload is too large: at most {} MiB can be uploaded at once",
+            MAX_UPLOAD / (1024 * 1024)
+        ))
+    } else {
+        AppError::BadRequest(format!("the upload failed: {}", e.body_text()))
+    }
 }
 
 /// Links a filled form to its form definition.

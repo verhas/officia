@@ -92,6 +92,7 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 dialog{border:0;border-radius:12px;padding:20px;background:var(--panel);color:var(--ink);width:min(520px,calc(100vw - 32px));box-shadow:0 20px 60px #0008}
 dialog::backdrop{background:#0b1f4b99}
 dialog h2{font-size:20px;margin-bottom:12px}
+[hidden]{display:none!important}
 dialog label{display:grid;gap:4px;margin:10px 0;font-size:14px;font-weight:600}
 dialog input,dialog select,dialog textarea{border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:15px;font-weight:400;background:var(--panel);width:100%}
 dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:13px;resize:vertical}
@@ -211,7 +212,9 @@ const saveOpen=()=>{try{localStorage.setItem(OPEN_KEY,JSON.stringify([...S.open]
 async function api(method,path,body){
   const form=body instanceof FormData;
   const has=body!==undefined&&body!==null,headers=has&&!form?{'content-type':'application/json'}:{};if(S.user)headers['x-officia-user']=S.user;
-  const r=await fetch('/api'+path,{method,headers,body:form?body:has?JSON.stringify(body):undefined});
+  let r;try{r=await fetch('/api'+path,{method,headers,body:form?body:has?JSON.stringify(body):undefined})}
+  catch(e){throw new Error(form?'The upload was cut off: the server closed the connection. The file may be too large.':'The server cannot be reached.')}
+  if(r.status===413&&!(await r.clone().text()).startsWith('{'))throw new Error('The upload is too large for the server.');
   if(r.status===204)return null;
   const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
   if(!r.ok)throw new Error(d?.error||t||r.statusText);
@@ -349,7 +352,7 @@ async function renderInfo(){
   if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}</dl>
-  ${openButtons(it)}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
+  ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
   if(it.kind==='principal')api('GET',`/groups/${it.object_id}`).then(g=>{if(token===S.infoToken)$('#grpv').outerHTML=membersList(g)},e=>{if(token===S.infoToken)$('#grpv').textContent=e.message});
   if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces,aclColumns(a.aces,a.object_types))},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
   try{
@@ -362,8 +365,24 @@ $('#info').addEventListener('click',e=>{
   const a=e.target.closest('[data-act]');if(!a)return;
   if(a.dataset.act==='acl')return changeAcl(a.dataset.target,a.dataset.id,a.dataset.cur);
   if(a.dataset.act==='opn'){const it=selected().items[0];if(it)openItem(it,+a.dataset.i);return}
-  ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree})[a.dataset.act]?.();
+  ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree,chtype:()=>changeType(selected().items[0])})[a.dataset.act]?.();
 });
+const KIND_TYPES={text:['note','workflow-definition'],file:['file'],blob:['file'],form:['form-definition','form-data','workflow-instance']};
+const BUILTIN_ONLY=['acl','group','role'];
+async function changeType(it){
+  if(!it)return;
+  try{if(!S.types)S.types=await api('GET','/types')}catch(e){return fail(e)}
+  const ok=S.types.filter(t=>!BUILTIN_ONLY.includes(t.name)&&(!t.builtin||(KIND_TYPES[it.kind]||[]).includes(t.name)));
+  let defs=[];if(it.kind==='form')defs=await api('GET','/objects?type=form-definition').catch(()=>[]);
+  const p=openDialog(`<h2>Change type</h2><label>Type of “${esc(it.name)}”<select name="type" id="ct">${ok.map(t=>`<option value="${t.name}"${t.name===it.object_type?' selected':''}>${esc(t.title)}</option>`).join('')}</select></label><label id="ctfl" hidden>Form definition<select name="form">${defs.map(d=>`<option value="${d.id}"${d.id===it.form_schema?' selected':''}>${esc(d.name)}</option>`).join('')}<option value=""${it.form_schema?'':' selected'}>${it.form_schema?'Keep the current form':'No form: edit as JSON'}</option></select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><p class="hint">Only types that fit how the content is stored (${esc(it.kind)}) are offered. The type decides which actions apply and how the item opens.</p>`,f=>({type:f.elements.type.value,form:f.elements.form.value}));
+  const sync=()=>{$('#ctfl').hidden=$('#ct').value!=='form-data'};$('#ct').addEventListener('change',sync);sync();
+  const v=await p;if(!v)return;
+  try{
+    if(v.type!==it.object_type)await api('PUT',`/objects/${it.object_id}/type`,{type:v.type});
+    if(v.type==='form-data'&&v.form&&v.form!==it.form_schema)await api('PUT',`/objects/${it.object_id}/form`,{form_schema:v.form});
+  }catch(e){return fail(e)}
+  toast('Type changed to '+tlabel(v.type)+'.');S.pendingSel='l:'+it.id;await refresh();
+}
 
 /* ---------- opening ----------
    A type lists its opening actions in order; each needs read or write on the
@@ -690,7 +709,7 @@ const TEMPLATES={note:'','workflow-definition':'def on_submit(data):\n    pass\n
 async function newItem(){
   const names=[...new Set([...Object.keys(TEMPLATES),...(S.types||[]).map(t=>t.name).filter(t=>t!=='file')])];
   const opts=names.map(t=>`<option value="${esc(t)}">${esc(tlabel(t))}</option>`).join('');
-  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden>Form it fills in<select name="form" id="nf"></select></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
+  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden>Form definition<select name="form" id="nf"></select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
     const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='workflow-definition';
     if(!name)throw new Error('A name cannot be empty.');
     if(type==='acl')return{type,name,kind:'acl',content:[]};
@@ -721,6 +740,10 @@ async function newItem(){
 }
 async function upload(target,files){
   if(!files.length)return;
+  if(!S.limits)S.limits=await api('GET','/limits').catch(()=>({}));
+  const max=S.limits.max_upload,big=max?files.filter(f=>f.size>max):[],tot=files.reduce((a,f)=>a+f.size,0);
+  if(big.length)return toast(`${big.map(f=>`“${f.name}” is ${size(f.size)}`).join(', ')}: files can be at most ${size(max)}. Nothing was uploaded.`,true);
+  if(max&&tot>max)return toast(`These files are ${size(tot)} together; at most ${size(max)} can be uploaded at once. Upload them in smaller batches.`,true);
   const fd=new FormData();for(const f of files)fd.append('file',f,f.name);
   await act(()=>api('POST',`/nodes/${target}/upload`,fd),r=>`Uploaded ${r.length} file${r.length===1?'':'s'}.`);
 }

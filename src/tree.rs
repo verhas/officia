@@ -677,6 +677,51 @@ pub async fn set_form_schema(db: &PgPool, who: &Actor, id: Uuid, schema: Uuid) -
     Ok(())
 }
 
+/// The storage kind a built-in type needs; custom types fit any kind of
+/// content except policies and principals.
+fn kinds_for(ty: &str) -> &'static [&'static str] {
+    match ty {
+        "note" | "workflow-definition" => &["text"],
+        "file" => &["file", "blob"],
+        "form-definition" | "form-data" | "workflow-instance" => &["form"],
+        "acl" => &["acl"],
+        "group" | "role" => &["principal"],
+        _ => &["text", "file", "blob", "form"],
+    }
+}
+
+/// Changes the type of an object. Needs write on the object. The new type
+/// must fit how the content is stored: a note stays text, a filled form stays
+/// form data. Policies, groups and roles keep their types.
+pub async fn set_type(db: &PgPool, who: &Actor, id: Uuid, ty: &str) -> AppResult<()> {
+    need(&object_rights(db, who, id).await?, WRITE, "change this")?;
+    crate::types::need_type(db, ty).await?;
+    let (kind, old): (String, String) =
+        sqlx::query_as("select kind::text, type from objects where id = $1")
+            .bind(id)
+            .fetch_one(db)
+            .await?;
+    if old == ty {
+        return Ok(());
+    }
+    if matches!(kind.as_str(), "acl" | "principal") {
+        return Err(AppError::BadRequest(
+            "access policies, groups and roles cannot change their type".into(),
+        ));
+    }
+    if !kinds_for(ty).contains(&kind.as_str()) {
+        return Err(AppError::BadRequest(format!(
+            "a {kind} object cannot have the type {ty}"
+        )));
+    }
+    sqlx::query("update objects set type = $2, updated_at = now() where id = $1")
+        .bind(id)
+        .bind(ty)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// The form definition a filled form fills in. Reading the data is enough:
 /// whoever may see the answers may see the questions.
 pub async fn form_of(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<serde_json::Value> {
@@ -1710,5 +1755,51 @@ mod tests {
             set_form_schema(&db, &anna, acme.object_id, f.object_id).await,
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn objects_change_type(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let root = tree_root(&db, &admin, "Company").await;
+        let n = note(&db, root, "Memo").await;
+        crate::types::create_type(
+            &db,
+            &admin,
+            &crate::types::TypeIn {
+                name: Some("minutes".into()),
+                title: Some("Minutes".into()),
+                description: None,
+                actions: None,
+                openers: None,
+            },
+        )
+        .await
+        .unwrap();
+        set_type(&db, &admin, n.object_id, "minutes").await.unwrap();
+        let ty: String = sqlx::query_scalar("select type from objects where id = $1")
+            .bind(n.object_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(ty, "minutes");
+        // Text cannot become form data, unknown types are refused, and a
+        // policy keeps its type.
+        assert!(matches!(
+            set_type(&db, &admin, n.object_id, "form-data").await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(set_type(&db, &admin, n.object_id, "nope").await.is_err());
+        let acl: Uuid = sqlx::query_scalar("select id from objects where kind = 'acl' limit 1")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(matches!(
+            set_type(&db, &admin, acl, "note").await,
+            Err(AppError::BadRequest(_))
+        ));
+        // Changing a type needs write.
+        let anna = as_user(&db, "anna").await;
+        assert!(set_type(&db, &anna, n.object_id, "note").await.is_err());
     }
 }

@@ -15,6 +15,8 @@ pub enum AppError {
     Unauthorized(String),
     /// The user can see the thing but may not do this to it.
     Forbidden(String),
+    /// The request body is over a size limit.
+    TooLarge(String),
     Internal(anyhow::Error),
 }
 
@@ -27,7 +29,8 @@ impl std::fmt::Display for AppError {
             | AppError::BadRequest(m)
             | AppError::Conflict(m)
             | AppError::Unauthorized(m)
-            | AppError::Forbidden(m) => f.write_str(m),
+            | AppError::Forbidden(m)
+            | AppError::TooLarge(m) => f.write_str(m),
             AppError::Internal(e) => write!(f, "{e:#}"),
         }
     }
@@ -79,6 +82,7 @@ impl IntoResponse for AppError {
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             AppError::Forbidden(_) => StatusCode::FORBIDDEN,
+            AppError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::Internal(e) => {
                 tracing::error!("internal error: {e:#}");
                 StatusCode::INTERNAL_SERVER_ERROR
