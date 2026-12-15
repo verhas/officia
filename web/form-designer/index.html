@@ -255,6 +255,7 @@ const PEOPLE={groups:null,users:new Map(),failed:''};
 /* Person-like fields store users; a role field also gives them a role on the object. */
 const PK=k=>['person','people','role','roles'].includes(k),MANY=k=>k==='people'||k==='roles',ROLEK=k=>k==='role'||k==='roles';
 const roleKey=id=>PEOPLE.groups?.find(x=>x.id===id)?.role_key||'';
+const roleByKey=k=>(PEOPLE.groups||[]).find(x=>x.kind==='role'&&x.role_key===k);
 const ROLES=()=>(PEOPLE.groups||[]).filter(x=>x.kind==='role'&&x.role_key!=='owner');
 const papi=async path=>{const u=localStorage.getItem('officia.user'),h={};if(u)h['x-officia-user']=u;const r=await fetch('/api'+path,{headers:h});const t=await r.text();let d=null;try{d=JSON.parse(t)}catch(e){}if(!r.ok)throw new Error(d?.error||t||r.statusText);return d};
 function loadGroups(){if(PEOPLE.groups||PEOPLE.loading)return;PEOPLE.loading=true;papi('/principals').then(p=>{PEOPLE.groups=p.filter(x=>x.kind!=='user')},e=>{PEOPLE.failed=e.message;PEOPLE.groups=[]}).finally(()=>{PEOPLE.loading=false;after(true)})}
@@ -276,7 +277,7 @@ function mk(kind,label,extra={}){
   if(kind==='money')f.currency='EUR';
   if(kind==='number')f.decimals='2';
   if(kind==='attachment')f.objTypes=['file'];
-  if(PK(kind))f.group=EVERYONE;if(ROLEK(kind)){f.role='';loadGroups()}
+  if(PK(kind))f.group=EVERYONE;if(ROLEK(kind))loadGroups();
   if(kind==='group'||kind==='table')f.children=[];
   return Object.assign(f,extra);
 }
@@ -351,7 +352,7 @@ function problems(f){
   if(f.pattern){try{new RegExp(f.pattern,'u')}catch(e){p.push('The custom pattern is not a valid regular expression.')}}
   if(f.kind==='attachment'&&!f.objTypes.length)p.push('Allow at least one kind of object.');
   if(PK(f.kind)&&PEOPLE.groups&&!PEOPLE.failed&&!groupName(f.group))p.push('The group to pick from no longer exists. Choose another.');
-  if(ROLEK(f.kind)&&PEOPLE.groups&&!PEOPLE.failed&&!roleKey(f.role))p.push('Choose the role this field gives.');
+  if(ROLEK(f.kind)&&PEOPLE.groups&&!PEOPLE.failed&&!roleByKey(f.key))p.push(`No role is called “${f.key}” yet, so no access policy can name it. An administrator adds it in the People tree, under Roles.`);
   if(f.key==='owner')p.push('The key “owner” is reserved: every object has an owner already.');
   return p;
 }
@@ -381,8 +382,8 @@ function fieldSchema(f){
     case 'datetime':s.type='string';s.format='date-time';break;
     case 'choice':s.type='string';s.oneOf=choices();ui.widget=f.widget;break;
     case 'multi':s.type='array';s.items={type:'string',oneOf:choices()};s.uniqueItems=true;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='checkboxes';break;
-    case 'role':s.type='string';s.format='x-user-ref';s['x-group']=f.group;s['x-role']=f.role;ui.widget='role';break;
-    case 'roles':s.type='array';s.items={type:'string',format:'x-user-ref'};s.uniqueItems=true;s['x-group']=f.group;s['x-role']=f.role;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='roles';break;
+    case 'role':s.type='string';s.format='x-user-ref';s['x-group']=f.group;ui.widget='role';break;
+    case 'roles':s.type='array';s.items={type:'string',format:'x-user-ref'};s.uniqueItems=true;s['x-group']=f.group;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='roles';break;
     case 'person':s.type='string';s.format='x-user-ref';s['x-group']=f.group;ui.widget='person';break;
     case 'people':s.type='array';s.items={type:'string',format:'x-user-ref'};s.uniqueItems=true;s['x-group']=f.group;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='people';break;
     case 'attachment':s.type='string';s.format='x-object-ref';s['x-object-types']=[...f.objTypes];ui.widget='attachment';break;
@@ -423,7 +424,7 @@ function fieldFrom(key,p,req){
   if(kind==='money')f.currency=ui.currency||'EUR';
   if(kind==='attachment')f.objTypes=p['x-object-types']||['file'];
   if(PK(kind))f.group=p['x-group']||EVERYONE;
-  if(ROLEK(kind)){f.role=p['x-role']||'';loadGroups()}
+  if(ROLEK(kind))loadGroups();
   if(kind==='group'){f.repeat=p.type==='array';f.children=fieldsFrom(f.repeat?it:p)}
   if(kind==='table')f.children=fieldsFrom(it);
   if(p.default!==undefined)f.def=kind==='boolean'?!!p.default:String(p.default);
@@ -447,7 +448,7 @@ function mock(f){
     case 'datetime':return`<div class="mock">${ph||'yyyy-mm-dd hh:mm'}</div>`;
     case 'person':loadGroups();return`<div class="mock">👤${VS} Choose one person from ${esc(groupName(f.group)||'…')} ▾</div>`;
     case 'people':loadGroups();return`<div class="mock">👥${VS} Choose people from ${esc(groupName(f.group)||'…')}</div>`;
-    case 'role':case 'roles':loadGroups();return`<div class="mock">🎭${VS} ${f.kind==='role'?'Choose one person':'Choose people'} from ${esc(groupName(f.group)||'…')}: they get the role ${esc(PEOPLE.groups?.find(x=>x.id===f.role)?.name||'…')}</div>`;
+    case 'role':case 'roles':loadGroups();return`<div class="mock">🎭${VS} ${f.kind==='role'?'Choose one person':'Choose people'} from ${esc(groupName(f.group)||'…')}: they get the role “${esc(f.key)}”</div>`;
     case 'attachment':return`<div class="mock">⎘${VS} Choose ${f.objTypes.map(t=>OBJT.find(o=>o[0]===t)[1].toLowerCase()).join(' or ')||'object'}…</div>`;
     case 'group':return f.repeat?`<p class="help">Repeats ${rng(f)}</p>`:'';
     case 'table':return num(f.minItems)!==undefined||num(f.maxItems)!==undefined?`<p class="help">Rows: ${rng(f).replace(' times','').replace(' time','')}</p>`:'';
@@ -508,8 +509,8 @@ function renderSpec(){
   if(k==='table')h+=`<div class="sec"><h3>Rows</h3><div class="row2">${nump('minItems','At least',f.minItems)}${nump('maxItems','At most',f.maxItems)}</div></div>`;
   if(k==='attachment')h+=`<div class="sec"><h3>What can be attached</h3>${OBJT.map(([t,l])=>`<label class="chk"><input type="checkbox" id="pp_ot_${t}" data-objt="${t}" ${f.objTypes.includes(t)?'checked':''}><span>${l}</span></label>`).join('')}<p class="help">The form stores a reference to an object already in the system.</p></div>`;
   if(k==='boolean')h+=`<div class="sec"><h3>Starting value</h3>${chk('def','Ticked when the form opens',f.def)}</div>`;
-  if(ROLEK(k)){loadGroups();const rs=ROLES(),cur=rs.some(x=>x.id===f.role)?[]:[[f.role,f.role?'(missing role)':'Choose a role…']];
-    h+=`<div class="sec"><h3>Role</h3>`+(PEOPLE.groups?selp('role','The people chosen get the role',f.role,[...cur,...rs.map(x=>[x.id,x.name])]):'<p class="help">Loading the roles…</p>')+`<p class="help">The field key is the role's key${roleKey(f.role)?`: <code>${esc(roleKey(f.role))}</code>`:''}. Access policy entries for the role give their rights, on this object, to whoever the form names here. Roles are made in the People tree.</p></div>`}
+  if(ROLEK(k)){loadGroups();const m=roleByKey(f.key),rs=ROLES();
+    h+=`<div class="sec"><h3>Role</h3>${inp('key','Role name (the field key)',f.key,'spellcheck="false" autocapitalize="off"')}<p class="help">The people chosen here have the role <b>${esc(f.key)}</b> on the filled form. ${m?`It is the role <b>${esc(m.name)}</b>: access policy entries for it give their rights to these people, on this object.`:'No role has this name yet. An administrator adds it in the People tree, under Roles, so access policies can name it.'}</p>${rs.length?selp('pickrole','Or use an existing role',m?.id||'',[['',m?'':'Choose…'],...rs.map(x=>[x.id,`${x.name} (${x.role_key})`])]):''}</div>`}
   if(PK(k)){
     loadGroups();
     const gs=PEOPLE.groups||[],cur=gs.some(x=>x.id===f.group)?[]:[[f.group,groupName(f.group)||'(missing group)']];
@@ -521,7 +522,7 @@ function renderSpec(){
     const t={date:'date',datetime:'datetime-local'}[k]||'text';
     h+=`<div class="sec"><h3>Starting value</h3>`+(k==='choice'?selp('def','Pre-selected option',f.def||'',[['','None'],...f.options.map(o=>[o.v,o.l])]):inp('def','Value when the form opens',f.def,`type="${t}"`))+'</div>';
   }
-  h+=`<details><summary>Developer details</summary>${inp('key','Key (property name)',f.key,'spellcheck="false" autocapitalize="off"'+(ROLEK(k)?' readonly':''))}<p class="help">${ROLEK(k)?'Set by the role and locked: the key is how the role finds the people named here. To change it, choose another role, or rename the role in the People tree (administrators).':'Used in the saved data and in Starlark scripts. Follows the label until you change it here.'}</p></details>`;
+  if(!ROLEK(k))h+=`<details><summary>Developer details</summary>${inp('key','Key (property name)',f.key,'spellcheck="false" autocapitalize="off"')}<p class="help">Used in the saved data and in Starlark scripts. Follows the label until you change it here.</p></details>`;
   h+=`<div class="warns" id="warns">${problems(f).map(p=>`<div>${esc(p)}</div>`).join('')}</div>`;
   sp.innerHTML=h;
 }
@@ -574,19 +575,19 @@ spec.addEventListener('input',e=>{
   if(el.dataset.optv!==undefined){commit('optv'+sel+el.dataset.optv);f.options[+el.dataset.optv].v=el.value.trim();refreshWarn();after(false);return}
   if(el.dataset.objt){commit();const t=el.dataset.objt;f.objTypes=el.checked?[...f.objTypes,t]:f.objTypes.filter(x=>x!==t);refreshWarn();after(false);return}
   const p=el.dataset.prop;if(!p)return;
-  if(p==='kind'){if(el.value==='table'&&f.children.some(c=>c.children)){toast('Move the inner sections or tables out first: a table can only hold simple fields.');el.value=k0(f);return}commit();const n=mk(el.value,f.label);for(const k of ['id','label','key','help','required','placeholder','children','minItems','maxItems','group','role'])if(f[k]!==undefined)n[k]=f[k];if(f.kind==='table'&&n.kind==='group')n.repeat=true;if(f.options&&n.options)n.options=f.options;r.list[r.list.indexOf(f)]=n;after(true);return}
+  if(p==='kind'){if(el.value==='table'&&f.children.some(c=>c.children)){toast('Move the inner sections or tables out first: a table can only hold simple fields.');el.value=k0(f);return}commit();const n=mk(el.value,f.label);for(const k of ['id','label','key','help','required','placeholder','children','minItems','maxItems','group'])if(f[k]!==undefined)n[k]=f[k];if(f.kind==='table'&&n.kind==='group')n.repeat=true;if(f.options&&n.options)n.options=f.options;r.list[r.list.indexOf(f)]=n;after(true);return}
   if(p==='preset'){commit();if(el.value==='custom'){f._custom=true}else{f._custom=false;f.pattern=el.value}renderSpec();after(false);return}
-  if(p==='role'){commit();f.role=el.value;const k=roleKey(f.role);if(k){f.key=k;const ki=$('#pp_key');if(ki)ki.value=k}renderSpec();after(true);return}
+  if(p==='pickrole'){const k=roleKey(el.value);if(!k)return;commit();f.key=uniqueKey(k,r.list,f);f.keyLocked=true;renderSpec();after(true);return}
   if(p==='widget'||p==='decimals'||p==='required'||p==='repeat'){commit();f[p]=el.type==='checkbox'?el.checked:el.value;after(true);return}
   commit(p+sel);
   if(el.type==='checkbox')f[p]=el.checked;
   else if(p==='key'){f.key=el.value;f.keyLocked=true}
-  else if(p==='label'){f.label=el.value;if(!f.keyLocked&&!ROLEK(f.kind)){f.key=uniqueKey(slug(el.value),r.list,f);const k=$('#pp_key');if(k)k.value=f.key}}
+  else if(p==='label'){f.label=el.value;if(!f.keyLocked){f.key=uniqueKey(slug(el.value),r.list,f);const k=$('#pp_key');if(k)k.value=f.key}}
   else if(p==='currency')f.currency=el.value.toUpperCase();
   else f[p]=el.value;
   refreshWarn();after(false);
 });
-spec.addEventListener('change',e=>{const el=e.target;if(el.dataset.prop==='key'){const r=find(sel);if(r){r.f.key=uniqueKey(slug(el.value),r.list,r.f);el.value=r.f.key;after(false)}}});
+spec.addEventListener('change',e=>{const el=e.target;if(el.dataset.prop==='key'){const r=find(sel);if(r){r.f.key=uniqueKey(slug(el.value),r.list,r.f);el.value=r.f.key;after(ROLEK(r.f.kind))}}});
 spec.addEventListener('click',e=>{
   const a=e.target.closest('[data-act]');if(!a)return;const act=a.dataset.act;
   if(act==='close'){sheetOpen=false;renderSpec();return}

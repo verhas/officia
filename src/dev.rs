@@ -232,7 +232,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         "title": "Offer", "type": "object",
         "properties": {
             "customer": { "title": "Customer", "type": "string" },
-            "approver": { "title": "Approver", "type": "string", "format": "x-user-ref", "x-role": approver.to_string(), "x-group": managers.to_string(), "x-ui": { "widget": "role" } },
+            "approver": { "title": "Approver", "type": "string", "format": "x-user-ref", "x-group": managers.to_string(), "x-ui": { "widget": "role" } },
             "total": { "title": "Total", "type": "number", "multipleOf": 0.01, "x-ui": { "widget": "money", "currency": "EUR" } }
         },
         "required": ["customer"], "x-order": ["customer", "total", "approver"], "additionalProperties": false
