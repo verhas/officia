@@ -246,13 +246,13 @@ says why: the type is not defined, it has no opening actions, none fits, or the
 user lacks the rights. The built-in types come with opening actions;
 `PUT /api/types/{name}` with `openers` changes them.
 
-A filled form names the form definition it fills in with `form_schema`.
 An object's type can be changed later with `PUT /api/objects/{id}/type`
 (*Change type…* in the browser). It needs write, and the type must fit how
 the content is stored: text can be a note or a workflow, form data a form
 definition, filled form or workflow run, and custom types fit any content.
 Policies, groups and roles keep their types.
 
+A filled form names the form definition it fills in with `form_schema`.
 `PUT /api/objects/{id}/form` `{form_schema}` sets it; it needs write on the
 data and read on the definition, which must have the type `form-definition`.
 `GET /api/objects/{id}/form` serves that definition to whoever may read the
