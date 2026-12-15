@@ -290,6 +290,17 @@ controls, to whoever has the role on that object. The `can_obj!` and
 have no roles. Adding members to a role is refused (OF008), and the migration
 turned roles that had members into groups.
 
+### The inbox
+
+The inbox (`inbox_notices`) keeps an entry per hand over and per owner set by
+an administrator. Entries stay until the user removes them
+(`DELETE /api/inbox/{id}`); removing one never touches the object. Once the
+user owns the object, `POST /api/inbox/{id}/move` `{node_id}` files it: the
+object leaves every folder it was in and is placed in that folder, under the
+folder's policy. It needs write on the folder. This is how what was handed
+over from Sales reaches Finance without either department making a shared
+folder.
+
 ### Users and principals
 
 A user is a principal with the same id. Triggers keep them in step: adding or

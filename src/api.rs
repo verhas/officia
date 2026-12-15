@@ -69,6 +69,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/users/{id}", axum::routing::delete(delete_user))
         .route("/api/users/{id}/password", axum::routing::put(set_password))
         .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
+        .route("/api/inbox/{id}/move", post(move_from_inbox))
         .route("/api/limits", get(limits))
         .route("/api/objects/{id}/placements", get(placements))
         .route("/api/me", get(me))
@@ -748,6 +749,23 @@ async fn put_owner(
 ) -> AppResult<StatusCode> {
     owners::set_owner(&s.db, &who, id, b.user_id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct MoveTarget {
+    node_id: Uuid,
+}
+
+/// The owner moves an object from their inbox into one of their folders.
+async fn move_from_inbox(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<MoveTarget>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        owners::move_from_inbox(&s.db, &who, id, b.node_id).await?,
+    ))
 }
 
 async fn dismiss_notice(

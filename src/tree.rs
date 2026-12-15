@@ -2009,7 +2009,10 @@ mod tests {
                 .is_err()
         );
         owners::take_over(&db, &mia, acme.object_id).await.unwrap();
-        assert!(owners::inbox(&db, &mia).await.unwrap().is_empty());
+        // The entry stays, now as something mia owns.
+        let ib = owners::inbox(&db, &mia).await.unwrap();
+        assert_eq!(ib.len(), 1);
+        assert!(ib[0].is_owner && !ib[0].pending);
         let l = leaf(&db, &mia, acme.id).await.unwrap();
         assert_eq!(l.owner_name.as_deref(), Some("mia"));
         assert!(has(&l.object_rights, "hand-over"));
@@ -2028,12 +2031,41 @@ mod tests {
             .unwrap();
         // The new owner finds it in their inbox, as a notice to dismiss.
         let ib = owners::inbox(&db, &mia).await.unwrap();
-        assert_eq!(ib.len(), 1);
+        assert_eq!(ib.len(), 2);
         assert_eq!(ib[0].task, "owner-set");
-        owners::dismiss(&db, &mia, ib[0].notice_id.unwrap())
+        // Removing an entry leaves the object alone.
+        for e in &ib {
+            owners::dismiss(&db, &mia, e.notice_id).await.unwrap();
+        }
+        assert!(owners::inbox(&db, &mia).await.unwrap().is_empty());
+        assert!(object_rights(&db, &admin, globex.object_id).await.is_ok());
+
+        // mia hands ACME back to sophie, who moves it from her inbox into a
+        // Customers folder: it leaves Sales and takes that folder's policy.
+        owners::hand_over(&db, &mia, acme.object_id, sophie.user_id.unwrap())
             .await
             .unwrap();
-        assert!(owners::inbox(&db, &mia).await.unwrap().is_empty());
+        let entry = owners::inbox(&db, &sophie).await.unwrap().remove(0);
+        assert!(matches!(
+            owners::move_from_inbox(&db, &sophie, entry.notice_id, company).await,
+            Err(AppError::Forbidden(_))
+        ));
+        owners::take_over(&db, &sophie, acme.object_id)
+            .await
+            .unwrap();
+        let customers = tree_root(&db, &sophie, "Customers").await;
+        let target = children(&db, &sophie, customers).await.unwrap().remove(0);
+        let moved = owners::move_from_inbox(&db, &sophie, entry.notice_id, target.id)
+            .await
+            .unwrap();
+        assert_eq!(moved.node_id, target.id);
+        let places: i64 = sqlx::query_scalar("select count(*) from leaves where object_id = $1")
+            .bind(acme.object_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(places, 1);
+        assert_eq!(moved.object_acl_id, Some(target.acl_id));
         // Policies, groups and roles have owners too.
         let sales_acl: Uuid =
             sqlx::query_scalar("select id from objects where kind = 'acl' and name = 'Sales team'")

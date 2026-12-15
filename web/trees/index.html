@@ -416,11 +416,18 @@ async function loadInbox(){
 /* The inbox is shown in the main pane, chosen from the top of the tree list. */
 function inboxHTML(){
   const L=S.inbox||[];
-  const show=i=>i.leaf_id?`<button type="button" class="btn" data-go="${i.node_id}" data-leaf="${i.leaf_id}">Show</button>`:'';
-  const li=i=>i.task==='owner-set'
-    ?`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${esc(i.proposed_by_name||'An administrator')} made you the owner${i.proposed_at?' · '+when(i.proposed_at):''}</span></span>${show(i)}<button type="button" class="btn pri" data-dism="${i.notice_id}">Dismiss</button></li>`
-    :`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${esc(i.proposed_by_name||'Someone')} hands it over to you${i.owner_name?`; owner now: ${esc(i.owner_name)}`:''}${i.proposed_at?' · '+when(i.proposed_at):''}</span>${i.can_take?'':'<br><span class="hint">You no longer have the right to accept ownership of it.</span>'}</span>${show(i)}<button type="button" class="btn" data-decl="${i.object_id}">Decline</button><button type="button" class="btn pri" data-take="${i.object_id}"${i.can_take?'':' disabled'}>Take over</button></li>`;
-  return L.length?`<ul class="inbox" style="padding:0 14px">${L.map(li).join('')}</ul>`:'<div class="empty">Nothing is waiting for you.</div>';
+  const li=i=>{
+    const by=esc(i.by_name||'Someone'),own=i.owner_name?esc(i.owner_name):'nobody';
+    const what=i.task==='owner-set'?(i.is_owner?`${by} made you the owner`:`${by} made you the owner; the owner is now ${own}`)
+      :i.pending?`${by} hands it over to you`:i.is_owner?`${by} handed it over; you own it`:`${by} wanted to hand it over; the owner is ${own}`;
+    const b=[];
+    if(i.pending){b.push(`<button type="button" class="btn" data-decl="${i.object_id}">Decline</button>`,`<button type="button" class="btn pri" data-take="${i.object_id}"${i.can_take?'':' disabled title="You no longer have the right to accept ownership"'}>Take over</button>`)}
+    if(i.is_owner)b.push(`<button type="button" class="btn${i.pending?'':' pri'}" data-mv="${i.notice_id}" title="Put it into one of your folders; it leaves its other folders and takes the new folder's access policy">Move to folder…</button>`);
+    if(i.leaf_id)b.push(`<button type="button" class="btn" data-go="${i.node_id}" data-leaf="${i.leaf_id}">Show</button>`);
+    b.push(`<button type="button" class="btn" data-dism="${i.notice_id}" title="Only takes it out of your inbox; the object itself stays">Remove from inbox</button>`);
+    return`<li><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${what} · ${when(i.created_at)}</span>${i.pending&&!i.can_take?'<br><span class="hint">You no longer have the right to accept ownership of it.</span>':''}${!i.leaf_id&&i.is_owner?'<br><span class="hint">It is in no folder you can see. Move it to one of yours.</span>':''}</span>${b.join('')}</li>`;
+  };
+  return (L.length?`<ul class="inbox" style="padding:0 14px">${L.map(li).join('')}</ul>`:'<div class="empty">Nothing is waiting for you.</div>')+'<p class="hint" style="padding:8px 14px">Entries stay until you remove them. Removing an entry only takes it out of your inbox: the object itself is not deleted.</p>';
 }
 async function showInbox(){
   S.view='inbox';S.sel.clear();if(location.hash!=='#inbox')history.replaceState(null,'','#inbox');
@@ -428,8 +435,11 @@ async function showInbox(){
 }
 $('#list').addEventListener('click',async e=>{
   if(S.view!=='inbox')return;
-  const t=e.target.closest('[data-take],[data-decl],[data-go],[data-dism]');if(!t)return;e.preventDefault();e.stopPropagation();
+  const t=e.target.closest('[data-take],[data-decl],[data-go],[data-dism],[data-mv]');if(!t)return;e.preventDefault();e.stopPropagation();
   if(t.dataset.go){S.pendingSel='l:'+t.dataset.leaf;return navigate(t.dataset.go)}
+  if(t.dataset.mv){const dest=await pick('Move to folder…','Move here',null,'It leaves its other folders and takes this folder\'s access policy. You need write on the folder.');if(!dest)return;
+    let l;try{l=await api('POST',`/inbox/${t.dataset.mv}/move`,{node_id:dest})}catch(x){return fail(x)}
+    toast('Moved.');S.pendingSel='l:'+l.id;await refresh();return navigate(dest)}
   try{
     if(t.dataset.dism)await api('DELETE',`/inbox/${t.dataset.dism}`);
     else if(t.dataset.take){await api('POST',`/objects/${t.dataset.take}/takeover`);toast('You are now the owner.')}

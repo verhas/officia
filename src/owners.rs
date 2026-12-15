@@ -86,14 +86,32 @@ pub async fn hand_over(db: &PgPool, who: &Actor, id: Uuid, to: Uuid) -> AppResul
             "that user may not accept ownership of this, or owns it already".into(),
         ));
     }
+    let mut tx = db.begin().await?;
     sqlx::query(
         "update objects set proposed_owner = $2, proposed_by = $3, proposed_at = now() where id = $1",
     )
     .bind(id)
     .bind(to)
     .bind(who.user_id)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
+    // The entry stays in their inbox until they remove it.
+    sqlx::query(
+        "delete from inbox_notices where user_id = $1 and object_id = $2 and kind = 'handover'",
+    )
+    .bind(to)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "insert into inbox_notices (user_id, object_id, kind, by_user) values ($1, $2, 'handover', $3)",
+    )
+    .bind(to)
+    .bind(id)
+    .bind(who.user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -200,7 +218,7 @@ pub async fn set_owner(db: &PgPool, who: &Actor, id: Uuid, owner: Uuid) -> AppRe
     Ok(())
 }
 
-/// Removes a notice from the actor's inbox.
+/// Removes an entry from the actor's inbox. The object is not touched.
 pub async fn dismiss(db: &PgPool, who: &Actor, notice: Uuid) -> AppResult<()> {
     let n = sqlx::query("delete from inbox_notices where id = $1 and user_id = $2")
         .bind(notice)
@@ -213,51 +231,46 @@ pub async fn dismiss(db: &PgPool, who: &Actor, notice: Uuid) -> AppResult<()> {
     Ok(())
 }
 
-/// Something in a user's inbox: an object waiting for them to act.
+/// An entry in a user's inbox. Entries stay until the user removes them;
+/// removing one never touches the object.
 #[derive(Debug, Serialize, FromRow)]
 pub struct InboxItem {
-    /// For notices: the id to dismiss it with.
-    pub notice_id: Option<Uuid>,
+    /// The entry's id, to remove it or to move the object with.
+    pub notice_id: Uuid,
     pub object_id: Uuid,
     pub name: String,
     pub object_type: String,
-    /// What is waiting: "take-over", or the notice "owner-set".
+    /// Why it is here: "handover" or "owner-set".
     pub task: String,
     pub owner_name: Option<String>,
-    /// Who proposed the hand over, or set the owner.
-    pub proposed_by_name: Option<String>,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub proposed_at: Option<OffsetDateTime>,
-    /// Whether the user may still accept ownership.
+    /// Whether the user owns the object now.
+    pub is_owner: bool,
+    /// Whether the hand over to the user still waits for them.
+    pub pending: bool,
+    /// Who handed it over, or set the owner.
+    pub by_name: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    /// Whether the user may accept ownership now.
     pub can_take: bool,
     /// A place where the user can see the object, to go to it.
     pub node_id: Option<Uuid>,
     pub leaf_id: Option<Uuid>,
 }
 
-/// The objects waiting for the actor: hand overs proposed to them.
+/// The actor's inbox, newest first.
 pub async fn inbox(db: &PgPool, who: &Actor) -> AppResult<Vec<InboxItem>> {
     let Some(me) = who.user_id else {
         return Ok(Vec::new());
     };
     Ok(sqlx::query_as(concat!(
-        "select null::uuid as notice_id, o.id as object_id, o.name, o.type as object_type, 'take-over' as task, \
+        "select i.id as notice_id, o.id as object_id, o.name, o.type as object_type, i.kind as task, \
          (select username from users where id = o.owner_id) as owner_name, \
-         (select username from users where id = o.proposed_by) as proposed_by_name, \
-         o.proposed_at, ",
+         coalesce(o.owner_id = $1, false) as is_owner, \
+         coalesce(o.proposed_owner = $1, false) as pending, \
+         (select username from users where id = i.by_user) as by_name, i.created_at, ",
         can_obj!("o.acl_id", "accept-ownership", "$2", "o"),
         " as can_take, pl.node_id, pl.leaf_id \
-         from objects o left join lateral (select l.node_id, l.id as leaf_id from leaves l \
-           join nodes n on n.id = l.node_id where l.object_id = o.id and ",
-        can!("l.acl_id", "read", "$2"),
-        " and ",
-        can!("n.acl_id", "read", "$2"),
-        " limit 1) pl on true \
-         where o.proposed_owner = $1 \
-         union all \
-         select i.id, o.id, o.name, o.type, i.kind, \
-         (select username from users where id = o.owner_id), \
-         (select username from users where id = i.by_user), i.created_at, false, pl.node_id, pl.leaf_id \
          from inbox_notices i join objects o on o.id = i.object_id \
          left join lateral (select l.node_id, l.id as leaf_id from leaves l \
            join nodes n on n.id = l.node_id where l.object_id = o.id and ",
@@ -265,11 +278,61 @@ pub async fn inbox(db: &PgPool, who: &Actor) -> AppResult<Vec<InboxItem>> {
         " and ",
         can!("n.acl_id", "read", "$2"),
         " limit 1) pl on true \
-         where i.user_id = $1 \
-         order by proposed_at desc nulls last"
+         where i.user_id = $1 order by i.created_at desc"
     ))
     .bind(me)
     .bind(who.p())
     .fetch_all(db)
     .await?)
+}
+
+/// Moves an object from the inbox into a folder: the owner files what was
+/// handed to them. The object leaves its other folders and takes the policy
+/// of the new one, so it is where its owner keeps it, under that folder's
+/// rules. Needs the inbox entry, ownership, and write on the folder.
+pub async fn move_from_inbox(
+    db: &PgPool,
+    who: &Actor,
+    notice: Uuid,
+    node_id: Uuid,
+) -> AppResult<crate::tree::Leaf> {
+    let object: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+        "select o.id, o.name, o.owner_id from inbox_notices i join objects o on o.id = i.object_id \
+         where i.id = $1 and i.user_id = $2",
+    )
+    .bind(notice)
+    .bind(who.user_id)
+    .fetch_optional(db)
+    .await?;
+    let Some((object_id, name, owner)) = object else {
+        return Err(AppError::NotFound("no such inbox entry".into()));
+    };
+    if owner.is_none() || owner != who.user_id {
+        return Err(AppError::Forbidden(
+            "only the owner moves it; take it over first".into(),
+        ));
+    }
+    let n = crate::tree::node(db, who, node_id).await?;
+    need(&n.rights, "write", "put things into this folder")?;
+    let mut tx = db.begin().await?;
+    sqlx::query("delete from leaves where object_id = $1")
+        .bind(object_id)
+        .execute(&mut *tx)
+        .await?;
+    let leaf_id: Uuid = sqlx::query_scalar(
+        "insert into leaves (node_id, object_id, name, acl_id) values ($1, $2, $3, $4) returning id",
+    )
+    .bind(node_id)
+    .bind(object_id)
+    .bind(&name)
+    .bind(n.acl_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("update objects set acl_id = $2, updated_at = now() where id = $1")
+        .bind(object_id)
+        .bind(n.acl_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    crate::tree::leaf(db, who, leaf_id).await
 }
