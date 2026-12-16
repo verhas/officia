@@ -66,6 +66,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/owner", axum::routing::put(put_owner))
         .route("/api/inbox", get(inbox))
         .route("/api/log", get(activity_log))
+        .route(
+            "/api/objects/{id}/visible/{field}",
+            axum::routing::put(put_visible),
+        )
         .route("/api/log/{id}/changes", get(log_changes))
         .route("/api/users", get(list_users).post(create_user))
         .route("/api/users/{id}", axum::routing::delete(delete_user))
@@ -878,6 +882,17 @@ async fn log_changes(
     Path(id): Path<i64>,
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(crate::audit::changes(&s.db, &who, id).await?))
+}
+
+/// Shows or hides a field of a filled form; body `true` or `false`.
+async fn put_visible(
+    State(s): State<AppState>,
+    who: Actor,
+    Path((id, field)): Path<(Uuid, String)>,
+    Json(visible): Json<bool>,
+) -> AppResult<StatusCode> {
+    tree::set_field_visible(&s.db, &who, id, &field, visible).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn inbox(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {

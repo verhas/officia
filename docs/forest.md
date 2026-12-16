@@ -301,6 +301,25 @@ folder's policy. It needs write on the folder. This is how what was handed
 over from Sales reaches Finance without either department making a shared
 folder.
 
+### Hidden and tracked form fields
+
+A top-level field `X` of a form definition may have two technical companions,
+which the designer adds with *Hidden until the workflow shows it* and *Record
+who last changed it*:
+
+- `X_visible` (boolean, false until set): X is not shown when filling in or
+  viewing the form until it is true. Workflows will set it; until they exist,
+  administrators can, with `PUT /api/objects/{id}/visible/X` and body `true`
+  or `false`.
+- `X_filled_by` (string): who last changed X, written by the server on every
+  save that changes X: the user's name, or `login/user` when an administrator
+  acts in the user's name.
+
+Saving a filled form never changes either of them, nor the value of a hidden
+field, whatever the request sends: they are taken from the stored version.
+So a tracked approval was made by the user it names, even if a policy lets
+others write the form.
+
 ### Object history
 
 Before an object row changes or is deleted, a trigger copies the old row to

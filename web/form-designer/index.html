@@ -361,13 +361,20 @@ function problems(f){
   if(PK(f.kind)&&PEOPLE.groups&&!PEOPLE.failed&&!groupName(f.group))p.push('The group to pick from no longer exists. Choose another.');
   if(ROLEK(f.kind)&&PEOPLE.groups&&!PEOPLE.failed&&!roleByKey(f.key))p.push(`No role is called “${f.key}” yet, so no access policy can name it. An administrator should add it in the People tree, under Roles.`);
   if(f.key==='owner')p.push('The key “owner” is reserved: every object has an owner already.');
+  if(TECH.test(f.key))p.push('Keys ending in _visible or _filled_by are kept for the hidden and tracked fields of the field they name. Choose another key.');
   return p;
 }
 
 /* ---------- schema out ---------- */
-function objSchema(fields){
+/* Technical fields of the top level: KEY_visible (the field shows only while
+   it is true; workflows set it) and KEY_filled_by (who last changed it; the
+   server writes it). Neither is shown or edited in the form. */
+const TECH=/^(.+)_(visible|filled_by)$/;
+function objSchema(fields,top){
   const o={type:'object',properties:{}};const req=[];
-  for(const f of fields){o.properties[f.key]=fieldSchema(f);if(f.required)req.push(f.key)}
+  for(const f of fields){o.properties[f.key]=fieldSchema(f);if(f.required)req.push(f.key)
+    if(top&&f.hidden)o.properties[f.key+'_visible']={type:'boolean',default:false,title:`${f.label}: visible`,'x-technical':true};
+    if(top&&f.track)o.properties[f.key+'_filled_by']={type:'string',title:`${f.label}: last changed by`,readOnly:true,'x-technical':true}}
   if(req.length)o.required=req;o['x-order']=fields.map(f=>f.key);o.additionalProperties=false;return o;
 }
 function fieldSchema(f){
@@ -402,10 +409,12 @@ function fieldSchema(f){
   if(Object.keys(ui).length)s['x-ui']=ui;
   return s;
 }
-function toSchema(){const s={'$schema':'https://json-schema.org/draft/2020-12/schema',title:model.title};if(model.description)s.description=model.description;return Object.assign(s,objSchema(model.fields))}
+function toSchema(){const s={'$schema':'https://json-schema.org/draft/2020-12/schema',title:model.title};if(model.description)s.description=model.description;return Object.assign(s,objSchema(model.fields,true))}
 
 /* ---------- schema in ---------- */
-function fieldsFrom(o){const req=o.required||[],ord=o['x-order']||[],at=k=>{const i=ord.indexOf(k);return i<0?1e9:i};return Object.entries(o.properties||{}).sort((a,b)=>at(a[0])-at(b[0])).map(([k,p])=>fieldFrom(k,p||{},req.includes(k)))}
+function fieldsFrom(o){const req=o.required||[],ord=o['x-order']||[],at=k=>{const i=ord.indexOf(k);return i<0?1e9:i},P=o.properties||{};
+  const tech=k=>{const m=TECH.exec(k);return m&&P[m[1]]?m:null};
+  return Object.entries(P).filter(([k])=>!tech(k)).sort((a,b)=>at(a[0])-at(b[0])).map(([k,p])=>{const f=fieldFrom(k,p||{},req.includes(k));if(P[k+'_visible'])f.hidden=true;if(P[k+'_filled_by'])f.track=true;return f})}
 function fieldFrom(key,p,req){
   const ui=p['x-ui']||{},w=ui.widget,it=p.items||{};let kind;
   if(w==='textarea'||w==='money'||w==='phone'||w==='attachment')kind=w;
@@ -469,7 +478,7 @@ function cards(list,lid){
 function card(f,i,n){
   const pr=problems(f).length;
   return`<div class="card ${f.kind}${sel===f.id?' sel':''}" draggable="true" data-id="${f.id}">
-  <div class="ch"><span class="lab">${esc(f.label)||'<i>No label</i>'}${f.required?'<b aria-label="required">*</b>':''}</span><span class="tag">${kname(f)} · <code>${esc(f.key)}</code></span>${pr?`<span class="bad">${pr} to fix</span>`:''}
+  <div class="ch"><span class="lab">${esc(f.label)||'<i>No label</i>'}${f.required?'<b aria-label="required">*</b>':''}</span><span class="tag">${kname(f)} · <code>${esc(f.key)}</code>${f.hidden?' · hidden':''}${f.track?' · tracked':''}</span>${pr?`<span class="bad">${pr} to fix</span>`:''}
   <span class="tools"><button data-act="up" aria-label="Move up" ${i?'':'disabled'}>↑</button><button data-act="down" aria-label="Move down" ${i<n-1?'':'disabled'}>↓</button><button data-act="dup" aria-label="Duplicate">⧉${VS}</button><button data-act="del" aria-label="Delete">✕</button></span></div>
   ${mock(f)}${f.help?`<p class="help">${esc(f.help)}</p>`:''}${f.children?`<div class="kids">${f.kind==='table'?'<p class="help" style="margin:0 0 4px">Columns of each row</p>':''}${cards(f.children,f.id)}</div>`:''}</div>`;
 }
@@ -489,6 +498,10 @@ function renderSpec(){
   const f=r.f,k=f.kind;let h=`${close}<h2>${esc(kname(f))}</h2>`;
   h+=selp('kind','Field type',k,Object.keys(KINDS).filter(x=>(x==='group'||x==='table')===(k==='group'||k==='table')).map(x=>[x,KINDS[x].n]));
   h+=inp('label','Label',f.label)+`<label class="fld"><span>Help text</span><input id="pp_help" data-prop="help" value="${esc(f.help)}"><small>A short hint shown under the field.</small></label>`;
+  if(model.fields.includes(f)&&!['group','table'].includes(k)){
+    h+=chk('hidden','Hidden until the workflow shows it',!!f.hidden);
+    h+=chk('track','Record who last changed it',!!f.track);
+  }
   h+=chk('required',k==='table'?'At least one row is required':k==='group'?(f.repeat?'At least one is required':'Required'):k==='multi'||MANY(k)?'At least one must be picked':k==='boolean'?'Must be answered':'Required',f.required);
   if(!['boolean','group','table','multi','attachment'].includes(k)&&!PK(k)&&!(k==='choice'&&f.widget==='radio'))h+=inp('placeholder','Placeholder',f.placeholder,'placeholder="Grey example text inside the box"');
   if(k==='text'||k==='textarea'){
@@ -593,7 +606,7 @@ spec.addEventListener('input',e=>{
   if(p==='kind'){if(el.value==='table'&&f.children.some(c=>c.children)){toast('Move the inner sections or tables out first: a table can only hold simple fields.');el.value=k0(f);return}commit();const n=mk(el.value,f.label);for(const k of ['id','label','key','help','required','placeholder','children','minItems','maxItems','group'])if(f[k]!==undefined)n[k]=f[k];if(f.kind==='table'&&n.kind==='group')n.repeat=true;if(f.options&&n.options)n.options=f.options;r.list[r.list.indexOf(f)]=n;after(true);return}
   if(p==='preset'){commit();if(el.value==='custom'){f._custom=true}else{f._custom=false;f.pattern=el.value}renderSpec();after(false);return}
   if(p==='pickrole'){const k=roleKey(el.value);if(!k)return;commit();f.key=uniqueKey(k,r.list,f);f.keyLocked=true;renderSpec();after(true);return}
-  if(p==='widget'||p==='decimals'||p==='required'||p==='repeat'){commit();f[p]=el.type==='checkbox'?el.checked:el.value;after(true);return}
+  if(p==='widget'||p==='decimals'||p==='required'||p==='repeat'||p==='hidden'||p==='track'){commit();f[p]=el.type==='checkbox'?el.checked:el.value;after(true);return}
   commit(p+sel);
   if(el.type==='checkbox')f[p]=el.checked;
   else if(p==='key'){f.key=el.value;f.keyLocked=true}
@@ -662,9 +675,13 @@ function q(f,p){
     default:{const t={email:'email',phone:'tel',url:'url'}[f.kind]||'text';return`<div class="q">${lab}${hp}<input type="${t}" ${at}${ph} value="${esc(v)}">${err}</div>`}
   }
 }
+/* Fields shown when filling or viewing: hidden ones only once the workflow
+   has set KEY_visible. In the designer's own preview all are shown. */
+const shownFields=()=>DATA?model.fields.filter(f=>!f.hidden||pvData?.[f.key+'_visible']===true):model.fields;
+function byLine(f){const b=DATA&&f.track&&pvData?.[f.key+'_filled_by'];return b?`<p class="help" style="margin:-10px 0 14px">Last changed by <b>${esc(b)}</b></p>`:!DATA&&(f.hidden||f.track)?`<p class="help" style="margin:-10px 0 14px">${f.hidden?'Hidden until the workflow shows it. ':''}${f.track?'Records who last changed it.':''}</p>`:''}
 function renderTry(keep){
   if(!keep&&!DATA){pvData=seed(model.fields,{});pvChecked=false}
-  $('#pv').innerHTML=`<div class="phead" style="cursor:default"><h2>${esc(model.title)}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div><form id="pvform" novalidate>${model.fields.map(f=>q(f,f.key)).join('')||'<p class="empty">Add fields on the Design tab first.</p>'}<div class="ch"><button class="btn pri" type="submit">Check and submit</button><button class="btn" type="button" data-act="reset">Clear</button></div><p class="status" id="pvstatus" role="status"></p></form><p class="sample">Attachment choices are sample objects.</p>`;
+  $('#pv').innerHTML=`<div class="phead" style="cursor:default"><h2>${esc(model.title)}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div><form id="pvform" novalidate>${shownFields().map(f=>q(f,f.key)+byLine(f)).join('')||'<p class="empty">Add fields on the Design tab first.</p>'}<div class="ch"><button class="btn pri" type="submit">Check and submit</button><button class="btn" type="button" data-act="reset">Clear</button></div><p class="status" id="pvstatus" role="status"></p></form><p class="sample">Attachment choices are sample objects.</p>`;
   if(DATA){
     const ch=$('#pv .ch');
     if(EDIT)ch.innerHTML='<button class="btn pri" type="submit">Check and save</button>';
@@ -698,7 +715,7 @@ function checkValue(f,v){
   return'';
 }
 function runCheck(){
-  const errs=check(model.fields,pvData,'',{});
+  const errs=check(shownFields(),pvData,'',{});
   document.querySelectorAll('#pv [data-err]').forEach(s=>{const m=errs[s.dataset.err]||'';s.textContent=m;const c=document.getElementById(s.id.slice(0,-2));if(c)c.setAttribute('aria-invalid',m?'true':'false')});
   const n=Object.keys(errs).length,st=$('#pvstatus');st.className='status '+(n?'no':'okk');st.textContent=n?`${n} thing${n>1?'s':''} to fix before this can be saved.`:'Everything checks out. This data would be accepted.';
   return n;

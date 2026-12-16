@@ -913,6 +913,11 @@ pub async fn set_content(
                 .fetch_one(db)
                 .await?;
             check_form_definition(&ty, &value)?;
+            let value = if ty == "form-data" {
+                guard_technical_fields(db, who, id, value).await?
+            } else {
+                value
+            };
             sqlx::query("update objects set form_data = $2, updated_at = now() where id = $1")
                 .bind(id)
                 .bind(value)
@@ -924,6 +929,108 @@ pub async fn set_content(
         }
     };
     q.execute(db).await?;
+    Ok(())
+}
+
+/// The technical fields of a filled form. For a field `X` the form's schema
+/// may define `X_visible` (X is shown only while it is true; workflows set it)
+/// and `X_filled_by` (who last changed X). Saving the form cannot change
+/// either, nor a hidden field; `X_filled_by` is written here, on every change
+/// of X, with the name of who did it.
+async fn guard_technical_fields(
+    db: &PgPool,
+    who: &Actor,
+    id: Uuid,
+    value: serde_json::Value,
+) -> AppResult<serde_json::Value> {
+    use serde_json::Value;
+    let Value::Object(mut new) = value else {
+        return Err(AppError::BadRequest(
+            "a filled form is a JSON object".into(),
+        ));
+    };
+    let (old, schema): (Option<Value>, Option<Value>) = sqlx::query_as(
+        "select o.form_data, d.form_data from objects o \
+         left join objects d on d.id = o.form_schema where o.id = $1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    let old = match old {
+        Some(Value::Object(o)) => o,
+        _ => Default::default(),
+    };
+    let props = schema
+        .as_ref()
+        .and_then(|s| s.get("properties"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let keep = |new: &mut serde_json::Map<String, Value>, k: &str| match old.get(k) {
+        Some(v) => {
+            new.insert(k.to_string(), v.clone());
+        }
+        None => {
+            new.remove(k);
+        }
+    };
+    let mut signature = None;
+    for base in props.keys() {
+        let vis = format!("{base}_visible");
+        let by = format!("{base}_filled_by");
+        let has_vis = props.contains_key(&vis);
+        let has_by = props.contains_key(&by);
+        if has_vis {
+            keep(&mut new, &vis);
+            if old.get(&vis) != Some(&Value::Bool(true)) {
+                // Hidden: its value stays as it was.
+                keep(&mut new, base);
+            }
+        }
+        if has_by {
+            keep(&mut new, &by);
+            if new.get(base) != old.get(base) {
+                if signature.is_none() {
+                    signature = Some(who.signature(db).await?);
+                }
+                new.insert(by, Value::String(signature.clone().unwrap_or_default()));
+            }
+        }
+    }
+    Ok(Value::Object(new))
+}
+
+/// Shows or hides field `field` of a filled form: sets `field_visible`.
+/// Workflows will do this; until they exist, administrators can.
+pub async fn set_field_visible(
+    db: &PgPool,
+    who: &Actor,
+    id: Uuid,
+    field: &str,
+    visible: bool,
+) -> AppResult<()> {
+    if !who.is_admin() {
+        return Err(AppError::Forbidden(
+            "only workflows and administrators show or hide fields".into(),
+        ));
+    }
+    let n = sqlx::query(
+        "update objects set form_data = jsonb_set(form_data, array[$2], to_jsonb($3), true), \
+         updated_at = now() where id = $1 and type = 'form-data' \
+         and exists (select 1 from objects d where d.id = objects.form_schema \
+                     and d.form_data -> 'properties' ? $2)",
+    )
+    .bind(id)
+    .bind(format!("{field}_visible"))
+    .bind(visible)
+    .execute(db)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Err(AppError::BadRequest(format!(
+            "this filled form has no hideable field `{field}`"
+        )));
+    }
     Ok(())
 }
 
@@ -1927,6 +2034,100 @@ mod tests {
             set_form_schema(&db, &sophie, acme.object_id, f.object_id).await,
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn hidden_and_tracked_fields(db: PgPool) {
+        use serde_json::json;
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let root = tree_root(&db, &admin, "Company").await;
+        let def = add_object(
+            &db,
+            &admin,
+            root,
+            "form-definition",
+            "Approval",
+            Content::Form(json!({"type": "object", "properties": {
+                "amount": {"type": "number"},
+                "amount_filled_by": {"type": "string"},
+                "approved": {"type": "boolean"},
+                "approved_visible": {"type": "boolean"},
+                "approved_filled_by": {"type": "string"}
+            }})),
+        )
+        .await
+        .unwrap();
+        let data = add_object(
+            &db,
+            &admin,
+            root,
+            "form-data",
+            "Request 1",
+            Content::Form(json!({})),
+        )
+        .await
+        .unwrap();
+        set_form_schema(&db, &admin, data.object_id, def.object_id)
+            .await
+            .unwrap();
+        let read = || async {
+            sqlx::query_scalar::<_, serde_json::Value>(
+                "select form_data from objects where id = $1",
+            )
+            .bind(data.object_id)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        };
+        // Hidden: approving, showing it and signing by hand are all ignored.
+        set_content(
+            &db,
+            &admin,
+            data.object_id,
+            json!({
+                "amount": 10, "approved": true, "approved_visible": true,
+                "amount_filled_by": "somebody else"
+            }),
+        )
+        .await
+        .unwrap();
+        let v = read().await;
+        assert_eq!(v["amount"], 10);
+        assert_eq!(v["amount_filled_by"], "admin");
+        assert!(v.get("approved").is_none());
+        assert!(v.get("approved_visible").is_none());
+        // The workflow (here admin) shows it; then it can be changed, and is signed.
+        set_field_visible(&db, &admin, data.object_id, "approved", true)
+            .await
+            .unwrap();
+        let mut as_sophie = as_user(&db, "sophie").await;
+        as_sophie.on_behalf_of = Some("admin".into());
+        set_content(
+            &db,
+            &admin,
+            data.object_id,
+            json!({"amount": 10, "approved": true}),
+        )
+        .await
+        .unwrap();
+        let v = read().await;
+        assert_eq!(v["approved"], true);
+        assert_eq!(v["approved_visible"], true);
+        assert_eq!(v["approved_filled_by"], "admin");
+        assert_eq!(v["amount_filled_by"], "admin");
+        assert!(matches!(
+            set_field_visible(
+                &db,
+                &as_user(&db, "sophie").await,
+                data.object_id,
+                "approved",
+                false
+            )
+            .await,
+            Err(AppError::Forbidden(_))
+        ));
+        assert_eq!(as_sophie.signature(&db).await.unwrap(), "admin/sophie");
     }
 
     #[sqlx::test(migrations = "./migrations")]

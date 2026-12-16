@@ -43,6 +43,7 @@ fn action(method: &Method, route: &str) -> String {
         ("POST", "/api/leaves/{id}/duplicate") => "duplicate item",
         ("POST", "/api/move") => "move",
         ("PUT", "/api/objects/{id}/content") => "change content",
+        ("PUT", "/api/objects/{id}/visible/{field}") => "show or hide field",
         ("PUT", "/api/objects/{id}/type") => "change type",
         ("PUT", "/api/objects/{id}/form") => "link form",
         ("PUT", "/api/objects/{id}/acl") => "change policy",

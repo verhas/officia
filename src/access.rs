@@ -145,6 +145,8 @@ pub struct Actor {
     /// An administrator in god mode: every check passes, as for the system,
     /// so a policy change that locked them out can be undone.
     pub god: bool,
+    /// The logged-in user, when they act in someone else's name.
+    pub on_behalf_of: Option<String>,
 }
 
 impl Actor {
@@ -154,6 +156,7 @@ impl Actor {
             user_id: None,
             principals: None,
             god: false,
+            on_behalf_of: None,
         }
     }
 
@@ -174,6 +177,7 @@ impl Actor {
             user_id: Some(user_id),
             principals: Some(principals),
             god: false,
+            on_behalf_of: None,
         })
     }
 
@@ -236,6 +240,26 @@ pub async fn login_is_admin(db: &PgPool, headers: &axum::http::HeaderMap) -> App
     .await?)
 }
 
+impl Actor {
+    /// Who did it, for `*_filled_by`: the user's name, or `login/user` when
+    /// an administrator acts in the user's name.
+    pub async fn signature(&self, db: &PgPool) -> AppResult<String> {
+        let name: String = match self.user_id {
+            Some(id) => {
+                sqlx::query_scalar("select username from users where id = $1")
+                    .bind(id)
+                    .fetch_one(db)
+                    .await?
+            }
+            None => "system".into(),
+        };
+        Ok(match &self.on_behalf_of {
+            Some(login) => format!("{login}/{name}"),
+            None => name,
+        })
+    }
+}
+
 impl FromRequestParts<AppState> for Actor {
     type Rejection = AppError;
 
@@ -272,6 +296,7 @@ impl FromRequestParts<AppState> for Actor {
                 user_id: Some(id),
                 principals: None,
                 god: true,
+                on_behalf_of: (login != name).then(|| login.clone()),
             });
         }
         if login != name {
@@ -283,7 +308,9 @@ impl FromRequestParts<AppState> for Actor {
                 )));
             }
         }
-        Actor::user(&s.db, id).await
+        let mut a = Actor::user(&s.db, id).await?;
+        a.on_behalf_of = (login != name).then_some(login);
+        Ok(a)
     }
 }
 
