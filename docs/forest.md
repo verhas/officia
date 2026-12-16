@@ -303,20 +303,23 @@ folder.
 
 ### Hidden and tracked form fields
 
-A top-level field `X` of a form definition may have two technical companions,
+A field `X` of a form definition, at any level (inside sections, repeating
+sections and table rows too), may have two technical companions, next to it,
 which the designer adds with *Hidden until the workflow shows it* and *Record
 who last changed it*:
 
 - `X_visible` (boolean, false until set): X is not shown when filling in or
   viewing the form until it is true. Workflows will set it; until they exist,
-  administrators can, with `PUT /api/objects/{id}/visible/X` and body `true`
-  or `false`.
+  administrators can, with `PUT /api/objects/{id}/visible/{path}` and body
+  `true` or `false`; the path is dotted, like `approved`, `supplier.vat` or
+  `items.0.price` (each row of a table has its own visibility).
 - `X_filled_by` (string): who last changed X, written by the server on every
   save that changes X: the user's name, or `login/user` when an administrator
   acts in the user's name.
 
 Saving a filled form never changes either of them, nor the value of a hidden
-field, whatever the request sends: they are taken from the stored version.
+field, whatever the request sends: they are taken from the stored version (rows are
+matched by position).
 So a tracked approval was made by the user it names, even if a policy lets
 others write the form.
 

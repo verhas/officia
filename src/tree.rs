@@ -932,75 +932,98 @@ pub async fn set_content(
     Ok(())
 }
 
-/// The technical fields of a filled form. For a field `X` the form's schema
-/// may define `X_visible` (X is shown only while it is true; workflows set it)
-/// and `X_filled_by` (who last changed X). Saving the form cannot change
-/// either, nor a hidden field; `X_filled_by` is written here, on every change
-/// of X, with the name of who did it.
+/// The technical fields of a filled form. For a field `X`, at any level of
+/// the form (sections, repeating sections and table rows too), the schema may
+/// define next to it `X_visible` (X is shown only while it is true; workflows
+/// set it) and `X_filled_by` (who last changed X). Saving the form cannot
+/// change either, nor a hidden field; `X_filled_by` is written here, on every
+/// change of X, with the name of who did it.
 async fn guard_technical_fields(
     db: &PgPool,
     who: &Actor,
     id: Uuid,
     value: serde_json::Value,
 ) -> AppResult<serde_json::Value> {
-    use serde_json::Value;
-    let Value::Object(mut new) = value else {
+    if !value.is_object() {
         return Err(AppError::BadRequest(
             "a filled form is a JSON object".into(),
         ));
-    };
-    let (old, schema): (Option<Value>, Option<Value>) = sqlx::query_as(
+    }
+    let (old, schema): (Option<serde_json::Value>, Option<serde_json::Value>) = sqlx::query_as(
         "select o.form_data, d.form_data from objects o \
          left join objects d on d.id = o.form_schema where o.id = $1",
     )
     .bind(id)
     .fetch_one(db)
     .await?;
-    let old = match old {
-        Some(Value::Object(o)) => o,
-        _ => Default::default(),
+    let Some(schema) = schema else {
+        return Ok(value);
     };
-    let props = schema
-        .as_ref()
-        .and_then(|s| s.get("properties"))
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let keep = |new: &mut serde_json::Map<String, Value>, k: &str| match old.get(k) {
+    let signature = who.signature(db).await?;
+    let mut value = value;
+    guard_level(&schema, old.as_ref(), &mut value, &signature);
+    Ok(value)
+}
+
+/// [`guard_technical_fields`] for one object level: `schema` describes it,
+/// `old` is its stored version (rows are matched by position), `new` is
+/// changed in place.
+fn guard_level(
+    schema: &serde_json::Value,
+    old: Option<&serde_json::Value>,
+    new: &mut serde_json::Value,
+    signature: &str,
+) {
+    use serde_json::Value;
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return;
+    };
+    let Value::Object(new) = new else { return };
+    let old_obj = old.and_then(Value::as_object);
+    let old_at = |k: &str| old_obj.and_then(|o| o.get(k)).cloned();
+    let keep = |new: &mut serde_json::Map<String, Value>, k: &str| match old_at(k) {
         Some(v) => {
-            new.insert(k.to_string(), v.clone());
+            new.insert(k.to_string(), v);
         }
         None => {
             new.remove(k);
         }
     };
-    let mut signature = None;
-    for base in props.keys() {
+    for (base, sub) in props {
         let vis = format!("{base}_visible");
         let by = format!("{base}_filled_by");
-        let has_vis = props.contains_key(&vis);
-        let has_by = props.contains_key(&by);
-        if has_vis {
-            keep(&mut new, &vis);
-            if old.get(&vis) != Some(&Value::Bool(true)) {
+        if props.contains_key(&vis) {
+            keep(new, &vis);
+            if old_at(&vis) != Some(Value::Bool(true)) {
                 // Hidden: its value stays as it was.
-                keep(&mut new, base);
+                keep(new, base);
             }
         }
-        if has_by {
-            keep(&mut new, &by);
-            if new.get(base) != old.get(base) {
-                if signature.is_none() {
-                    signature = Some(who.signature(db).await?);
-                }
-                new.insert(by, Value::String(signature.clone().unwrap_or_default()));
+        if props.contains_key(&by) {
+            keep(new, &by);
+            if new.get(base).cloned() != old_at(base) {
+                new.insert(by, Value::String(signature.to_string()));
             }
+        }
+        // Deeper levels: a section, or the rows of a table or repeating section.
+        let old_sub = old_obj.and_then(|o| o.get(base));
+        match (sub.get("type").and_then(Value::as_str), new.get_mut(base)) {
+            (Some("object"), Some(v)) => guard_level(sub, old_sub, v, signature),
+            (Some("array"), Some(Value::Array(rows))) => {
+                if let Some(items) = sub.get("items") {
+                    for (i, row) in rows.iter_mut().enumerate() {
+                        let old_row = old_sub.and_then(|o| o.get(i));
+                        guard_level(items, old_row, row, signature);
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    Ok(Value::Object(new))
 }
 
-/// Shows or hides field `field` of a filled form: sets `field_visible`.
+/// Shows or hides a field of a filled form: sets its `X_visible`. `field` is
+/// a dotted path: `approved`, `supplier.vat`, or `items.0.price` for a row.
 /// Workflows will do this; until they exist, administrators can.
 pub async fn set_field_visible(
     db: &PgPool,
@@ -1009,28 +1032,57 @@ pub async fn set_field_visible(
     field: &str,
     visible: bool,
 ) -> AppResult<()> {
+    use serde_json::Value;
     if !who.is_admin() {
         return Err(AppError::Forbidden(
             "only workflows and administrators show or hide fields".into(),
         ));
     }
-    let n = sqlx::query(
-        "update objects set form_data = jsonb_set(form_data, array[$2], to_jsonb($3), true), \
-         updated_at = now() where id = $1 and type = 'form-data' \
-         and exists (select 1 from objects d where d.id = objects.form_schema \
-                     and d.form_data -> 'properties' ? $2)",
+    let row: Option<(Option<Value>, Option<Value>)> = sqlx::query_as(
+        "select o.form_data, d.form_data from objects o \
+         left join objects d on d.id = o.form_schema where o.id = $1 and o.type = 'form-data'",
     )
     .bind(id)
-    .bind(format!("{field}_visible"))
-    .bind(visible)
-    .execute(db)
-    .await?
-    .rows_affected();
-    if n == 0 {
-        return Err(AppError::BadRequest(format!(
-            "this filled form has no hideable field `{field}`"
-        )));
+    .fetch_optional(db)
+    .await?;
+    let Some((Some(mut data), Some(schema))) = row else {
+        return Err(AppError::BadRequest(
+            "this is not a filled form of a known form".into(),
+        ));
+    };
+    let no = || AppError::BadRequest(format!("this filled form has no hideable field `{field}`"));
+    let parts: Vec<&str> = field.split('.').collect();
+    let (last, path) = parts.split_last().ok_or_else(no)?;
+    // Walk schema and data together down to the level holding the field.
+    let mut sch = &schema;
+    let mut at = &mut data;
+    for p in path {
+        if let Ok(i) = p.parse::<usize>() {
+            sch = sch.get("items").ok_or_else(no)?;
+            at = at.get_mut(i).ok_or_else(no)?;
+        } else {
+            sch = sch
+                .get("properties")
+                .and_then(|x| x.get(*p))
+                .ok_or_else(no)?;
+            let o = at.as_object_mut().ok_or_else(no)?;
+            at = o
+                .entry(p.to_string())
+                .or_insert_with(|| Value::Object(Default::default()));
+        }
     }
+    let vis = format!("{last}_visible");
+    sch.get("properties")
+        .and_then(|x| x.get(&vis))
+        .ok_or_else(no)?;
+    at.as_object_mut()
+        .ok_or_else(no)?
+        .insert(vis, Value::Bool(visible));
+    sqlx::query("update objects set form_data = $2, updated_at = now() where id = $1")
+        .bind(id)
+        .bind(data)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -2128,6 +2180,59 @@ mod tests {
             Err(AppError::Forbidden(_))
         ));
         assert_eq!(as_sophie.signature(&db).await.unwrap(), "admin/sophie");
+
+        // In table rows: each row has its own visibility and signature.
+        let def2 = add_object(
+            &db,
+            &admin,
+            root,
+            "form-definition",
+            "Order",
+            Content::Form(json!({
+            "type": "object", "properties": {"items": {"type": "array", "items": {
+                "type": "object", "properties": {
+                    "price": {"type": "number"},
+                    "price_visible": {"type": "boolean"},
+                    "price_filled_by": {"type": "string"}
+                }}}}})),
+        )
+        .await
+        .unwrap();
+        let d2 = add_object(
+            &db,
+            &admin,
+            root,
+            "form-data",
+            "Order 1",
+            Content::Form(json!({})),
+        )
+        .await
+        .unwrap();
+        set_form_schema(&db, &admin, d2.object_id, def2.object_id)
+            .await
+            .unwrap();
+        let rows = json!({"items": [{"price": 1}, {"price": 2}]});
+        set_content(&db, &admin, d2.object_id, rows.clone())
+            .await
+            .unwrap();
+        set_field_visible(&db, &admin, d2.object_id, "items.1.price", true)
+            .await
+            .unwrap();
+        set_content(&db, &admin, d2.object_id, rows).await.unwrap();
+        let v: serde_json::Value =
+            sqlx::query_scalar("select form_data from objects where id = $1")
+                .bind(d2.object_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(v["items"][0].get("price").is_none());
+        assert_eq!(v["items"][1]["price"], 2);
+        assert_eq!(v["items"][1]["price_filled_by"], "admin");
+        assert!(
+            set_field_visible(&db, &admin, d2.object_id, "items.0.nope", true)
+                .await
+                .is_err()
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

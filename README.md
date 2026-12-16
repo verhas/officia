@@ -252,7 +252,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT /api/users/{id}/password` | Administrators: set a user's password `{password}` |
 | `GET /api/log?before=&limit=&user=&object=` | Administrators: the activity log, newest first, with what each id is and where to find it |
 | `GET /api/log/{id}/changes` | Administrators: each object an action involved, before and after |
-| `PUT /api/objects/{id}/visible/{field}` | Administrators (later: workflows): show (`true`) or hide (`false`) a hidden field of a filled form |
+| `PUT /api/objects/{id}/visible/{path}` | Administrators (later: workflows): show (`true`) or hide (`false`) a hidden field of a filled form; dotted path, like `items.0.price` |
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Remove an entry from your inbox; the object stays |
 | `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; it takes that folder's policy |

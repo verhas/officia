@@ -373,8 +373,8 @@ const TECH=/^(.+)_(visible|filled_by)$/;
 function objSchema(fields,top){
   const o={type:'object',properties:{}};const req=[];
   for(const f of fields){o.properties[f.key]=fieldSchema(f);if(f.required)req.push(f.key)
-    if(top&&f.hidden)o.properties[f.key+'_visible']={type:'boolean',default:false,title:`${f.label}: visible`,'x-technical':true};
-    if(top&&f.track)o.properties[f.key+'_filled_by']={type:'string',title:`${f.label}: last changed by`,readOnly:true,'x-technical':true}}
+    if(f.hidden)o.properties[f.key+'_visible']={type:'boolean',default:false,title:`${f.label}: visible`,'x-technical':true};
+    if(f.track)o.properties[f.key+'_filled_by']={type:'string',title:`${f.label}: last changed by`,readOnly:true,'x-technical':true}}
   if(req.length)o.required=req;o['x-order']=fields.map(f=>f.key);o.additionalProperties=false;return o;
 }
 function fieldSchema(f){
@@ -498,11 +498,11 @@ function renderSpec(){
   const f=r.f,k=f.kind;let h=`${close}<h2>${esc(kname(f))}</h2>`;
   h+=selp('kind','Field type',k,Object.keys(KINDS).filter(x=>(x==='group'||x==='table')===(k==='group'||k==='table')).map(x=>[x,KINDS[x].n]));
   h+=inp('label','Label',f.label)+`<label class="fld"><span>Help text</span><input id="pp_help" data-prop="help" value="${esc(f.help)}"><small>A short hint shown under the field.</small></label>`;
-  if(model.fields.includes(f)&&!['group','table'].includes(k)){
+  if(!['group','table'].includes(k)){
     h+=chk('hidden','Hidden until the workflow shows it',!!f.hidden);
     h+=chk('track','Record who last changed it',!!f.track);
   }
-  h+=chk('required',k==='table'?'At least one row is required':k==='group'?(f.repeat?'At least one is required':'Required'):k==='multi'||MANY(k)?'At least one must be picked':k==='boolean'?'Must be answered':'Required',f.required);
+  if(k!=='boolean')h+=chk('required',k==='table'?'At least one row is required':k==='group'?(f.repeat?'At least one is required':'Required'):k==='multi'||MANY(k)?'At least one must be picked':k==='boolean'?'Must be answered':'Required',f.required);
   if(!['boolean','group','table','multi','attachment'].includes(k)&&!PK(k)&&!(k==='choice'&&f.widget==='radio'))h+=inp('placeholder','Placeholder',f.placeholder,'placeholder="Grey example text inside the box"');
   if(k==='text'||k==='textarea'){
     const preset=PATS.some(p=>p[0]===(f.pattern||''))?(f.pattern||''):'custom';
@@ -647,7 +647,15 @@ function setAt(o,p,v){const ks=p.split('/');let a=o;for(let i=0;i<ks.length-1;i+
 function seed(fields,o){for(const f of fields){if(f.kind==='group'&&!f.repeat){o[f.key]=seed(f.children,{})}else if(f.kind==='table'||f.kind==='group'){o[f.key]=Array.from({length:Math.max(1,num(f.minItems)||0)},()=>seed(f.children,{}))}else if(f.kind==='boolean')o[f.key]=!!f.def;else if(f.def!==undefined&&f.def!==''&&f.kind!=='multi')o[f.key]=['integer','number','money'].includes(f.kind)?+f.def:f.def}return o}
 const pid=p=>'pv_'+p.replace(/\W/g,'_');
 const tz=v=>{const d=new Date(v);if(!v||isNaN(d))return v;const o=-d.getTimezoneOffset(),a=Math.abs(o);return v+(v.length===16?':00':'')+(o<0?'-':'+')+String(a/60|0).padStart(2,'0')+':'+String(a%60).padStart(2,'0')};
+/* A field at path p, or nothing while it is hidden: its KEY_visible, next to
+   it in the same section or row, is not true. Hidden fields show in the
+   designer's own preview. */
 function q(f,p){
+  const par=p.includes('/')?getAt(pvData,p.slice(0,p.lastIndexOf('/'))):pvData;
+  if(DATA&&f.hidden&&par?.[f.key+'_visible']!==true)return'';
+  return q0(f,p)+byLine(f,par);
+}
+function q0(f,p){
   const v=getAt(pvData,p),id=pid(p),req=f.required?'<b aria-label="required">*</b>':'',hp=f.help?`<small class="help" style="display:block">${esc(f.help)}</small>`:'';
   const err=`<small class="err" data-err="${esc(p)}" id="${id}_e"></small>`;const ph=f.placeholder?` placeholder="${esc(f.placeholder)}"`:'';
   const at=`id="${id}" data-p="${esc(p)}" data-k="${f.kind}" aria-describedby="${id}_e"`;
@@ -677,11 +685,10 @@ function q(f,p){
 }
 /* Fields shown when filling or viewing: hidden ones only once the workflow
    has set KEY_visible. In the designer's own preview all are shown. */
-const shownFields=()=>DATA?model.fields.filter(f=>!f.hidden||pvData?.[f.key+'_visible']===true):model.fields;
-function byLine(f){const b=DATA&&f.track&&pvData?.[f.key+'_filled_by'];return b?`<p class="help" style="margin:-10px 0 14px">Last changed by <b>${esc(b)}</b></p>`:!DATA&&(f.hidden||f.track)?`<p class="help" style="margin:-10px 0 14px">${f.hidden?'Hidden until the workflow shows it. ':''}${f.track?'Records who last changed it.':''}</p>`:''}
+function byLine(f,par){const b=DATA&&f.track&&par?.[f.key+'_filled_by'];return b?`<p class="help" style="margin:-10px 0 14px">Last changed by <b>${esc(b)}</b></p>`:!DATA&&(f.hidden||f.track)?`<p class="help" style="margin:-10px 0 14px">${f.hidden?'Hidden until the workflow shows it. ':''}${f.track?'Records who last changed it.':''}</p>`:''}
 function renderTry(keep){
   if(!keep&&!DATA){pvData=seed(model.fields,{});pvChecked=false}
-  $('#pv').innerHTML=`<div class="phead" style="cursor:default"><h2>${esc(model.title)}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div><form id="pvform" novalidate>${shownFields().map(f=>q(f,f.key)+byLine(f)).join('')||'<p class="empty">Add fields on the Design tab first.</p>'}<div class="ch"><button class="btn pri" type="submit">Check and submit</button><button class="btn" type="button" data-act="reset">Clear</button></div><p class="status" id="pvstatus" role="status"></p></form><p class="sample">Attachment choices are sample objects.</p>`;
+  $('#pv').innerHTML=`<div class="phead" style="cursor:default"><h2>${esc(model.title)}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div><form id="pvform" novalidate>${model.fields.map(f=>q(f,f.key)).join('')||'<p class="empty">Add fields on the Design tab first.</p>'}<div class="ch"><button class="btn pri" type="submit">Check and submit</button><button class="btn" type="button" data-act="reset">Clear</button></div><p class="status" id="pvstatus" role="status"></p></form><p class="sample">Attachment choices are sample objects.</p>`;
   if(DATA){
     const ch=$('#pv .ch');
     if(EDIT)ch.innerHTML='<button class="btn pri" type="submit">Check and save</button>';
@@ -691,6 +698,7 @@ function renderTry(keep){
 }
 function check(fields,obj,base,errs){
   for(const f of fields){
+    if(DATA&&f.hidden&&obj?.[f.key+'_visible']!==true)continue;
     const p=base?base+'/'+f.key:f.key;const v=obj?obj[f.key]:undefined;
     if(f.kind==='group'&&!f.repeat){check(f.children,v||{},p,errs);continue}
     if(f.kind==='table'||f.kind==='group'){const u=f.kind==='table'?'rows':'entries';const rows=Array.isArray(v)?v:[];const mn=num(f.minItems),mx=num(f.maxItems);
@@ -715,7 +723,7 @@ function checkValue(f,v){
   return'';
 }
 function runCheck(){
-  const errs=check(shownFields(),pvData,'',{});
+  const errs=check(model.fields,pvData,'',{});
   document.querySelectorAll('#pv [data-err]').forEach(s=>{const m=errs[s.dataset.err]||'';s.textContent=m;const c=document.getElementById(s.id.slice(0,-2));if(c)c.setAttribute('aria-invalid',m?'true':'false')});
   const n=Object.keys(errs).length,st=$('#pvstatus');st.className='status '+(n?'no':'okk');st.textContent=n?`${n} thing${n>1?'s':''} to fix before this can be saved.`:'Everything checks out. This data would be accepted.';
   return n;
