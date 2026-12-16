@@ -1,14 +1,13 @@
 # Import and export of definitions
 
-A draft for discussion. Nothing of this is built.
+Agreed on 2026-12-16. Nothing of this is built.
 
 Scripts get into Officia in three ways:
 
 1. A user creates and edits them in the browser.
 2. They are imported from a directory or a ZIP.
-3. In development, Officia works on a directory, normally a git work copy, and
-   writes every change back to it. The developer commits; Officia never runs
-   git.
+3. Officia is linked to a directory, normally a git work copy, and writes
+   every change back to it. Someone commits; Officia never runs git.
 
 Scripts can be exported to a directory or a ZIP, in the same format.
 
@@ -16,7 +15,8 @@ Scripts can be exported to a directory or a ZIP, in the same format.
 
 A script is of little use without its workflow, which refers to forms as well.
 So the format covers all definitions: scripts, workflows, form definitions and
-action forms. It does not cover runs, filled forms, users or groups.
+action forms. It does not cover runs, filled forms, users, groups or the
+entries of policies: those are for backup and restore, later.
 
 ## The format
 
@@ -47,21 +47,28 @@ Workflows/
 
 ## Import
 
-- It first shows what it would do: new, changed, unchanged, in conflict.
-- Officia remembers the content of each object at the last import or export.
-  When both the file and the object changed since, it is a conflict, and the
-  user chooses which to keep.
+- It happens when a user with the right to import asks for it, never by itself.
+- It first shows what it would do: new, changed, unchanged. It marks objects
+  that were also changed in Officia since the last import or export.
+- The file wins. Nothing is lost: the content it replaces stays as a version
+  of the object.
 - It is one transaction, done with the rights of the user who imports. Setting
   a policy needs change-policy.
 - An object whose file is missing is reported, never deleted.
 - It changes drafts only. Publishing stays a separate act with its own right,
   so importing a file never puts code in effect.
 
-## Development mode
+## A linked directory
 
-Only with `OFFICIA_DEV=1` and a configured directory.
+A setting of its own, separate from `OFFICIA_DEV`: a production server whose
+scripts are managed in git uses it too.
 
+- **Starting is not synchronizing.** Only a new, empty database is filled from
+  the directory at start. With an existing database a start reads nothing from
+  it; after a `git pull`, someone presses *Import*.
 - A save in the browser is stored in the database and then written to the
   file. If the file cannot be written, the user is told.
-- Changes made to the files (an editor, `git pull`, another branch) are read
-  at start and on request, by the rules of the import.
+- A file that changed since Officia last read or wrote it is not overwritten:
+  the save stays in the database and the user is told to import first.
+  Otherwise a save after a `git pull` would put the old text back into the
+  file, and the next commit would undo a colleague's change.
