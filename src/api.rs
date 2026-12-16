@@ -20,7 +20,7 @@ use crate::{
     AppState,
     access::{self, Ace, ActionIn, Actor, Target},
     error::{AppError, AppResult},
-    groups, owners,
+    groups, owners, runs,
     tree::{self, Content},
     types, users, workflow,
 };
@@ -78,6 +78,14 @@ pub fn router() -> Router<AppState> {
         .route("/api/users/{id}/password", axum::routing::put(set_password))
         .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
         .route("/api/inbox/{id}/move", post(move_from_inbox))
+        .route("/api/workflows", get(startable_workflows))
+        .route("/api/nodes/{id}/runs", post(start_run))
+        .route("/api/objects/{id}/run", get(get_run))
+        .route("/api/objects/{id}/run/step", post(run_step))
+        .route(
+            "/api/objects/{id}/run/attachments/{object}",
+            axum::routing::put(attach).delete(detach),
+        )
         .route("/api/objects/{id}/workflow", get(get_workflow))
         .route("/api/objects/{id}/workflow/check", post(check_workflow))
         .route("/api/objects/{id}/workflow/publish", post(publish_workflow))
@@ -941,6 +949,77 @@ async fn object_version(
     Path((id, hid)): Path<(Uuid, i64)>,
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(crate::audit::version(&s.db, &who, id, hid).await?))
+}
+
+/// The published workflows the user can start.
+async fn startable_workflows(
+    State(s): State<AppState>,
+    who: Actor,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(runs::startable(&s.db, &who).await?))
+}
+
+#[derive(Deserialize)]
+struct NewRun {
+    workflow: Uuid,
+    name: String,
+}
+
+/// Starts a run in a folder, with its main form.
+async fn start_run(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(node): Path<Uuid>,
+    Json(b): Json<NewRun>,
+) -> AppResult<impl IntoResponse> {
+    let leaf = runs::start(&s.db, &who, node, b.workflow, &b.name).await?;
+    Ok((StatusCode::CREATED, Json(leaf)))
+}
+
+/// A run for its screen. Performs a due automatic step first.
+async fn get_run(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(runs::view(&s.db, &who, id).await?))
+}
+
+#[derive(Deserialize)]
+struct StepBody {
+    action: String,
+    /// The filled in form of the action, if it has one.
+    input: Option<Value>,
+    /// Who gets the run next, when the step hands it over.
+    hand_to: Option<Uuid>,
+}
+
+async fn run_step(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<StepBody>,
+) -> AppResult<StatusCode> {
+    runs::step(&s.db, &who, id, &b.action, b.input, b.hand_to).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn attach(
+    State(s): State<AppState>,
+    who: Actor,
+    Path((id, object)): Path<(Uuid, Uuid)>,
+) -> AppResult<StatusCode> {
+    runs::attach(&s.db, &who, id, object).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn detach(
+    State(s): State<AppState>,
+    who: Actor,
+    Path((id, object)): Path<(Uuid, Uuid)>,
+) -> AppResult<StatusCode> {
+    runs::detach(&s.db, &who, id, object).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A workflow for its editor: the draft, its versions and its problems.

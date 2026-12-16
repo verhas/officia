@@ -313,7 +313,13 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let acme_contract = add(contracts, "file", "Framework contract ACME.txt", file("text/plain", "Framework contract between ACME Ltd and the Company.\nValid 2026-01-01 to 2027-12-31.\n")).await?;
-    let invoice = add(invoices, "workflow-instance", "Invoice approval #1042", Content::Form(json!({ "workflow": "invoice-approval", "step": "manager", "invoice": "2026-1042", "amount": 3120 }))).await?;
+    let invoice = add(
+        invoices,
+        "file",
+        "Invoice 2026-1042.txt",
+        file("text/plain", "Invoice 2026-1042\nAmount: EUR 3120.00\n"),
+    )
+    .await?;
     add(
         invoices,
         "file",
@@ -351,6 +357,39 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     )
     .await?;
     crate::workflow::publish(db, sys, purchase.object_id, "1.0.0").await?;
+    // Anyone may ask for a purchase, managers approve. The folder takes runs
+    // and their forms only, and offers a run first.
+    let purchases_acl = acl(
+        "Purchases",
+        vec![
+            ace(EVERYONE, &["read", "write"]),
+            ace(managers, &["approve", "accept-ownership"]),
+            ace(OWNER_ROLE, OWN),
+            ace(ADMINISTRATORS, ALL),
+        ],
+    )
+    .await?;
+    let purchases = tree::create_node(db, sys, root, "Purchases").await?.id;
+    set(purchases, purchases_acl).await?;
+    let takes = ["workflow-instance".to_string(), "form-data".to_string()];
+    tree::set_types(db, sys, purchases, &takes, true, false).await?;
+    let run = crate::runs::start(db, sys, purchases, purchase.object_id, "Desk for Sally").await?;
+    let form: uuid::Uuid =
+        sqlx::query_scalar("select main_form from workflow_runs where run_id = $1")
+            .bind(run.object_id)
+            .fetch_one(db)
+            .await?;
+    let sally = user("sally").await?;
+    for o in [run.object_id, form] {
+        crate::owners::set_owner(db, sys, o, sally).await?;
+    }
+    tree::set_content(
+        db,
+        sys,
+        form,
+        json!({ "requested_by": "sally", "amount": 349 }),
+    )
+    .await?;
 
     let customers = tree::create_tree(db, sys, "Customers").await?;
     set(customers.root_id, sales_acl).await?;

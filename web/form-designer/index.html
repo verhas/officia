@@ -30,6 +30,7 @@ h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02e
 .btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;font-weight:500}
 .btn:hover{border-color:var(--mag)}
 .btn:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+.embed{background:none;overflow:hidden}.embed .top{display:none}.embed main,.embed .view{padding:0!important;max-width:none}.embed:not(.ask) .btn.pri{background:var(--panel);color:inherit;border:1px solid var(--line)}.embed #try{grid-template-columns:minmax(0,1fr)!important}.embed .paper{max-width:none;min-height:0;box-shadow:none;padding:4px 4px 12px}.embed.ask .phead{display:none}.embed.ask .ch{display:none}
 .datamode .tabs,.datamode #undo,.datamode #redo,.datamode #blank,.datamode #example,.datamode #osave,.datamode .side,.datamode .sample{display:none!important}
 .datamode #try{grid-template-columns:minmax(0,820px)!important;justify-content:center}
 .objinfo{color:#c9d3f0;font-size:14px;align-self:center;margin-right:4px}
@@ -319,7 +320,11 @@ let pvData={},pvChecked=false;
 const Q=new URLSearchParams(location.search),OBJ=Q.get('object'),RO=Q.get('readonly')==='1';
 /* With ?data=<id>, the page is a filled form: the form it fills in, with the
    stored answers, to edit (&mode=edit) or to view. */
-const DATA=Q.get('data');let EDIT=Q.get('mode')==='edit',savedData='';
+/* Inside a workflow run's page (&embed=1) only the sheet shows, and the frame
+   is as high as it. With ?ask=1 the form itself comes from that page, by
+   officiaForm.open, and goes back by officiaForm.read: nothing is stored. */
+const EMBED=Q.get('embed')==='1'&&window.parent!==window,ASK=EMBED&&Q.get('ask')==='1';
+const DATA=ASK?'ask':Q.get('data');let EDIT=Q.get('mode')==='edit',savedData='';
 let savedJson='',canWrite=false;
 const oapi=async(method,path,body)=>{const u=localStorage.getItem('officia.user'),h=body!==undefined?{'content-type':'application/json'}:{};if(localStorage.getItem('officia.god')==='1')h['x-officia-god']='1';if(u)h['x-officia-user']=u;const r=await fetch('/api'+path,{method,headers:h,body:body!==undefined?JSON.stringify(body):undefined});const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}if(!r.ok)throw new Error(d?.error||t||r.statusText);return d};
 if(!OBJ&&!DATA){try{const s=JSON.parse(localStorage.getItem(KEY)||'null');if(s&&s.model)model=s.model,tab=s.tab||'design'}catch(e){}}
@@ -702,7 +707,7 @@ function renderTry(keep){
   if(DATA){
     const ch=$('#pv .ch');
     if(EDIT)ch.innerHTML='<button class="btn pri" type="submit">Check and save</button>';
-    else{ch.innerHTML=canWrite?`<a class="btn pri" href="?data=${encodeURIComponent(DATA)}&mode=edit">Edit</a>`:'';$('#pv').querySelectorAll('#pvform input,#pvform select,#pvform textarea,#pvform button').forEach(x=>x.disabled=true)}
+    else{ch.innerHTML=canWrite&&!EMBED?`<a class="btn pri" href="?data=${encodeURIComponent(DATA)}&mode=edit">Edit</a>`:'';$('#pv').querySelectorAll('#pvform input,#pvform select,#pvform textarea,#pvform button').forEach(x=>x.disabled=true)}
   }
   showData();if(pvChecked)runCheck();
 }
@@ -756,6 +761,7 @@ pv.addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(!a)ret
   if(a.dataset.act==='reset')renderTry(false);
 });
 pv.addEventListener('submit',async e=>{e.preventDefault();pvChecked=true;const n=runCheck();if(n){const b=pv.querySelector('[aria-invalid=true]');b&&b.focus();return}
+  if(ASK){window.officiaForm.onsubmit?.();return}
   if(DATA&&EDIT){const st=$('#pvstatus');try{await oapi('PUT',`/objects/${DATA}/content`,pvData);await reloadData();const s2=$('#pvstatus');s2.className='status okk';s2.textContent='Saved.'}catch(x){st.className='status no';st.textContent='Not saved: '+x.message}}});
 function fieldByPath(p){let list=model.fields,f=null;for(const k of p.split('/')){if(/^\d+$/.test(k))continue;f=list.find(x=>x.key===k);list=f?.children||[]}return f}
 
@@ -807,7 +813,21 @@ function adminPanel(){
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-ver]');if(b)showVersion(+b.dataset.ver)});
 document.addEventListener('change',e=>{if(e.target.id==='showall'){SHOWALL=e.target.checked;renderTry(true)}});
+if(EMBED){
+  document.body.classList.add('embed');document.body.classList.remove('god');if(ASK)document.body.classList.add('ask');
+  const fit=()=>{if(window.frameElement)window.frameElement.style.height=Math.ceil($('#pv').getBoundingClientRect().height)+'px'};new ResizeObserver(fit).observe($('#pv'));
+  const valid=()=>{pvChecked=true;if(!runCheck())return true;pv.querySelector('[aria-invalid=true]')?.focus();return false};
+  window.officiaForm={
+    open(form,data,edit){EDIT=edit;model={title:form?.title||'',description:form?.description||'',fields:form?.properties?fieldsFrom(form):[]};pvData=Object.assign(seed(model.fields,{}),data||{});savedData=JSON.stringify(pvData);document.body.classList.add('datamode');sel=null;setTab('try');if(edit){window.focus();pv.querySelector('input,select,textarea')?.focus()}},
+    read:()=>valid()?pvData:null,
+    dirty:()=>EDIT&&JSON.stringify(pvData)!==savedData,
+    /* Saves the stored form; false when something in it must be fixed. */
+    async save(){if(!valid())return false;await oapi('PUT',`/objects/${DATA}/content`,pvData);await reloadData();return true},
+    onsubmit:null,onescape:null};
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')window.officiaForm.onescape?.()});
+}
 async function loadData(){
+  if(ASK){window.officiaForm.ready=true;return}
   document.body.classList.add('datamode');document.querySelector('.top h1').textContent='Form';$('#objinfo').hidden=false;$('#objinfo').textContent='Loading…';
   try{
     const [form,data,rights]=await Promise.all([oapi('GET',`/objects/${DATA}/form`),oapi('GET',`/objects/${DATA}/content`),oapi('GET',`/objects/${DATA}/rights`)]);
@@ -836,7 +856,7 @@ async function loadObject(){
   start();markDirty();
 }
 $('#osave').addEventListener('click',async()=>{try{const sch=toSchema();await oapi('PUT',`/objects/${OBJ}/content`,sch);savedJson=JSON.stringify(sch);markDirty();toast('Saved to the form definition.')}catch(e){toast('Not saved: '+e.message)}});
-addEventListener('beforeunload',e=>{if(DATA&&EDIT&&JSON.stringify(pvData)!==savedData){e.preventDefault();e.returnValue='';return}if(OBJ&&canWrite&&JSON.stringify(toSchema())!==savedJson){e.preventDefault();e.returnValue=''}});
+addEventListener('beforeunload',e=>{if(ASK)return;if(DATA&&EDIT&&JSON.stringify(pvData)!==savedData){e.preventDefault();e.returnValue='';return}if(OBJ&&canWrite&&JSON.stringify(toSchema())!==savedJson){e.preventDefault();e.returnValue=''}});
 window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data??{});
 }
 </script>

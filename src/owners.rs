@@ -67,15 +67,63 @@ pub async fn candidates(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<Use
         if Some(u.id) == owner {
             continue;
         }
-        let a = Actor::user(db, u.id).await?;
-        if rights_of(db, &a, id)
-            .await?
-            .is_some_and(|r| r.iter().any(|x| x == ACCEPT))
-        {
+        if may_accept(db, u.id, id).await? {
             out.push(u);
         }
     }
     Ok(out)
+}
+
+/// Whether a user has the right to accept ownership of an object.
+pub async fn may_accept(db: &PgPool, user: Uuid, id: Uuid) -> AppResult<bool> {
+    let a = Actor::user(db, user).await?;
+    Ok(rights_of(db, &a, id)
+        .await?
+        .is_some_and(|r| r.iter().any(|x| x == ACCEPT)))
+}
+
+type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+
+/// Offers an object to a user and tells them in their inbox. The caller has
+/// checked the rights of both.
+pub async fn propose(tx: &mut Tx<'_>, who: &Actor, id: Uuid, to: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "update objects set proposed_owner = $2, proposed_by = $3, proposed_at = now() where id = $1",
+    )
+    .bind(id)
+    .bind(to)
+    .bind(who.user_id)
+    .execute(&mut **tx)
+    .await?;
+    // The entry stays in their inbox until they remove it.
+    sqlx::query(
+        "delete from inbox_notices where user_id = $1 and object_id = $2 and kind = 'handover'",
+    )
+    .bind(to)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "insert into inbox_notices (user_id, object_id, kind, by_user) values ($1, $2, 'handover', $3)",
+    )
+    .bind(to)
+    .bind(id)
+    .bind(who.user_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Ends an offer, if there is one.
+pub async fn withdraw(tx: &mut Tx<'_>, id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "update objects set proposed_owner = null, proposed_by = null, proposed_at = null \
+         where id = $1 and proposed_owner is not null",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Proposes a new owner. Needs hand-over; the user must be able to accept.
@@ -87,30 +135,7 @@ pub async fn hand_over(db: &PgPool, who: &Actor, id: Uuid, to: Uuid) -> AppResul
         ));
     }
     let mut tx = db.begin().await?;
-    sqlx::query(
-        "update objects set proposed_owner = $2, proposed_by = $3, proposed_at = now() where id = $1",
-    )
-    .bind(id)
-    .bind(to)
-    .bind(who.user_id)
-    .execute(&mut *tx)
-    .await?;
-    // The entry stays in their inbox until they remove it.
-    sqlx::query(
-        "delete from inbox_notices where user_id = $1 and object_id = $2 and kind = 'handover'",
-    )
-    .bind(to)
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "insert into inbox_notices (user_id, object_id, kind, by_user) values ($1, $2, 'handover', $3)",
-    )
-    .bind(to)
-    .bind(id)
-    .bind(who.user_id)
-    .execute(&mut *tx)
-    .await?;
+    propose(&mut tx, who, id, to).await?;
     tx.commit().await?;
     Ok(())
 }

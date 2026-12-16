@@ -725,6 +725,8 @@ pub async fn object_rights(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<
 /// the data and read on the definition.
 pub async fn set_form_schema(db: &PgPool, who: &Actor, id: Uuid, schema: Uuid) -> AppResult<()> {
     need(&object_rights(db, who, id).await?, WRITE, "change this")?;
+    refuse_main_form(db, id).await?;
+    refuse_run(db, id).await?;
     let kind: String = sqlx::query_scalar("select kind::text from objects where id = $1")
         .bind(id)
         .fetch_one(db)
@@ -774,6 +776,11 @@ pub async fn duplicate(db: &PgPool, who: &Actor, leaf_id: Uuid) -> AppResult<Lea
             "access policies, groups and roles cannot be duplicated".into(),
         ));
     }
+    if crate::runs::is_run(db, l.object_id).await? {
+        return Err(AppError::BadRequest(
+            "a workflow run cannot be duplicated; start a new one".into(),
+        ));
+    }
     let taken: Vec<String> = sqlx::query_scalar("select name from leaves where node_id = $1")
         .bind(l.node_id)
         .fetch_all(db)
@@ -811,6 +818,41 @@ pub async fn duplicate(db: &PgPool, who: &Actor, leaf_id: Uuid) -> AppResult<Lea
     leaf(db, who, new_leaf).await
 }
 
+/// A run changes only by its steps, never as data.
+async fn refuse_run(db: &PgPool, id: Uuid) -> AppResult<()> {
+    if crate::runs::is_run(db, id).await? {
+        return Err(AppError::BadRequest(
+            "a workflow run changes only by its steps".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The main form of a run stays a filled form of the workflow's form.
+async fn refuse_main_form(db: &PgPool, id: Uuid) -> AppResult<()> {
+    let main: bool =
+        sqlx::query_scalar("select exists (select 1 from workflow_runs where main_form = $1)")
+            .bind(id)
+            .fetch_one(db)
+            .await?;
+    if main {
+        return Err(AppError::Conflict(
+            "it is the main form of a workflow run, so its type and form stay".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A run is started from its workflow, never made from data.
+fn refuse_bare_run(ty: &str) -> AppResult<()> {
+    if ty == "workflow-instance" {
+        return Err(AppError::BadRequest(
+            "a workflow run is started from its workflow".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The storage kind a built-in type needs; custom types fit any kind of
 /// content except policies and principals.
 fn kinds_for(ty: &str) -> &'static [&'static str] {
@@ -834,6 +876,8 @@ fn kinds_for(ty: &str) -> &'static [&'static str] {
 pub async fn set_type(db: &PgPool, who: &Actor, id: Uuid, ty: &str) -> AppResult<()> {
     need(&object_rights(db, who, id).await?, WRITE, "change this")?;
     crate::types::need_type(db, ty).await?;
+    refuse_main_form(db, id).await?;
+    refuse_run(db, id).await?;
     let (kind, old): (String, String) =
         sqlx::query_as("select kind::text, type from objects where id = $1")
             .bind(id)
@@ -847,6 +891,7 @@ pub async fn set_type(db: &PgPool, who: &Actor, id: Uuid, ty: &str) -> AppResult
             "access policies, groups and roles cannot change their type".into(),
         ));
     }
+    refuse_bare_run(ty)?;
     if crate::workflow::is_published(db, id).await? {
         return Err(AppError::BadRequest(
             "this workflow has published versions, so it stays a workflow".into(),
@@ -926,7 +971,8 @@ pub async fn set_type(db: &PgPool, who: &Actor, id: Uuid, ty: &str) -> AppResult
 pub async fn form_of(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<serde_json::Value> {
     object_rights(db, who, id).await?;
     let v: Option<Option<serde_json::Value>> = sqlx::query_scalar(
-        "select d.form_data from objects o join objects d on d.id = o.form_schema where o.id = $1",
+        "select d.form_data from objects o join objects d on d.id = o.form_schema \
+         where o.id = $1 and d.type = 'form-definition'",
     )
     .bind(id)
     .fetch_optional(db)
@@ -983,6 +1029,7 @@ pub async fn set_content(
     value: serde_json::Value,
 ) -> AppResult<()> {
     need(&object_rights(db, who, id).await?, WRITE, "change this")?;
+    refuse_run(db, id).await?;
     let kind: String = sqlx::query_scalar("select kind::text from objects where id = $1")
         .bind(id)
         .fetch_one(db)
@@ -1057,7 +1104,7 @@ async fn guard_technical_fields(
 /// [`guard_technical_fields`] for one object level: `schema` describes it,
 /// `old` is its stored version (rows are matched by position), `new` is
 /// changed in place.
-fn guard_level(
+pub fn guard_level(
     schema: &serde_json::Value,
     old: Option<&serde_json::Value>,
     new: &mut serde_json::Value,
@@ -1145,7 +1192,7 @@ fn guard_rows(
 /// Shows or hides a field of a filled form: sets its `X_visible`. `field` is
 /// a dotted path: `approved`, `supplier.vat`, or `items.0.price` for a row,
 /// which may also be named by its id: `items.<_id>.price`.
-/// Workflows will do this; until they exist, administrators can.
+/// Needs write on the form: scripts of workflows do this for their user.
 pub async fn set_field_visible(
     db: &PgPool,
     who: &Actor,
@@ -1154,11 +1201,7 @@ pub async fn set_field_visible(
     visible: bool,
 ) -> AppResult<()> {
     use serde_json::Value;
-    if !who.is_admin() {
-        return Err(AppError::Forbidden(
-            "only workflows and administrators show or hide fields".into(),
-        ));
-    }
+    need(&object_rights(db, who, id).await?, WRITE, "change this")?;
     let row: Option<(Option<Value>, Option<Value>)> = sqlx::query_as(
         "select o.form_data, d.form_data from objects o \
          left join objects d on d.id = o.form_schema where o.id = $1 and o.type = 'form-data'",
@@ -1289,6 +1332,7 @@ pub async fn add_object(
     let n = node(db, who, node_id).await?;
     need(&n.rights, WRITE, "put things into this folder")?;
     crate::types::need_type(db, object_type).await?;
+    refuse_bare_run(object_type)?;
     let mut aces = None;
     if let Content::Group(members) = content {
         crate::groups::need_admin_for_role(who, object_type)?;
@@ -1402,6 +1446,7 @@ pub async fn placements(db: &PgPool, who: &Actor, object_id: Uuid) -> AppResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     async fn note(db: &PgPool, node: Uuid, name: &str) -> Leaf {
         add_object(
@@ -1632,13 +1677,20 @@ mod tests {
         let l = listing(&db, &sophie, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
-            ["Forms", "Production", "Sales", "Workflows"]
+            ["Forms", "Production", "Purchases", "Sales", "Workflows"]
         );
-        assert_eq!(l.node.child_count, 4);
+        assert_eq!(l.node.child_count, 5);
         let l = listing(&db, &mia, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
-            ["Finance", "Forms", "Production", "Sales", "Workflows"]
+            [
+                "Finance",
+                "Forms",
+                "Production",
+                "Purchases",
+                "Sales",
+                "Workflows"
+            ]
         );
 
         // HR is hidden from mia: asking for it by id is "not found".
@@ -1651,10 +1703,7 @@ mod tests {
 
         // A deep listing does not descend into folders the user may not read.
         let deep = leaves(&db, &sophie, company, true).await.unwrap();
-        assert!(
-            deep.iter()
-                .all(|l| l.object_type.as_deref() != Some("workflow-instance"))
-        );
+        assert!(deep.iter().all(|l| l.name != "Invoice 2026-1042.txt"));
     }
 
     #[sqlx::test]
@@ -1672,7 +1721,7 @@ mod tests {
         let ls = leaves(&db, &sophie, globex.id, false).await.unwrap();
         let invoice = ls
             .iter()
-            .find(|l| l.name == "Invoice approval #1042")
+            .find(|l| l.name == "Invoice 2026-1042.txt")
             .unwrap();
         assert!(!invoice.object_readable);
         assert_eq!((invoice.object_type.as_deref(), invoice.size), (None, None));
@@ -1786,8 +1835,8 @@ mod tests {
         .await;
         assert!(matches!(r, Err(AppError::Conflict(_))));
         // In the sample data everyone reads the policies, to choose from them.
-        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 13);
-        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 13);
+        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 14);
+        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 14);
         // Only an ACL can control something.
         let company = tree_root(&db, &admin, "Company").await;
         let readme = leaves(&db, &admin, company, false).await.unwrap().remove(0);
@@ -2391,7 +2440,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations")]
+    #[sqlx::test]
     async fn folders_limit_types(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
@@ -2469,6 +2518,231 @@ mod tests {
         add_object(&db, &sally, sales, "note", "New", text())
             .await
             .unwrap();
+    }
+
+    /// A run of the seeded purchase approval, made by sally.
+    async fn purchase(db: &PgPool) -> (Uuid, Uuid) {
+        let sally = as_user(db, "sally").await;
+        let folder: Uuid = sqlx::query_scalar("select id from nodes where name = 'Purchases'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        let wf = crate::runs::startable(db, &sally)
+            .await
+            .unwrap()
+            .remove(0)
+            .id;
+        let l = crate::runs::start(db, &sally, folder, wf, "A lamp")
+            .await
+            .unwrap();
+        let v = crate::runs::view(db, &sally, l.object_id).await.unwrap();
+        (l.object_id, v.main_form)
+    }
+
+    #[sqlx::test]
+    async fn a_run_goes_through_its_workflow(db: PgPool) {
+        use crate::runs::{attach, detach, step, view};
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sally = as_user(&db, "sally").await;
+        let peter = as_user(&db, "peter").await;
+        let smaug = as_user(&db, "smaug").await;
+        let smaug_id = smaug.user_id.unwrap();
+        let (run, form) = purchase(&db).await;
+
+        // It starts at step 0 with its own main form, next to it.
+        let v = view(&db, &sally, run).await.unwrap();
+        assert_eq!((v.state.as_str(), v.step, v.finished), ("draft", 0, false));
+        assert_eq!((v.steps.len(), v.steps[0].by_name.as_str()), (1, "sally"));
+        assert_eq!(v.owner.as_deref(), Some("sally"));
+        set_content(&db, &sally, form, json!({ "amount": 20 }))
+            .await
+            .unwrap();
+
+        // A run is not data, and is not copied; its form keeps its form.
+        assert!(set_content(&db, &admin, run, json!({})).await.is_err());
+        assert!(set_type(&db, &admin, run, "form-data").await.is_err());
+        assert!(set_type(&db, &admin, form, "note").await.is_err());
+        let purchases = placements(&db, &sally, run).await.unwrap()[0].node_id;
+        let e = add_object(
+            &db,
+            &admin,
+            purchases,
+            "workflow-instance",
+            "x",
+            Content::Form(json!({})),
+        );
+        assert!(matches!(e.await, Err(AppError::BadRequest(_))));
+
+        // Submitting hands it to a manager the user picks.
+        let submit = &v.actions[0];
+        assert!(submit.allowed && submit.group.as_deref() == Some("Managers"));
+        assert!(submit.candidates.iter().any(|c| c.id == smaug_id));
+        assert!(step(&db, &sally, run, "submit", None, None).await.is_err());
+        assert!(
+            step(&db, &sally, run, "submit", None, peter.user_id)
+                .await
+                .is_err()
+        );
+        assert!(step(&db, &sally, run, "approve", None, None).await.is_err());
+        step(&db, &sally, run, "submit", None, Some(smaug_id))
+            .await
+            .unwrap();
+        let v = view(&db, &smaug, run).await.unwrap();
+        assert_eq!(
+            (v.state.as_str(), v.step, v.offered_to_me),
+            ("waiting", 1, true)
+        );
+        assert_eq!(crate::owners::inbox(&db, &smaug).await.unwrap().len(), 2);
+
+        // sally sees the actions, but may not approve.
+        let v = view(&db, &sally, run).await.unwrap();
+        assert!(v.actions.iter().all(|a| !a.allowed && a.form.is_none()));
+        assert!(matches!(
+            step(&db, &sally, run, "approve", None, None).await,
+            Err(AppError::Forbidden(_))
+        ));
+
+        // Rejecting asks for a reason, which is kept with the step.
+        let bad = [
+            None,
+            Some(json!({})),
+            Some(json!({ "reason": " " })),
+            Some(json!({ "reason": "x", "y": 1 })),
+        ];
+        for i in bad {
+            assert!(step(&db, &smaug, run, "send_back", i, None).await.is_err());
+        }
+        step(
+            &db,
+            &smaug,
+            run,
+            "send_back",
+            Some(json!({ "reason": "Which lamp?" })),
+            None,
+        )
+        .await
+        .unwrap();
+        let v = view(&db, &sally, run).await.unwrap();
+        assert_eq!(
+            (v.state.as_str(), v.proposed_owner.as_deref()),
+            ("draft", None)
+        );
+        let s = v.steps.last().unwrap();
+        assert_eq!(s.input.as_ref().unwrap()["reason"], "Which lamp?");
+        assert!(s.input_form.as_ref().unwrap()["properties"]["reason"].is_object());
+
+        // Attachments, until it is finished.
+        let root = tree_root(&db, &admin, "Company").await;
+        let doc = note(&db, root, "Lamp").await.object_id;
+        attach(&db, &admin, run, doc).await.unwrap();
+        assert!(attach(&db, &admin, run, form).await.is_err());
+        step(&db, &sally, run, "submit", None, Some(smaug_id))
+            .await
+            .unwrap();
+        step(&db, &smaug, run, "approve", None, None).await.unwrap();
+        let v = view(&db, &admin, run).await.unwrap();
+        assert!(v.finished && v.actions.is_empty() && v.attachments.len() == 1);
+        assert!(detach(&db, &admin, run, doc).await.is_err());
+        assert!(step(&db, &smaug, run, "approve", None, None).await.is_err());
+        assert_eq!(
+            v.steps.iter().map(|s| s.step).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+        // History does not change.
+        let e = sqlx::query("update workflow_steps set to_state = 'x'")
+            .execute(&db)
+            .await;
+        assert!(e.is_err());
+    }
+
+    #[sqlx::test]
+    async fn two_at_once_make_one_step(db: PgPool) {
+        use crate::runs::{step, view};
+        seeded(&db).await;
+        let sally = as_user(&db, "sally").await;
+        let smaug = as_user(&db, "smaug").await;
+        let frank = as_user(&db, "fmungo").await;
+        let (run, _) = purchase(&db).await;
+        step(&db, &sally, run, "submit", None, smaug.user_id)
+            .await
+            .unwrap();
+        let why = Some(json!({ "reason": "no" }));
+        let (a, b) = tokio::join!(
+            step(&db, &smaug, run, "approve", None, None),
+            step(&db, &frank, run, "reject", why, None)
+        );
+        assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+        assert!(matches!(a.and(b), Err(AppError::Conflict(_))));
+        assert_eq!(view(&db, &sally, run).await.unwrap().step, 2);
+    }
+
+    #[sqlx::test]
+    async fn runs_follow_their_major_version(db: PgPool) {
+        use crate::{
+            runs::{step, view},
+            workflow,
+        };
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sally = as_user(&db, "sally").await;
+        let smaug = as_user(&db, "smaug").await;
+        let (run, _) = purchase(&db).await;
+        step(&db, &sally, run, "submit", None, smaug.user_id)
+            .await
+            .unwrap();
+        let wf = crate::runs::startable(&db, &admin).await.unwrap()[0].id;
+
+        // 1.1.0 retires "waiting": an epsilon action leads on to "review".
+        let mut d = workflow::version(&db, &admin, wf, "1.0.0").await.unwrap();
+        d["states"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "key": "review", "title": "Review" }));
+        for a in d["actions"].as_array_mut().unwrap() {
+            if a["states"] == json!(["waiting"]) {
+                a["states"] = json!(["review"]);
+            }
+        }
+        for t in d["transitions"].as_array_mut().unwrap() {
+            if t["state"] == "waiting" {
+                t["state"] = json!("review");
+            }
+            if t["to"] == "waiting" {
+                t["to"] = json!("review");
+            }
+        }
+        let ok = json!([{ "key": "ok", "title": "OK" }]);
+        d["actions"].as_array_mut().unwrap().push(
+            json!({ "key": "conv", "title": "Convert", "epsilon": true, "states": ["waiting"], "results": ok }),
+        );
+        d["transitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "state": "waiting", "action": "conv", "result": "ok", "to": "review" }));
+        set_content(&db, &admin, wf, d.clone()).await.unwrap();
+        workflow::publish(&db, &admin, wf, "1.1.0").await.unwrap();
+
+        // Looking at the run converts it, once, as an automatic step.
+        for _ in 0..2 {
+            let v = view(&db, &sally, run).await.unwrap();
+            assert_eq!(
+                (v.state.as_str(), v.step, v.version.as_str()),
+                ("review", 2, "1.1.0")
+            );
+            assert!(v.steps[2].automatic && v.steps[2].by_name == "sally");
+        }
+        // Nobody performs it by hand.
+        assert!(step(&db, &admin, run, "conv", None, None).await.is_err());
+
+        // A new major version leaves the run alone; new runs use it.
+        d["title"] = json!("Purchase approval 2");
+        set_content(&db, &admin, wf, d).await.unwrap();
+        workflow::publish(&db, &admin, wf, "2.0.0").await.unwrap();
+        assert_eq!(view(&db, &sally, run).await.unwrap().version, "1.1.0");
+        step(&db, &smaug, run, "approve", None, None).await.unwrap();
+        let (new, _) = purchase(&db).await;
+        assert_eq!(view(&db, &sally, new).await.unwrap().version, "2.0.0");
     }
 
     #[sqlx::test(migrations = "./migrations")]

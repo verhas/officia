@@ -28,8 +28,8 @@ use crate::{
 #[serde(default)]
 pub struct Definition {
     /// The form definition of the run's main form.
-    form: Option<Uuid>,
-    start: Option<String>,
+    pub form: Option<Uuid>,
+    pub start: Option<String>,
     states: Vec<State>,
     actions: Vec<Action>,
     transitions: Vec<Transition>,
@@ -48,19 +48,19 @@ struct State {
 }
 
 #[derive(Debug, Deserialize)]
-struct Action {
-    key: String,
+pub struct Action {
+    pub key: String,
     #[serde(default)]
-    title: String,
+    pub title: String,
     /// Performed automatically; changes nothing but the state.
     #[serde(default)]
-    epsilon: bool,
+    pub epsilon: bool,
     /// The action of the access policy a user needs on the run.
     #[serde(default)]
-    right: Option<String>,
+    pub right: Option<String>,
     /// The form definition asking for the input of the step.
     #[serde(default)]
-    form: Option<Uuid>,
+    pub form: Option<Uuid>,
     /// The states that offer this action.
     #[serde(default)]
     states: Vec<String>,
@@ -81,6 +81,43 @@ struct Transition {
     action: String,
     result: String,
     to: String,
+}
+
+impl Action {
+    /// The result of a step while there are no scripts to choose one.
+    pub fn first_result(&self) -> &str {
+        self.results.first().map_or("ok", |r| r.key.as_str())
+    }
+}
+
+impl Definition {
+    /// The actions offered in a state.
+    pub fn actions_in(&self, state: &str) -> impl Iterator<Item = &Action> {
+        self.actions
+            .iter()
+            .filter(move |a| a.states.iter().any(|s| s == state))
+    }
+
+    /// The state a result leads to.
+    pub fn next(&self, state: &str, action: &str, result: &str) -> Option<&str> {
+        self.transitions
+            .iter()
+            .find(|t| t.state == state && t.action == action && t.result == result)
+            .map(|t| t.to.as_str())
+    }
+
+    fn state(&self, key: &str) -> Option<&State> {
+        self.states.iter().find(|s| s.key == key)
+    }
+
+    pub fn state_title(&self, key: &str) -> String {
+        self.state(key).map_or(key, |s| &s.title).to_string()
+    }
+
+    /// The group a step into this state hands the run over to.
+    pub fn handover(&self, state: &str) -> Option<Uuid> {
+        self.state(state)?.handover
+    }
 }
 
 /// Reads a definition; used on every save, so that a stored workflow always
@@ -671,6 +708,31 @@ async fn published(
             ((v, def), at, by)
         })
         .collect())
+}
+
+/// The newest published version, of one major version or of all.
+pub async fn newest(
+    db: impl sqlx::PgExecutor<'_>,
+    workflow: Uuid,
+    major: Option<i32>,
+) -> AppResult<Option<(Version, Value)>> {
+    let row: Option<(i32, i32, i32, Value)> = sqlx::query_as(
+        "select major, minor, patch, definition from workflow_versions \
+         where workflow_id = $1 and ($2::int is null or major = $2) \
+         order by major desc, minor desc, patch desc limit 1",
+    )
+    .bind(workflow)
+    .bind(major)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(major, minor, patch, def)| {
+        let v = Version {
+            major,
+            minor,
+            patch,
+        };
+        (v, def)
+    }))
 }
 
 /// The name, draft and the user's rights; an error when it is no workflow.

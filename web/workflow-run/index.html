@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow run</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
+<style>
+/* One run of a workflow: where it stands and what can be done now on top, its
+   main form below, what is attached and what has happened on the right.
+   Opened with ?object=<run id>. Same look as the workflow designer. */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--magsoft:light-dark(#fde7ef,#3a1430);--ok:light-dark(#0b6b3a,#6fdc9f)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif}
+body.god{background:#b3261e}
+button,input,select{font:inherit;color:inherit}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.15;margin:0}
+a{color:var(--mag)}
+.top{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;padding:14px 18px;color:#fff}
+.top h1{font-size:22px;overflow-wrap:anywhere}
+.top .info{color:#c9d3f0;font-size:14px}.top a{color:#fff}
+main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:12px;padding:0 12px 12px;max-width:1300px;margin:0 auto;align-items:start}
+.col{display:grid;gap:12px}
+.panel{background:var(--panel);border-radius:10px;padding:16px 18px}
+.panel h2{font-size:17px;margin-bottom:8px}
+.hint{color:var(--muted);font-size:13.5px;margin:4px 0}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 14px;min-height:38px;cursor:pointer;font-weight:500}
+.btn:hover{border-color:var(--mag)}
+.btn:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+.btn.pri{background:var(--mag);border-color:transparent;color:#fff}
+.btn.sm{min-height:28px;padding:2px 9px;font-size:13px}
+:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.state{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.state b{font:700 24px/1.2 "Red Hat Display",sans-serif}
+.end{color:var(--ok);font-weight:600}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.offer{background:var(--magsoft);border-radius:8px;padding:10px 12px;margin-top:12px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.offer span{flex:1}
+iframe{display:block;width:100%;border:0;min-height:80px;color-scheme:light dark}
+ul,ol{list-style:none;margin:0;padding:0}
+.att li{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.att li>div{flex:1;overflow-wrap:anywhere}
+.att small,.hist small{color:var(--muted);display:block}
+.hist li{position:relative;padding:0 0 14px 22px;border-left:2px solid var(--line);margin-left:6px;overflow-wrap:anywhere}
+.hist li:last-child{border-color:transparent;padding-bottom:0}
+.hist li::before{content:"";position:absolute;left:-7px;top:5px;width:12px;height:12px;border-radius:50%;background:var(--mag)}
+.hist li.auto::before{background:var(--panel);border:2px solid var(--muted)}
+.hist dl{margin:4px 0 0;background:var(--sunk);border-radius:7px;padding:6px 10px;font-size:14px}
+.hist dt{color:var(--muted);font-size:12.5px}.hist dd{margin:0 0 4px;white-space:pre-wrap}
+.hist .link,.link{border:0;background:none;padding:0;color:var(--mag);cursor:pointer;font-weight:600;font-size:13.5px;text-align:left}
+dialog{border:0;border-radius:12px;background:var(--panel);color:var(--ink);padding:22px;width:min(600px,calc(100vw - 30px));max-height:88vh;overflow:auto}
+dialog::backdrop{background:#0008}
+dialog h2{font-size:21px;margin-bottom:8px}
+dialog .acts{justify-content:flex-end;margin-top:16px}
+label.f{display:block;font-weight:600;margin:12px 0 0}
+label.f>select,label.f>input{display:block;width:100%;font-weight:400;margin-top:4px;border:1px solid var(--line);background:var(--sunk);border-radius:7px;padding:8px;min-height:40px}
+.derr{color:var(--mag);font-weight:600;min-height:1.4em;margin:8px 0 0}
+.browse{border:1px solid var(--line);border-radius:8px;height:min(46vh,360px);overflow:auto;margin-top:8px}
+.browse button{display:flex;gap:8px;width:100%;border:0;background:none;text-align:left;padding:7px 10px;cursor:pointer}
+.browse button:hover{background:var(--sunk)}
+.browse button[aria-pressed=true]{background:var(--magsoft)}
+.browse button:disabled{opacity:.5;cursor:default}
+.browse span{flex:1}.browse small{color:var(--muted)}
+.crumbs{display:flex;flex-wrap:wrap;gap:2px 6px;font-size:14px;margin-top:8px}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:9px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw;z-index:9}
+.toast.on{opacity:1}
+@media (max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<script>if(localStorage.getItem('officia.god')==='1')document.body.classList.add('god')</script>
+<header class="top"><h1 id="title">Workflow run</h1><span class="info" id="info">Loading…</span></header>
+<main id="main" hidden>
+  <div class="col">
+    <section class="panel" id="now" aria-live="polite"></section>
+    <section class="panel" id="formbox"></section>
+  </div>
+  <div class="col">
+    <section class="panel" id="atts"></section>
+    <section class="panel" id="hist"></section>
+  </div>
+</main>
+<dialog id="dlg"></dialog>
+<div class="toast" id="toast" role="status"></div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ID=new URLSearchParams(location.search).get('object');
+async function api(method,path,body){
+  const h=body!==undefined?{'content-type':'application/json'}:{},u=localStorage.getItem('officia.user');
+  if(u)h['x-officia-user']=u;if(localStorage.getItem('officia.god')==='1')h['x-officia-god']='1';
+  let r;try{r=await fetch('/api'+path,{method,headers:h,body:body!==undefined?JSON.stringify(body):undefined})}catch(e){throw new Error('The server cannot be reached.')}
+  const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
+  if(!r.ok)throw new Error(d?.error||t||r.statusText);
+  return d;
+}
+let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),5000)}
+const when=d=>new Date(d).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
+
+let V=null,TYPES={},RIGHTS={},frameKey='';
+/* Titles come from the version the run uses now; an older step may name
+   something it no longer has. */
+const st=k=>V.definition.states.find(s=>s.key===k)?.title||k;
+const ac=k=>V.definition.actions.find(a=>a.key===k);
+const main=()=>$('#formbox iframe')?.contentWindow.officiaForm;
+
+async function load(){
+  try{
+    V=await api('GET',`/objects/${ID}/run`);
+    if(!Object.keys(TYPES).length){const[t,a]=await Promise.all([api('GET','/types'),api('GET','/actions')]);TYPES=Object.fromEntries(t.map(x=>[x.name,x.title]));RIGHTS=Object.fromEntries(a.map(x=>[x.name,x.title]))}
+  }catch(e){if(!V){$('#info').textContent='Could not open the run: '+e.message}else toast(e.message);return}
+  $('#main').hidden=false;draw();
+}
+function draw(){
+  document.title=V.name+' · '+st(V.state);
+  $('#title').textContent=V.name;
+  const wf=esc(V.definition.title||'Workflow');
+  $('#info').innerHTML=`${V.workflow.readable?`<a href="/workflow-designer/?object=${V.workflow.id}&view=1" target="_blank">${wf}</a>`:wf} ${esc(V.version)} · step ${V.step} · owner ${esc(V.owner||'nobody')}`;
+  drawNow();drawForm();drawAtts();drawHist();
+}
+function drawNow(){
+  const acts=V.actions,mine=acts.filter(a=>a.allowed),none=acts.length&&!mine.length;
+  const rights=[...new Set(acts.map(a=>RIGHTS[a.right]||a.right))].map(r=>`“${esc(r)}”`).join(' or ');
+  $('#now').innerHTML=`<div class="state"><b>${esc(st(V.state))}</b>${V.finished?'<span class="end">Finished</span>':''}</div>
+   ${V.finished?'<p class="hint">Nothing more happens in this run. It is read only.</p>':''}
+   ${V.offered_to_me?'<div class="offer"><span>This run is being handed over to you. You can act on it without taking it over.</span><button class="btn" data-act="take">Take over</button></div>':V.proposed_owner?`<p class="hint">Handed to ${esc(V.proposed_owner)}, who has not taken it over yet.</p>`:''}
+   ${acts.length?`<div class="acts">${acts.map((a,i)=>`<button class="btn${i===0&&a.allowed?' pri':''}" data-step="${esc(a.key)}"${a.allowed?'':` disabled title="You need the right “${esc(RIGHTS[a.right]||a.right)}” on this run"`}>${esc(a.title)}${a.form||a.group?'…':''}</button>`).join('')}</div>`:''}
+   ${none?`<p class="hint">You may look, but these steps need the right ${rights}.</p>`:''}`;
+}
+/* The frame stays while nothing about it changes, so what is being typed into
+   the form is not lost when a step or an attachment reloads the page. */
+function drawForm(){
+  const read=V.form_rights.includes('read'),edit=V.form_rights.includes('write')&&!V.finished,key=[read,edit].join();
+  if(key===frameKey)return;frameKey=key;
+  $('#formbox').innerHTML=read?`<iframe title="Main form" src="/form-designer/?data=${V.main_form}&embed=1&mode=${edit?'edit':'view'}"></iframe>`:'<h2>Main form</h2><p class="hint">You may not see the main form of this run.</p>';
+}
+function drawAtts(){
+  const w=V.rights.includes('write')&&!V.finished;
+  $('#atts').innerHTML=`<h2>Attached</h2>${V.attachments.length?`<ul class="att">${V.attachments.map(a=>`<li><div>${a.readable?`<a href="${esc(link(a))}" target="_blank" rel="noopener">${esc(a.name)}</a>`:'<span>Something you may not see</span>'}<small>${a.readable?esc(TYPES[a.object_type]||a.object_type)+' · ':''}${esc(a.by_name)}, ${when(a.at)}</small></div>${w?`<button class="btn sm" data-det="${a.object_id}" aria-label="Detach ${esc(a.name||'this')}">Detach</button>`:''}</li>`).join('')}</ul>`:'<p class="hint">Nothing is attached.</p>'}${w?'<button class="btn sm" data-act="attach" style="margin-top:10px">Attach…</button>':''}`;
+}
+/* The page that opens an object; a policy or a group is looked at in the trees. */
+function link(a){
+  const id=a.object_id,t=a.object_type;
+  if(t==='workflow-instance'&&a.form_schema)return`/workflow-run/?object=${id}`;
+  if(t==='workflow-definition')return`/workflow-designer/?object=${id}&view=1`;
+  if(t==='form-definition'||t==='workflow-action-form')return`/form-designer/?object=${id}&tab=try&readonly=1`;
+  if(t==='form-data'&&a.form_schema)return`/form-designer/?data=${id}&mode=${a.rights.includes('write')?'edit':'view'}`;
+  if(t==='file')return`/api/objects/${id}/content`;
+  return`/trees/?open=${id}`;
+}
+function shown(p,v){
+  if(v===undefined||v===null||v==='')return null;
+  if(Array.isArray(v)||typeof v==='object'||/-ref$/.test(p?.format||''))return undefined;
+  if(typeof v==='boolean')return v?'Yes':'No';
+  return p?.oneOf?.find(o=>o.const===v)?.title||String(v);
+}
+function answers(s){
+  if(!s.input)return'';
+  const P=s.input_form?.properties||{},ord=s.input_form?.['x-order']||Object.keys(P);let more=false;
+  const rows=ord.filter(k=>P[k]).map(k=>{const v=shown(P[k],s.input[k]);if(v===undefined)more=true;return v==null?'':`<dt>${esc(P[k].title||k)}</dt><dd>${esc(v)}</dd>`}).join('');
+  return(rows?`<dl>${rows}</dl>`:'')+(more?`<button class="link" data-input="${s.step}">Everything that was filled in</button>`:'');
+}
+function drawHist(){
+  $('#hist').innerHTML=`<h2>History</h2><ol class="hist">${V.steps.slice().reverse().map(s=>{
+    const a=s.action&&ac(s.action),many=a&&a.results.length>1;
+    const what=s.step===0?'Started':`${esc(a?.title||s.action)}${many?` (${esc(a.results.find(r=>r.key===s.result)?.title||s.result)})`:''}`;
+    return`<li${s.automatic?' class="auto"':''}><b>${what}</b> ${s.to_state===s.from_state?`stays in ${esc(st(s.to_state))}`:`→ ${esc(st(s.to_state))}`}<small>${s.automatic?'Automatic, when opened by ':''}${esc(s.by_name)}, ${when(s.at)} · ${esc(s.version)}</small>${s.handed_to?`<small>Handed to ${esc(s.handed_to)}</small>`:''}${answers(s)}</li>`}).join('')}</ol>`;
+}
+
+/* ---------- dialogs ---------- */
+const dlg=$('#dlg');
+function open(html,ok){
+  dlg.innerHTML=`${html}<p class="derr" id="derr" role="alert"></p><div class="acts"><button class="btn" data-close>${ok?'Cancel':'Close'}</button>${ok?`<button class="btn pri" id="dok">${esc(ok)}</button>`:''}</div>`;
+  if(!dlg.open)dlg.showModal();
+}
+dlg.addEventListener('click',e=>{if(e.target.closest('[data-close]'))dlg.close()});
+/* A frame with a form that is not stored anywhere. */
+async function askFrame(box,form,data,edit){
+  box.innerHTML='<iframe title="Form" src="/form-designer/?ask=1&embed=1"></iframe>';
+  const f=box.firstChild;
+  for(let i=0;i<200&&!f.contentWindow?.officiaForm?.ready;i++)await new Promise(r=>setTimeout(r,25));
+  const F=f.contentWindow?.officiaForm;if(!F)throw new Error('The form could not be loaded.');
+  F.onescape=()=>dlg.close();F.open(form,data,edit);return F;
+}
+async function doStep(key){
+  const a=V.actions.find(x=>x.key===key);if(!a)return;
+  // What is typed into the main form belongs to the step.
+  try{if(main()?.dirty()&&!await main().save())return toast('The main form has changes that cannot be saved yet. Fix them first.')}
+  catch(e){return toast('The main form was not saved, so nothing was done: '+e.message)}
+  const send=async(input,hand_to)=>{await api('POST',`/objects/${ID}/run/step`,{action:key,input,hand_to})};
+  const after=async()=>{await load();toast(`${a.title}: now “${st(V.state)}”.`)};
+  if(!a.form&&!a.group){
+    $('#now').querySelectorAll('button').forEach(b=>b.disabled=true);
+    try{await send()}catch(e){await load();return toast(e.message)}
+    return after();
+  }
+  open(`<h2>${esc(a.title)}</h2><p class="hint">Leads to “${esc(st(a.to))}”.</p><div id="ask"></div>${a.group?(a.candidates.length?`<label class="f">Who in ${esc(a.group)} gets it next<select id="who"><option value="">Choose a person…</option>${a.candidates.map(c=>`<option value="${c.id}">${esc(c.name)}${c.owner?' (has it already)':''}</option>`).join('')}</select></label>`:`<p class="derr">${a.may_hand_over?`Nobody in ${esc(a.group)} may take over this run and its form`:'This step hands the run and its form over, and you may not do that; its owner can'}, so you cannot do this step.</p>`):''}`,a.title);
+  if(a.group&&!a.candidates.length)$('#dok').disabled=true;
+  let F=null;
+  const go=async()=>{
+    const input=F?F.read():undefined;if(input===null)return;
+    const who=a.group?$('#who').value:undefined;if(a.group&&!who){$('#derr').textContent='Choose who gets it next.';return}
+    $('#dok').disabled=true;
+    try{await send(input,who)}catch(e){$('#derr').textContent=e.message;$('#dok').disabled=false;load();return}
+    dlg.close();await after();
+  };
+  $('#dok').addEventListener('click',go);
+  if(a.form)try{$('#dok').disabled=true;F=await askFrame($('#ask'),a.form,{},true);F.onsubmit=go;if(!a.group||a.candidates.length)$('#dok').disabled=false}catch(e){$('#derr').textContent=e.message}
+}
+/* Pick something to attach by walking the folders. */
+async function attach(){
+  open('<h2>Attach</h2><p class="hint">The object stays where it is; the run refers to it.</p><nav class="crumbs" id="crumbs" aria-label="Folder"></nav><div class="browse" id="br"></div>','Attach');
+  $('#dok').disabled=true;let sel=null;
+  const taken=new Set([ID,V.main_form,...V.attachments.map(a=>a.object_id)]);
+  const show=async node=>{
+    sel=null;$('#dok').disabled=true;$('#derr').textContent='';
+    try{
+      if(!node){const t=await api('GET','/trees');$('#crumbs').innerHTML='<b>Trees</b>';$('#br').innerHTML=t.map(x=>`<button data-go="${x.root_id}"><span>${esc(x.name)}</span><small>Tree</small></button>`).join('');return}
+      const l=await api('GET',`/nodes/${node}`),P=l.path||[];
+      $('#crumbs').innerHTML='<button class="link" data-go="">Trees</button>'+P.map((p,i)=>`<span>/</span>${i<P.length-1&&p.id?`<button class="link" data-go="${p.id}">${esc(p.name)}</button>`:`<b>${esc(p.name)}</b>`}`).join('');
+      $('#br').innerHTML=l.nodes.map(n=>`<button data-go="${n.id}"><span>${esc(n.name)}</span><small>Folder</small></button>`).join('')+l.leaves.filter(x=>x.object_readable).map(x=>`<button data-pick="${x.object_id}" aria-pressed="false"${taken.has(x.object_id)?' disabled':''}><span>${esc(x.name)}</span><small>${esc(TYPES[x.object_type]||x.object_type)}</small></button>`).join('')||'<p class="hint" style="padding:10px">This folder is empty.</p>';
+    }catch(e){$('#derr').textContent=e.message}
+  };
+  const nav=e=>{const g=e.target.closest('[data-go]');if(g)return show(g.dataset.go);const p=e.target.closest('[data-pick]');if(p){sel=p.dataset.pick;$('#br').querySelectorAll('[data-pick]').forEach(b=>b.setAttribute('aria-pressed',b===p));$('#dok').disabled=false}};
+  $('#br').addEventListener('click',nav);$('#crumbs').addEventListener('click',nav);
+  $('#dok').addEventListener('click',async()=>{if(!sel)return;try{await api('PUT',`/objects/${ID}/run/attachments/${sel}`)}catch(e){$('#derr').textContent=e.message;return}dlg.close();load()});
+  const here=await api('GET',`/objects/${ID}/placements`).catch(()=>[]);show(here[0]?.node_id);
+}
+document.addEventListener('click',async e=>{
+  const s=e.target.closest('[data-step]');if(s)return doStep(s.dataset.step);
+  const d=e.target.closest('[data-det]');if(d){try{await api('DELETE',`/objects/${ID}/run/attachments/${d.dataset.det}`)}catch(x){toast(x.message)}return load()}
+  const i=e.target.closest('[data-input]');if(i){const x=V.steps.find(v=>v.step===+i.dataset.input);open(`<h2>${esc(ac(x.action)?.title||x.action)}</h2><p class="hint">Filled in by ${esc(x.by_name)}, ${when(x.at)}.</p><div id="ask"></div>`);return askFrame($('#ask'),x.input_form,x.input,false).catch(x=>{$('#derr').textContent=x.message})}
+  const a=e.target.closest('[data-act]')?.dataset.act;
+  if(a==='attach')return attach();
+  if(a==='take'){
+    // The form was handed over with the run; someone may have taken one of them.
+    try{await api('POST',`/objects/${ID}/takeover`);await api('POST',`/objects/${V.main_form}/takeover`).catch(()=>{});toast('You are now the owner of the run and its form.')}catch(x){toast(x.message)}
+    load();
+  }
+});
+// Someone else may have moved it on while this tab was in the background.
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&V&&!dlg.open)load()});
+if(ID)load();else $('#info').textContent='No run was named. Open one from the trees.';
+}
+</script>
+</body>
+</html>

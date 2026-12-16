@@ -1,7 +1,7 @@
 # Workflows
 
 The design agreed on 2026-12-16. Built so far: definitions, the editor, checks
-and versions (step 1 of the order of work).
+and versions, runs and their screen (steps 1 to 3 of the order of work).
 
 A **workflow** (type `workflow-definition`) is an object, like a form
 definition. A **workflow run** (type `workflow-instance`) is an instance of it,
@@ -173,6 +173,31 @@ the run stays in *Waiting for approval*; frank approves, and the result script
 sees two approvals and leads on to *Approved*. So a script trusts only the
 stored data, never what the user saw.
 
+### Starting and changing a run
+
+`POST /api/nodes/{id}/runs` starts a run of a published workflow, in one
+transaction with its main form. It needs write on the folder and read on the
+workflow; a folder that limits its types must take both workflow runs and
+filled forms. A run is not data: it is never created, saved, retyped or
+duplicated like other objects, only moved on by `POST /api/objects/{id}/run/step`.
+Its main form keeps its type and form. `src/runs.rs` does all this.
+
+A step that hands over needs hand-over on the run and its main form, unless
+the chosen person owns both already. The offers end when the run leaves the
+state. The person may act without taking over, if the policy lets them.
+
+A finished run takes no steps and no attachments. Its main form follows its
+own policy, as everything does, so someone with write can still change it
+outside the run's screen.
+
+The form of an action is not versioned: a run asks for it as it is now. Each
+step keeps a copy of the form beside the answers, so the history stays
+readable when the form changes.
+
+The screen is `/workflow-run/?object=<id>`. The main form and the action forms
+are the form designer's page in a frame (`&embed=1`, `&ask=1`). A step saves
+unsaved changes in the main form first, and does nothing if that fails.
+
 ### Parallel work
 
 Parallel branches are not in the model. Run them as separate workflows: for
@@ -183,8 +208,7 @@ main run, and a step waits until both are finished.
 ### Hidden fields
 
 A script sets `X_visible` of the main form with the acting user's rights: the
-show/hide call needs write on the filled form (today it is for administrators
-only). Saving a form still never changes `X_visible`: showing a field is a
+show/hide call needs write on the filled form. Saving a form still never changes `X_visible`: showing a field is a
 deliberate act, not part of filling in.
 
 ## Tables
@@ -194,9 +218,9 @@ deliberate act, not part of filling in.
 | `objects`, type `workflow-definition` | The workflow and its draft definition (JSON) |
 | `workflow_versions` | Each published version: workflow, `major`, `minor`, `patch`, the frozen definition, when, by whom; unique per workflow and version |
 | `objects`, type `workflow-instance` | The run: name, owner, policy, hand-over, like any object |
-| `workflow_runs` | Run, workflow, major version, current state, step number, main form, finished |
+| `workflow_runs` | Run, workflow, major version, current state, step number, main form. Finished means its state offers no action |
 | `workflow_attachments` | Run, object, attached at step, by whom |
-| `workflow_steps` | Immutable, one per step: run, step number, when, login and acting user, version used, from state, action, result, to state, the action form's input (JSON, if any), automatic or not; unique per run and step. Step 0 records the start |
+| `workflow_steps` | Immutable, one per step: run, step number, when, login and acting user, version used, from state, action, result, to state, the action form's input (JSON, if any) and that form, automatic or not, whom it was handed to; unique per run and step. Step 0 records the start |
 
 The action form's input lives in its step row: immutable, related to the run,
 with the step number and the time.

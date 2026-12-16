@@ -580,7 +580,7 @@ $('#usrbtn').addEventListener('click',manageUsers);
 const TEXTY=['note','markdown-note','workflow-definition','workflow-action-form','form-definition','form-data','workflow-instance'];
 /* Text and form data convert into each other, so a note made by mistake can become a filled form. */
 const KIND_TYPES={text:TEXTY,form:TEXTY,file:['file'],blob:['file']};
-const BUILTIN_ONLY=['acl','group','role'];
+const BUILTIN_ONLY=['acl','group','role','workflow-instance'];
 async function changeType(it){
   if(!it)return;
   try{if(!S.types)S.types=await api('GET','/types')}catch(e){return fail(e)}
@@ -611,6 +611,8 @@ const HANDLERS={
   'form-designer':{kinds:['form'],tab:true,run:it=>designer(it)},
   'workflow-designer':{kinds:['form'],tab:true,run:it=>window.open(`/workflow-designer/?object=${it.object_id}`,'_blank')},
   'workflow-view':{kinds:['form'],tab:true,run:it=>window.open(`/workflow-designer/?object=${it.object_id}&view=1`,'_blank')},
+  // A run knows its workflow; data made before runs existed does not.
+  'workflow-run':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>window.open(`/workflow-run/?object=${it.object_id}`,'_blank')},
   'form-preview':{kinds:['form'],tab:true,run:it=>designer(it,'&tab=try&readonly=1')},
   // Filled forms open in the form they fill in; without one, these do not fit.
   'form-fill':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>formPage(it,'edit')},
@@ -838,7 +840,7 @@ async function manageActions(){
   },'Actions saved.');
 }
 $('#actbtn').addEventListener('click',manageActions);
-const HANDLER_INFO={'form-designer':'Form designer','workflow-designer':'Workflow designer','workflow-view':'Workflow viewer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','markdown-editor':'Markdown editor','markdown-view':'Markdown viewer','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
+const HANDLER_INFO={'form-designer':'Form designer','workflow-designer':'Workflow designer','workflow-view':'Workflow viewer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','workflow-run':'Workflow run','markdown-editor':'Markdown editor','markdown-view':'Markdown viewer','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
 async function manageTypes(){
   try{[S.types,S.actions]=await Promise.all([api('GET','/types'),api('GET','/actions')])}catch(e){return fail(e)}
   const w=S.me?.actions_rights?.includes('write');
@@ -962,7 +964,7 @@ async function newFolder(){
   let n;try{n=await api('POST','/nodes',{parent_id:S.cur,name:'New folder'})}catch(e){return fail(e)}
   S.kids.delete(S.cur);await refresh();S.sel=new Set(['n:'+n.id]);S.anchor='n:'+n.id;render();startRename('n:'+n.id);
 }
-const TEMPLATES={'form-data':'{}','workflow-instance':'{}','markdown-note':'','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-definition':'','workflow-action-form':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}',acl:'',group:'',role:'',note:''};
+const TEMPLATES={'form-data':'{}','workflow-instance':'','markdown-note':'','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-definition':'','workflow-action-form':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}',acl:'',group:'',role:'',note:''};
 /* A form-definition picker that stays usable with many forms: grouped by
    folder, with a search box that narrows the list as you type. */
 function formOptions(defs,cur,none,q=''){
@@ -984,23 +986,32 @@ async function newItem(){
   const names=[...new Set([...F.types,...(F.types_only?[]:typeOrder())])].filter(t=>t!=='file'&&(t!=='role'||S.me?.admin));
   if(!names.length)return toast(F.types.includes('file')?'This folder takes only files. Use Upload.':'This folder takes only folders.',true);
   const opts=names.map(t=>`<option value="${esc(t)}">${esc(tlabel(t))}</option>`).join('');
-  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden>Form definition<span id="nfs"></span><select name="form" id="nf"></select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
+  const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden><span id="nft"></span><span id="nfs"></span><select name="form" id="nf"></select><span class="hint" id="nfh" style="font-weight:400"></span></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
     const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='markdown-note';
     if(!name)throw new Error('A name cannot be empty.');
     if(type==='acl')return{type,name,kind:'acl',content:[]};
     if(type==='group'||type==='role')return{type,name,kind:'group',content:[]};
     if(type==='workflow-definition')return{type,name,kind:'form',content:{title:name,states:[],actions:[],transitions:[]}};
+    if(type==='workflow-instance'){if(!F.form.value)throw new Error('Choose the workflow to start.');return{type,name,kind:'run',workflow:F.form.value}}
     if(type==='form-data'&&F.form.value)return{type,name,kind:'form',content:{},form_schema:F.form.value};
     let content=F.content.value;if(!text){try{content=JSON.parse(content||'null')}catch(x){throw new Error('The content is not valid JSON: '+x.message)}}
     return{type,name,kind:text?'text':'form',content};
   });
   $('#dok').textContent='Create';
-  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='workflow-definition'?'An empty workflow. It opens in the workflow designer next.':t==='note'?'Stored as text.':t==='markdown-note'?'Text with headings, lists, links and tables. It opens in its editor next.':'Stored as JSON form data.'};
+  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='workflow-instance'?'':t==='workflow-definition'?'An empty workflow. It opens in the workflow designer next.':t==='note'?'Stored as text.':t==='markdown-note'?'Text with headings, lists, links and tables. It opens in its editor next.':'Stored as JSON form data.'};
   // Filled forms pick the form definition they fill in; with none, raw JSON.
-  let defs=null;
+  let defs=null,flows=null;
   const syncForm=async()=>{
-    const isData=$('#nt').value==='form-data';$('#nfl').hidden=!isData;if(!isData)return;
-    if(!defs){$('#nf').innerHTML='<option value="">Loading…</option>';defs=await api('GET','/objects?type=form-definition').catch(()=>[]);
+    const ty=$('#nt').value,isRun=ty==='workflow-instance',isData=ty==='form-data';$('#nfl').hidden=!isData&&!isRun;if(!isData&&!isRun)return;
+    $('#nft').textContent=isRun?'Workflow':'Form definition';$('#nfh').textContent=isRun?'Only published workflows can be started.':'The form used to fill in and view this data.';
+    if(isRun){
+      defs=null;$('#nfs').innerHTML='';
+      if(!flows){$('#nf').innerHTML='<option value="">Loading…</option>';flows=await api('GET','/workflows').catch(()=>[]);if($('#nt')?.value!==ty)return}
+      if(!$('#nf').dataset.run){$('#nf').innerHTML=flows.length?formOptions(flows,flows[0].id,'Choose…'):'<option value="">There is no published workflow you may read</option>';$('#nf').dataset.run='1'}
+      $('#nh').textContent='The run and its empty main form are made here. It opens next.';return;
+    }
+    delete $('#nf').dataset.run;
+    if(!defs){$('#nf').innerHTML='<option value="">Loading…</option>';const d=await api('GET','/objects?type=form-definition').catch(()=>[]);if($('#nt')?.value!==ty)return;defs=d;
       const none='No form: enter JSON';$('#nf').innerHTML=formOptions(defs,defs[0]?.id,none);$('#nfs').innerHTML=formSearch(defs);
       wireFormSearch($('#nfs input'),$('#nf'),defs,null,none,syncForm)}
     const raw=!$('#nf').value;$('#nc').parentElement.hidden=!raw;
@@ -1009,11 +1020,11 @@ async function newItem(){
   $('#nf').addEventListener('change',syncForm);
   $('#nt').addEventListener('change',()=>{sync();syncForm()});sync();syncForm();dlg.querySelector('[name=name]').focus();
   const v=await p;if(!v)return;
-  let l;try{l=await api('POST',`/nodes/${S.cur}/objects`,v)}catch(e){return fail(e)}
+  let l;try{l=v.kind==='run'?await api('POST',`/nodes/${S.cur}/runs`,{workflow:v.workflow,name:v.name}):await api('POST',`/nodes/${S.cur}/objects`,v)}catch(e){return fail(e)}
   S.pendingSel='l:'+l.id;await refresh();
   if(v.kind==='acl')editAcl(l.object_id);
   if(v.kind==='group')editGroup(l.object_id);
-  if(v.form_schema||v.type==='workflow-definition'||v.type==='markdown-note')openItem(l);
+  if(v.form_schema||v.kind==='run'||v.type==='workflow-definition'||v.type==='markdown-note')openItem(l);
 }
 async function upload(target,files){
   if(!files.length)return;
@@ -1189,7 +1200,12 @@ $('#who').addEventListener('change',async e=>{
   const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id).catch(()=>S.open.delete(id))));
   const h=location.hash.slice(1);S.cur=(h!=='inbox'&&h!=='log'&&h)||S.trees[0]?.root_id||null;
   if(h==='inbox')S.view='inbox';
+  // ?open=<object>: go to it and, when it opens in a dialog, open it.
+  const want=new URLSearchParams(location.search).get('open');let at=null;
+  if(want){history.replaceState(null,'',location.pathname);at=(await api('GET',`/objects/${want}/placements`).catch(()=>[]))[0];if(at){S.cur=at.node_id;S.pendingSel='l:'+at.leaf_id}else toast('You may open this object, but not the folder it is in.',true)}
+  if(!S.types)S.types=await api('GET','/types').catch(()=>null);
   await loadListing();await loadInbox();render();if(h==='log')showLog();
+  const it=at&&S.listing?.leaves.find(l=>l.id===at.leaf_id);if(it&&!HANDLERS[openers(it).usable[0]?.handler]?.tab)openItem(it);
 })();
 }
 </script>
