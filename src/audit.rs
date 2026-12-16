@@ -474,3 +474,82 @@ async fn entry_sets(
     };
     Ok(Some((before, after)))
 }
+
+/// One version of an object's content, numbered from 1, oldest first.
+#[derive(Debug, Serialize)]
+pub struct VersionInfo {
+    pub number: usize,
+    /// The saved version's id in `object_history`; none for the current one.
+    pub history_id: Option<i64>,
+    /// When this version was made.
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    pub current: bool,
+}
+
+/// A history id (none for the current row), when it was made, and content.
+type VersionRow = (Option<i64>, OffsetDateTime, Option<Value>, Option<String>);
+
+/// Only an administrator acting as themselves sees old versions.
+fn need_own_admin(who: &Actor) -> AppResult<()> {
+    if !who.is_admin() || who.on_behalf_of.is_some() {
+        return Err(AppError::Forbidden(
+            "only administrators, acting as themselves, see earlier versions".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The versions of an object's content: its history rows whose content
+/// differs from the one before, and the current one.
+pub async fn versions(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<VersionInfo>> {
+    need_own_admin(who)?;
+    let rows: Vec<VersionRow> = sqlx::query_as(
+        "select history_id, updated_at, form_data, text_content from object_history where id = $1 \
+         union all select null, updated_at, form_data, text_content from objects where id = $1 \
+         order by 1 nulls last",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    if rows.is_empty() {
+        return Err(AppError::NotFound("no such object".into()));
+    }
+    let mut out: Vec<VersionInfo> = Vec::new();
+    let mut last: Option<(Option<Value>, Option<String>)> = None;
+    let n = rows.len();
+    for (i, (hid, at, fd, tx)) in rows.into_iter().enumerate() {
+        let content = (fd, tx);
+        let current = i + 1 == n;
+        if last.as_ref() == Some(&content) {
+            // Only the name, owner or policy changed: the same content.
+            if current && let Some(v) = out.last_mut() {
+                v.history_id = None;
+                v.current = true;
+            }
+            continue;
+        }
+        last = Some(content);
+        out.push(VersionInfo {
+            number: out.len() + 1,
+            history_id: hid,
+            at,
+            current,
+        });
+    }
+    Ok(out)
+}
+
+/// One saved version's form data.
+pub async fn version(db: &PgPool, who: &Actor, id: Uuid, history_id: i64) -> AppResult<Value> {
+    need_own_admin(who)?;
+    let v: Option<Option<Value>> = sqlx::query_scalar(
+        "select form_data from object_history where id = $1 and history_id = $2",
+    )
+    .bind(id)
+    .bind(history_id)
+    .fetch_optional(db)
+    .await?;
+    v.flatten()
+        .ok_or_else(|| AppError::NotFound("no such version".into()))
+}

@@ -66,6 +66,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/owner", axum::routing::put(put_owner))
         .route("/api/inbox", get(inbox))
         .route("/api/log", get(activity_log))
+        .route("/api/objects/{id}/versions", get(object_versions))
+        .route("/api/objects/{id}/versions/{hid}", get(object_version))
         .route(
             "/api/objects/{id}/visible/{field}",
             axum::routing::put(put_visible),
@@ -457,6 +459,7 @@ async fn me(
         "id": who.user_id, "username": name,
         "forest_rights": forest, "actions_rights": actions,
         "admin": who.is_admin(),
+        "acting_for_other": who.on_behalf_of.is_some(),
         "login_admin": login_admin, "god_allowed": login_admin && actor_admin, "god": who.god,
     })))
 }
@@ -893,6 +896,23 @@ async fn put_visible(
 ) -> AppResult<StatusCode> {
     tree::set_field_visible(&s.db, &who, id, &field, visible).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The versions of an object's content; administrators acting as themselves.
+async fn object_versions(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(crate::audit::versions(&s.db, &who, id).await?))
+}
+
+async fn object_version(
+    State(s): State<AppState>,
+    who: Actor,
+    Path((id, hid)): Path<(Uuid, i64)>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(crate::audit::version(&s.db, &who, id, hid).await?))
 }
 
 async fn inbox(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {

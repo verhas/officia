@@ -169,6 +169,10 @@ body.sheet #design{padding-bottom:60vh}
 @media (max-width:600px){.top h1{font-size:20px;width:100%}.tabs button{padding:8px 10px}.row2{grid-template-columns:minmax(0,1fr)}.paper{border-radius:4px}}
 @media (prefers-reduced-motion:reduce){.slot{transition:none}}
 body.god{background:#b3261e!important}
+.verpanel{margin:0 0 16px;padding:12px 14px;border:1px solid var(--line,#ddd);border-radius:8px;background:#fafafa}
+.vers{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}.vers .btn{font-size:13px;padding:3px 10px}
+.verbanner{margin:10px 0 0;padding:8px 12px;background:#fff4d6;border-radius:6px}
+.hiddenf{border-left:3px dashed #b88a00;padding-left:10px;opacity:.85}
 </style>
 </head>
 <body>
@@ -657,8 +661,9 @@ const tz=v=>{const d=new Date(v);if(!v||isNaN(d))return v;const o=-d.getTimezone
    designer's own preview. */
 function q(f,p){
   const par=p.includes('/')?getAt(pvData,p.slice(0,p.lastIndexOf('/'))):pvData;
-  if(DATA&&f.hidden&&par?.[f.key+'_visible']!==true)return'';
-  return q0(f,p)+byLine(f,par);
+  const off=DATA&&f.hidden&&par?.[f.key+'_visible']!==true;
+  if(off&&!SHOWALL)return'';
+  return(off?'<div class="hiddenf">':'')+q0(f,p)+byLine(f,par)+(off?'<p class="help">Hidden: others do not see this field yet.</p></div>':'');
 }
 function q0(f,p){
   const v=getAt(pvData,p),id=pid(p),req=f.required?'<b aria-label="required">*</b>':'',hp=f.help?`<small class="help" style="display:block">${esc(f.help)}</small>`:'';
@@ -693,7 +698,7 @@ function q0(f,p){
 function byLine(f,par){const b=DATA&&f.track&&par?.[f.key+'_filled_by'];return b?`<p class="help" style="margin:-10px 0 14px">Last changed by <b>${esc(b)}</b></p>`:!DATA&&(f.hidden||f.track)?`<p class="help" style="margin:-10px 0 14px">${f.hidden?'Hidden until the workflow shows it. ':''}${f.track?'Records who last changed it.':''}</p>`:''}
 function renderTry(keep){
   if(!keep&&!DATA){pvData=seed(model.fields,{});pvChecked=false}
-  $('#pv').innerHTML=`<div class="phead" style="cursor:default"><h2>${esc(model.title)}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div><form id="pvform" novalidate>${model.fields.map(f=>q(f,f.key)).join('')||'<p class="empty">Add fields on the Design tab first.</p>'}<div class="ch"><button class="btn pri" type="submit">Check and submit</button><button class="btn" type="button" data-act="reset">Clear</button></div><p class="status" id="pvstatus" role="status"></p></form><p class="sample">Attachment choices are sample objects.</p>`;
+  $('#pv').innerHTML=adminPanel()+`<div class="phead" style="cursor:default"><h2>${esc(model.title)}</h2>${model.description?`<p>${esc(model.description)}</p>`:''}</div><form id="pvform" novalidate>${model.fields.map(f=>q(f,f.key)).join('')||'<p class="empty">Add fields on the Design tab first.</p>'}<div class="ch"><button class="btn pri" type="submit">Check and submit</button><button class="btn" type="button" data-act="reset">Clear</button></div><p class="status" id="pvstatus" role="status"></p></form><p class="sample">Attachment choices are sample objects.</p>`;
   if(DATA){
     const ch=$('#pv .ch');
     if(EDIT)ch.innerHTML='<button class="btn pri" type="submit">Check and save</button>';
@@ -751,7 +756,7 @@ pv.addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(!a)ret
   if(a.dataset.act==='reset')renderTry(false);
 });
 pv.addEventListener('submit',async e=>{e.preventDefault();pvChecked=true;const n=runCheck();if(n){const b=pv.querySelector('[aria-invalid=true]');b&&b.focus();return}
-  if(DATA&&EDIT){const st=$('#pvstatus');try{await oapi('PUT',`/objects/${DATA}/content`,pvData);savedData=JSON.stringify(pvData);st.className='status okk';st.textContent='Saved.'}catch(x){st.className='status no';st.textContent='Not saved: '+x.message}}});
+  if(DATA&&EDIT){const st=$('#pvstatus');try{await oapi('PUT',`/objects/${DATA}/content`,pvData);await reloadData();const s2=$('#pvstatus');s2.className='status okk';s2.textContent='Saved.'}catch(x){st.className='status no';st.textContent='Not saved: '+x.message}}});
 function fieldByPath(p){let list=model.fields,f=null;for(const k of p.split('/')){if(/^\d+$/.test(k))continue;f=list.find(x=>x.key===k);list=f?.children||[]}return f}
 
 /* ---------- json ---------- */
@@ -773,6 +778,35 @@ const mq=matchMedia('(max-width:900px)');mq.addEventListener?.('change',()=>rend
 
 const start=()=>{if(!model.fields.length&&!sel)sel='form';else if(!sel&&model.fields[5])sel=model.fields[5].id;sheetOpen=!mq.matches;setTab(tab)};
 const boot=d=>{if(DATA)return loadData();if(OBJ)return loadObject();if(d&&d.model){model=d.model;tab=d.tab||tab}start()};
+/* After saving, show what the server stored: it signs tracked fields and
+   keeps hidden ones, so the page's own copy may differ. */
+async function reloadData(){
+  const data=await oapi('GET',`/objects/${DATA}/content`);
+  pvData=Object.assign(seed(model.fields,{}),data&&typeof data==='object'&&!Array.isArray(data)?data:{});
+  savedData=JSON.stringify(pvData);renderTry(true);
+}
+/* Administrators acting as themselves, viewing: the versions, and hidden
+   fields on request. */
+let ADMINVIEW=false,SHOWALL=false,VERSIONS=[],VER=null,CURRENT=null;
+async function loadVersions(){
+  try{const me=await oapi('GET','/me');ADMINVIEW=!!me.admin&&!me.acting_for_other&&!EDIT}catch(e){ADMINVIEW=false}
+  if(!ADMINVIEW)return;
+  try{VERSIONS=await oapi('GET',`/objects/${DATA}/versions`)}catch(e){VERSIONS=[]}
+}
+async function showVersion(n){
+  const v=VERSIONS.find(x=>x.number===n);if(!v)return;
+  if(v.current){pvData=CURRENT;VER=null}else{const d=await oapi('GET',`/objects/${DATA}/versions/${v.history_id}`);pvData=Object.assign(seed(model.fields,{}),d||{});VER=v}
+  renderTry(true);
+}
+function adminPanel(){
+  if(!ADMINVIEW)return'';
+  const cur=VER?VER.number:VERSIONS.at(-1)?.number;
+  return`<div class="verpanel"><label class="single"><input type="checkbox" id="showall" ${SHOWALL?'checked':''}> Show hidden fields</label>
+  <div class="vers"><b>Versions</b>${VERSIONS.slice().reverse().map(v=>`<button type="button" class="btn${v.number===cur?' pri':''}" data-ver="${v.number}">Version ${v.number} · ${new Date(v.at).toLocaleString()}${v.current?' (current)':''}</button>`).join('')}</div>
+  ${VER?`<p class="verbanner">You are looking at <b>version ${VER.number}</b> of ${VERSIONS.length}, from ${new Date(VER.at).toLocaleString()}. It is read only.</p>`:''}</div>`;
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-ver]');if(b)showVersion(+b.dataset.ver)});
+document.addEventListener('change',e=>{if(e.target.id==='showall'){SHOWALL=e.target.checked;renderTry(true)}});
 async function loadData(){
   document.body.classList.add('datamode');document.querySelector('.top h1').textContent='Form';$('#objinfo').hidden=false;$('#objinfo').textContent='Loading…';
   try{
@@ -780,7 +814,7 @@ async function loadData(){
     canWrite=rights.includes('write');EDIT=EDIT&&canWrite;
     model={title:form?.title||'Form',description:form?.description||'',fields:form?.properties?fieldsFrom(form):[]};
     pvData=Object.assign(seed(model.fields,{}),data&&typeof data==='object'&&!Array.isArray(data)?data:{});
-    savedData=JSON.stringify(pvData);
+    savedData=JSON.stringify(pvData);CURRENT=pvData;await loadVersions();
     $('#objinfo').textContent=EDIT?'Filling in the form':'Viewing the form'+(canWrite?'':' (read only)');
     document.title=model.title+(EDIT?' · Fill in':' · View');
   }catch(e){$('#objinfo').textContent='Could not open the filled form: '+e.message;model=blank()}
