@@ -227,6 +227,40 @@ deliberate act, not part of filling in.
 The action form's input lives in its step row: immutable, related to the run,
 with the step number and the time.
 
+## Scripts
+
+Agreed on 2026-12-16, not built yet.
+
+A script is an object of type `workflow-script`, written in Starlark. Like any
+object it has folders, an access policy, an owner and a history. An action of
+a workflow refers to one script; several actions may share it. A script has
+two functions, both optional:
+
+- `offered(run)` decides whether the action is offered now;
+- `result(run, input)` returns the key of the action's result.
+
+**Publishing copies** the text of the scripts, and the action forms, into the
+published version, where they are frozen. A run uses those copies only, so
+editing a script or a form changes nothing until the workflow is published
+again, which copies them anew. Scripts run with the rights of whoever does the
+step; without the copy, anyone who may edit a script could run code with a
+manager's or an administrator's rights.
+
+**Publish** is a right of its own on the workflow; write is no longer enough.
+Publishing also needs read on the scripts and forms it copies.
+
+Publishing refuses scripts that do not compile, and a script with neither
+function. A result the action does not have can only show when the script
+runs: the step then fails and changes nothing.
+
+When a run finishes, its **main form locks**: neither scripts nor people
+change it.
+
+Scripts do not load other scripts for now.
+
+How scripts and the other definitions come from and go to files is drafted in
+`docs/import-export.md`.
+
 ## Later
 
 - Starlark filter and result scripts, in a sandbox: a time limit, no network,
