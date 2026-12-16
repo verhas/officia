@@ -22,7 +22,7 @@ use crate::{
     error::{AppError, AppResult},
     groups, owners,
     tree::{self, Content},
-    types, users,
+    types, users, workflow,
 };
 
 /// Largest upload accepted, in bytes.
@@ -78,6 +78,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/users/{id}/password", axum::routing::put(set_password))
         .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
         .route("/api/inbox/{id}/move", post(move_from_inbox))
+        .route("/api/objects/{id}/workflow", get(get_workflow))
+        .route("/api/objects/{id}/workflow/check", post(check_workflow))
+        .route("/api/objects/{id}/workflow/publish", post(publish_workflow))
+        .route(
+            "/api/objects/{id}/workflow/versions/{version}",
+            get(workflow_version),
+        )
         .route("/api/limits", get(limits))
         .route("/api/objects/{id}/placements", get(placements))
         .route("/api/me", get(me))
@@ -913,6 +920,49 @@ async fn object_version(
     Path((id, hid)): Path<(Uuid, i64)>,
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(crate::audit::version(&s.db, &who, id, hid).await?))
+}
+
+/// A workflow for its editor: the draft, its versions and its problems.
+async fn get_workflow(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(workflow::overview(&s.db, &who, id).await?))
+}
+
+/// The problems of a draft given in the body; saves nothing.
+async fn check_workflow(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(draft): Json<Value>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(workflow::check_draft(&s.db, &who, id, &draft).await?))
+}
+
+#[derive(Deserialize)]
+struct PublishBody {
+    version: String,
+}
+
+/// Freezes the stored draft as a version.
+async fn publish_workflow(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<PublishBody>,
+) -> AppResult<StatusCode> {
+    workflow::publish(&s.db, &who, id, &b.version).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn workflow_version(
+    State(s): State<AppState>,
+    who: Actor,
+    Path((id, v)): Path<(Uuid, String)>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(workflow::version(&s.db, &who, id, &v).await?))
 }
 
 async fn inbox(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {

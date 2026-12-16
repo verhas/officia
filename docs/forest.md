@@ -250,7 +250,7 @@ user lacks the rights. The built-in types come with opening actions;
 
 An object's type can be changed later with `PUT /api/objects/{id}/type`
 (*Change type…* in the browser). It needs write, and the type must fit how
-the content is stored: text can be a note or a workflow, form data a form
+the content is stored: text can be a note, form data a workflow, form
 definition, filled form or workflow run, and custom types fit any content.
 Policies, groups and roles keep their types.
 

@@ -43,6 +43,7 @@ fn action(method: &Method, route: &str) -> String {
         ("POST", "/api/leaves/{id}/duplicate") => "duplicate item",
         ("POST", "/api/move") => "move",
         ("PUT", "/api/objects/{id}/content") => "change content",
+        ("POST", "/api/objects/{id}/workflow/publish") => "publish workflow",
         ("PUT", "/api/objects/{id}/visible/{field}") => "show or hide field",
         ("PUT", "/api/objects/{id}/type") => "change type",
         ("PUT", "/api/objects/{id}/form") => "link form",
@@ -107,6 +108,10 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .get::<MatchedPath>()
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| req.uri().path().to_string());
+    // Checking a draft changes nothing; the editor does it while one types.
+    if route == "/api/objects/{id}/workflow/check" {
+        return next.run(req).await;
+    }
     let mut ids: Vec<Uuid> = req
         .uri()
         .path()

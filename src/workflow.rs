@@ -1,0 +1,1039 @@
+//! Workflow definitions: the draft, its checks, and published versions.
+//!
+//! The draft is the content of a `workflow-definition` object, JSON edited
+//! like any other content. Publishing freezes it as a version `M.m.p` in
+//! `workflow_versions`. See `docs/workflow.md`.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    str::FromStr,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    access::{Actor, READ, WRITE, need},
+    error::{AppError, AppResult},
+    tree::object_rights,
+};
+
+/// A workflow definition. A draft may be incomplete, so everything has a
+/// default; [`check`] says what is missing before publishing.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Definition {
+    /// The form definition of the run's main form.
+    form: Option<Uuid>,
+    start: Option<String>,
+    states: Vec<State>,
+    actions: Vec<Action>,
+    transitions: Vec<Transition>,
+    /// The version the draft was made from. Not part of a published version.
+    based_on: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct State {
+    key: String,
+    #[serde(default)]
+    title: String,
+    /// A step into this state offers the run to someone of this group.
+    #[serde(default)]
+    handover: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Action {
+    key: String,
+    #[serde(default)]
+    title: String,
+    /// Performed automatically; changes nothing but the state.
+    #[serde(default)]
+    epsilon: bool,
+    /// The action of the access policy a user needs on the run.
+    #[serde(default)]
+    right: Option<String>,
+    /// The form definition asking for the input of the step.
+    #[serde(default)]
+    form: Option<Uuid>,
+    /// The states that offer this action.
+    #[serde(default)]
+    states: Vec<String>,
+    #[serde(default)]
+    results: Vec<Outcome>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Outcome {
+    key: String,
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Transition {
+    state: String,
+    action: String,
+    result: String,
+    to: String,
+}
+
+/// Reads a definition; used on every save, so that a stored workflow always
+/// has the right shape.
+pub fn parse(v: &Value) -> AppResult<Definition> {
+    Definition::deserialize(v)
+        .map_err(|e| AppError::BadRequest(format!("this is not a workflow definition: {e}")))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: i32,
+    pub minor: i32,
+    pub patch: i32,
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+impl FromStr for Version {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> AppResult<Self> {
+        let n: Option<Vec<i32>> = s
+            .trim()
+            .split('.')
+            .map(|p| {
+                let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+                digits.then(|| p.parse().ok()).flatten()
+            })
+            .collect();
+        match n.as_deref() {
+            Some(&[major, minor, patch]) => Ok(Version {
+                major,
+                minor,
+                patch,
+            }),
+            _ => Err(AppError::BadRequest(format!(
+                "`{s}` is not a version: use three numbers, like 1.0.0"
+            ))),
+        }
+    }
+}
+
+/// Something wrong with a definition, and where.
+#[derive(Debug, Serialize)]
+pub struct Problem {
+    pub message: String,
+    pub state: Option<String>,
+    pub action: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    /// These prevent publishing.
+    pub errors: Vec<Problem>,
+    pub warnings: Vec<Problem>,
+    /// The version number to publish the draft as.
+    pub suggested: String,
+    /// States of the version the draft follows that the draft does not have;
+    /// with any, the draft is a new major version.
+    pub missing_states: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VersionInfo {
+    pub version: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub published_at: OffsetDateTime,
+    pub published_by: String,
+    /// Keys of its states, for telling which ones a draft must keep.
+    pub states: Vec<String>,
+}
+
+/// Everything the editor needs to open a workflow.
+#[derive(Debug, Serialize)]
+pub struct Overview {
+    pub name: String,
+    pub rights: Vec<String>,
+    pub draft: Value,
+    /// Newest first.
+    pub versions: Vec<VersionInfo>,
+    pub report: Report,
+}
+
+/// What [`check`] looks up in the database before judging a definition.
+#[derive(Default)]
+struct Known {
+    /// Type of each form definition the user may read.
+    forms: HashMap<Uuid, String>,
+    /// Kind of each principal.
+    principals: HashMap<Uuid, String>,
+    /// Policy actions, and whether the policy editor lists them for runs.
+    rights: HashMap<String, bool>,
+}
+
+async fn known(db: &PgPool, who: &Actor, d: &Definition) -> AppResult<Known> {
+    let mut k = Known::default();
+    let ids = d.form.iter().chain(d.actions.iter().flat_map(|a| &a.form));
+    for id in ids.copied().collect::<HashSet<_>>() {
+        // A form the user may not read counts as missing.
+        if object_rights(db, who, id).await.is_ok() {
+            let ty = sqlx::query_scalar("select type from objects where id = $1")
+                .bind(id)
+                .fetch_one(db)
+                .await?;
+            k.forms.insert(id, ty);
+        }
+    }
+    let groups: Vec<Uuid> = d.states.iter().filter_map(|s| s.handover).collect();
+    let rows: Vec<(Uuid, String)> =
+        sqlx::query_as("select id, kind::text from principals where id = any($1)")
+            .bind(groups)
+            .fetch_all(db)
+            .await?;
+    k.principals = rows.into_iter().collect();
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "select a.name, a.builtin or exists (select 1 from object_type_actions t \
+             where t.type_name = 'workflow-instance' and t.action_name = a.name) from actions a",
+    )
+    .fetch_all(db)
+    .await?;
+    k.rights = rows.into_iter().collect();
+    Ok(k)
+}
+
+#[derive(Default)]
+struct Findings {
+    errors: Vec<Problem>,
+    warnings: Vec<Problem>,
+}
+
+fn problem(message: String, state: Option<&str>, action: Option<&str>) -> Problem {
+    Problem {
+        message,
+        state: state.map(Into::into),
+        action: action.map(Into::into),
+    }
+}
+
+impl Findings {
+    fn error(&mut self, m: impl Into<String>, state: Option<&str>, action: Option<&str>) {
+        self.errors.push(problem(m.into(), state, action));
+    }
+    fn warn(&mut self, m: impl Into<String>, state: Option<&str>, action: Option<&str>) {
+        self.warnings.push(problem(m.into(), state, action));
+    }
+}
+
+fn good_key(k: &str) -> bool {
+    k.len() <= 63
+        && k.starts_with(|c: char| c.is_ascii_lowercase())
+        && k.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Checks one kind of keys: well formed, unique, titled.
+fn check_keys<'a>(
+    what: &str,
+    items: impl Iterator<Item = (&'a str, &'a str)>,
+    mut report: impl FnMut(String, &'a str),
+) {
+    let mut seen = HashSet::new();
+    for (key, title) in items {
+        if !good_key(key) {
+            report(
+                format!(
+                    "The key “{key}” of {what} must start with a letter and hold only a-z, 0-9, _ and -."
+                ),
+                key,
+            );
+        }
+        if !seen.insert(key) {
+            report(format!("Two {what}s have the key “{key}”."), key);
+        }
+        if title.trim().is_empty() {
+            report(format!("The {what} “{key}” has no title."), key);
+        }
+    }
+}
+
+/// The rules of `docs/workflow.md`, except those about versions.
+fn check(d: &Definition, k: &Known) -> Findings {
+    let mut f = Findings::default();
+    let states: HashMap<&str, &State> = d.states.iter().map(|s| (s.key.as_str(), s)).collect();
+    let name = |key: &str| match states.get(key) {
+        Some(s) if !s.title.trim().is_empty() => s.title.clone(),
+        _ => key.to_string(),
+    };
+
+    match d.form.map(|id| k.forms.get(&id).map(String::as_str)) {
+        None => f.error("Choose the form that holds the data of a run.", None, None),
+        Some(Some("form-definition")) => {}
+        Some(Some(_)) => f.error("The main form is not a form definition.", None, None),
+        Some(None) => f.error(
+            "The main form does not exist, or you may not read it.",
+            None,
+            None,
+        ),
+    }
+    match d.start.as_deref() {
+        None => f.error("No state is the start state.", None, None),
+        Some(s) if !states.contains_key(s) => {
+            f.error(format!("The start state “{s}” does not exist."), None, None);
+        }
+        _ => {}
+    }
+    let keys = d.states.iter().map(|s| (s.key.as_str(), s.title.as_str()));
+    check_keys("state", keys, |m, key| f.error(m, Some(key), None));
+    let keys = d.actions.iter().map(|a| (a.key.as_str(), a.title.as_str()));
+    check_keys("action", keys, |m, key| f.error(m, None, Some(key)));
+
+    for s in &d.states {
+        if let Some(g) = s.handover
+            && k.principals.get(&g).map(String::as_str) != Some("group")
+        {
+            f.error(
+                format!("“{}” hands over to a group that does not exist.", s.title),
+                Some(&s.key),
+                None,
+            );
+        }
+    }
+
+    let mut next: HashMap<(&str, &str, &str), &str> = HashMap::new();
+    for t in &d.transitions {
+        let triple = (t.state.as_str(), t.action.as_str(), t.result.as_str());
+        if next.insert(triple, &t.to).is_some() {
+            f.error(
+                format!(
+                    "“{}” in “{}” has two next states for the result “{}”.",
+                    t.action,
+                    name(&t.state),
+                    t.result
+                ),
+                Some(&t.state),
+                Some(&t.action),
+            );
+        }
+    }
+    // State -> states its actions lead to, and the states left by an epsilon.
+    let mut leads: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut epsilon_from: HashMap<&str, usize> = HashMap::new();
+    let mut offered: HashMap<&str, usize> = HashMap::new();
+    let mut used = 0;
+    for a in &d.actions {
+        let act = Some(a.key.as_str());
+        let outcomes = a.results.iter().map(|r| (r.key.as_str(), r.title.as_str()));
+        check_keys("result", outcomes, |m, _| {
+            f.error(format!("“{}”: {m}", a.title), None, act);
+        });
+        if a.results.is_empty() {
+            f.error(format!("“{}” has no result.", a.title), None, act);
+        }
+        if a.states.is_empty() {
+            f.error(format!("No state offers “{}”.", a.title), None, act);
+        }
+        if a.epsilon {
+            if a.results.len() > 1 {
+                f.error(
+                    format!("“{}” is automatic, so it has exactly one result.", a.title),
+                    None,
+                    act,
+                );
+            }
+            if a.form.is_some() {
+                f.error(
+                    format!("“{}” is automatic, so it cannot ask for a form.", a.title),
+                    None,
+                    act,
+                );
+            }
+        } else {
+            match a.right.as_deref().map(|r| (r, k.rights.get(r))) {
+                None => f.error(
+                    format!("“{}” does not say which right it needs.", a.title),
+                    None,
+                    act,
+                ),
+                Some((r, None)) => f.error(
+                    format!(
+                        "“{}” needs the right “{r}”, which is not an action of the access policies.",
+                        a.title
+                    ),
+                    None,
+                    act,
+                ),
+                Some((r, Some(false))) => f.warn(
+                    format!(
+                        "The policy editor does not offer “{r}” for workflow runs. An administrator should add it to the type Workflow run, under Types."
+                    ),
+                    None,
+                    act,
+                ),
+                _ => {}
+            }
+            if let Some(id) = a.form {
+                match k.forms.get(&id).map(String::as_str) {
+                    Some("workflow-action-form") => {}
+                    Some(_) => f.error(
+                        format!("The form of “{}” is not a workflow action form.", a.title),
+                        None,
+                        act,
+                    ),
+                    None => f.error(
+                        format!(
+                            "The form of “{}” does not exist, or you may not read it.",
+                            a.title
+                        ),
+                        None,
+                        act,
+                    ),
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        for s in &a.states {
+            if !seen.insert(s) {
+                f.error(
+                    format!("“{}” is attached twice to “{}”.", a.title, name(s)),
+                    Some(s),
+                    act,
+                );
+                continue;
+            }
+            if !states.contains_key(s.as_str()) {
+                f.error(
+                    format!("“{}” is attached to “{s}”, which does not exist.", a.title),
+                    None,
+                    act,
+                );
+                continue;
+            }
+            *offered.entry(s).or_default() += 1;
+            if a.epsilon {
+                *epsilon_from.entry(s).or_default() += 1;
+            }
+            for r in &a.results {
+                match next.get(&(s.as_str(), a.key.as_str(), r.key.as_str())) {
+                    Some(to) if states.contains_key(to) => {
+                        used += 1;
+                        leads.entry(s).or_default().push(to);
+                    }
+                    Some(to) => {
+                        used += 1;
+                        f.error(
+                            format!(
+                                "“{}” in “{}” leads to “{to}”, which does not exist.",
+                                a.title,
+                                name(s)
+                            ),
+                            Some(s),
+                            act,
+                        );
+                    }
+                    None => f.error(
+                        format!(
+                            "“{}” in “{}” has no next state{}.",
+                            a.title,
+                            name(s),
+                            if a.results.len() > 1 {
+                                format!(" for the result “{}”", r.title)
+                            } else {
+                                String::new()
+                            }
+                        ),
+                        Some(s),
+                        act,
+                    ),
+                }
+            }
+        }
+    }
+    if f.errors.is_empty() && used != next.len() {
+        f.error(
+            "There are transitions for an action, state or result that is not there.",
+            None,
+            None,
+        );
+    }
+
+    for s in &d.states {
+        let key = s.key.as_str();
+        let eps = epsilon_from.get(key).copied().unwrap_or(0);
+        if eps == 0 {
+            continue;
+        }
+        if eps > 1 {
+            f.error(
+                format!("“{}” has more than one automatic action.", s.title),
+                Some(key),
+                None,
+            );
+        }
+        if offered[key] > eps {
+            f.warn(
+                format!(
+                    "“{}” has an automatic action, so its other actions are never offered.",
+                    s.title
+                ),
+                Some(key),
+                None,
+            );
+        }
+    }
+    // No chains: an automatic action must not lead to a state with another.
+    for a in d.actions.iter().filter(|a| a.epsilon) {
+        for t in d.transitions.iter().filter(|t| t.action == a.key) {
+            if epsilon_from.contains_key(t.to.as_str()) {
+                f.error(
+                    format!(
+                        "The automatic action “{}” leads to “{}”, which has an automatic action itself.",
+                        a.title,
+                        name(&t.to)
+                    ),
+                    Some(&t.state),
+                    Some(&a.key),
+                );
+            }
+        }
+    }
+
+    // Reached from the start, or from a retired state an old run may be in.
+    let mut reached: HashSet<&str> = epsilon_from.keys().copied().collect();
+    reached.extend(d.start.as_deref());
+    let mut todo: Vec<&str> = reached.iter().copied().collect();
+    while let Some(s) = todo.pop() {
+        for &to in leads.get(s).into_iter().flatten() {
+            if reached.insert(to) {
+                todo.push(to);
+            }
+        }
+    }
+    if d.start.is_some() {
+        for s in d
+            .states
+            .iter()
+            .filter(|s| !reached.contains(s.key.as_str()))
+        {
+            f.warn(
+                format!("“{}” cannot be reached from the start state.", s.title),
+                Some(&s.key),
+                None,
+            );
+        }
+    }
+    if !d.states.is_empty()
+        && d.states
+            .iter()
+            .all(|s| offered.contains_key(s.key.as_str()))
+    {
+        f.warn(
+            "Every state offers an action, so a run never finishes.",
+            None,
+            None,
+        );
+    }
+    f
+}
+
+/// A published version with its definition.
+type Published = (Version, Value);
+
+fn state_keys(v: &Value) -> Vec<String> {
+    parse(v)
+        .map(|d| d.states.into_iter().map(|s| s.key).collect())
+        .unwrap_or_default()
+}
+
+/// States of `old` that `new` does not have.
+fn missing_states(old: &Value, new: &Definition) -> Vec<String> {
+    let have: HashSet<&str> = new.states.iter().map(|s| s.key.as_str()).collect();
+    state_keys(old)
+        .into_iter()
+        .filter(|s| !have.contains(s.as_str()))
+        .collect()
+}
+
+fn newest_of(versions: &[Published], major: i32) -> Option<&Published> {
+    versions
+        .iter()
+        .filter(|(v, _)| v.major == major)
+        .max_by_key(|(v, _)| *v)
+}
+
+/// The number to publish the draft as: the next patch of the major version it
+/// was made from, or a new major version when one of its states is gone.
+fn suggest(versions: &[Published], d: &Definition) -> (Version, Vec<String>) {
+    let top = versions.iter().max_by_key(|(v, _)| *v);
+    let base = d
+        .based_on
+        .as_deref()
+        .and_then(|b| b.parse::<Version>().ok())
+        .and_then(|b| newest_of(versions, b.major))
+        .or(top);
+    let (Some((b, old)), Some((top, _))) = (base, top) else {
+        let first = Version {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        };
+        return (first, Vec::new());
+    };
+    let missing = missing_states(old, d);
+    let v = if missing.is_empty() {
+        Version {
+            patch: b.patch + 1,
+            ..*b
+        }
+    } else {
+        Version {
+            major: top.major + 1,
+            minor: 0,
+            patch: 0,
+        }
+    };
+    (v, missing)
+}
+
+/// Whether `v` may be the next version of the workflow.
+fn check_version(
+    versions: &[Published],
+    d: &Definition,
+    v: Version,
+    frozen: &Value,
+) -> AppResult<()> {
+    let Some((newest, old)) = newest_of(versions, v.major) else {
+        if let Some((top, _)) = versions.iter().max_by_key(|(x, _)| *x)
+            && v.major < top.major
+        {
+            return Err(AppError::BadRequest(format!(
+                "a new major version comes after {top}: use {}.0.0",
+                top.major + 1
+            )));
+        }
+        return Ok(());
+    };
+    if v <= *newest {
+        return Err(AppError::Conflict(format!(
+            "version {v} is not newer than {newest}, the newest version {}",
+            newest.major
+        )));
+    }
+    if old == frozen {
+        return Err(AppError::Conflict(format!(
+            "nothing has changed since version {newest}"
+        )));
+    }
+    let missing = missing_states(old, d);
+    if !missing.is_empty() {
+        return Err(AppError::BadRequest(format!(
+            "version {newest} has the state{} {}, which this one does not. Runs may be in {}: \
+             keep and retire with an automatic action, or publish a new major version",
+            if missing.len() == 1 { "" } else { "s" },
+            missing
+                .iter()
+                .map(|s| format!("“{s}”"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if missing.len() == 1 { "it" } else { "them" },
+        )));
+    }
+    Ok(())
+}
+
+async fn published(
+    db: impl sqlx::PgExecutor<'_>,
+    workflow: Uuid,
+) -> AppResult<Vec<(Published, OffsetDateTime, String)>> {
+    let rows: Vec<(i32, i32, i32, Value, OffsetDateTime, String)> = sqlx::query_as(
+        "select major, minor, patch, definition, published_at, published_by_name \
+         from workflow_versions where workflow_id = $1 order by major desc, minor desc, patch desc",
+    )
+    .bind(workflow)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(major, minor, patch, def, at, by)| {
+            let v = Version {
+                major,
+                minor,
+                patch,
+            };
+            ((v, def), at, by)
+        })
+        .collect())
+}
+
+/// The name, draft and the user's rights; an error when it is no workflow.
+async fn load(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<(String, Value, Vec<String>)> {
+    let rights = object_rights(db, who, id).await?;
+    need(&rights, READ, "open this")?;
+    let row: Option<(String, Value)> = sqlx::query_as(
+        "select name, form_data from objects \
+         where id = $1 and type = 'workflow-definition' and kind = 'form'",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    let (name, draft) =
+        row.ok_or_else(|| AppError::BadRequest("that object is not a workflow".into()))?;
+    Ok((name, draft, rights))
+}
+
+async fn report(
+    db: &PgPool,
+    who: &Actor,
+    d: &Definition,
+    versions: &[Published],
+) -> AppResult<Report> {
+    let f = check(d, &known(db, who, d).await?);
+    let (suggested, missing) = suggest(versions, d);
+    Ok(Report {
+        errors: f.errors,
+        warnings: f.warnings,
+        suggested: suggested.to_string(),
+        missing_states: missing,
+    })
+}
+
+pub async fn overview(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Overview> {
+    let (name, draft, rights) = load(db, who, id).await?;
+    let rows = published(db, id).await?;
+    let infos = rows
+        .iter()
+        .map(|((v, def), at, by)| VersionInfo {
+            version: v.to_string(),
+            published_at: *at,
+            published_by: by.clone(),
+            states: state_keys(def),
+        })
+        .collect();
+    let versions: Vec<Published> = rows.into_iter().map(|r| r.0).collect();
+    let report = report(db, who, &parse(&draft)?, &versions).await?;
+    Ok(Overview {
+        name,
+        rights,
+        draft,
+        versions: infos,
+        report,
+    })
+}
+
+/// Checks a draft that need not be saved yet.
+pub async fn check_draft(db: &PgPool, who: &Actor, id: Uuid, draft: &Value) -> AppResult<Report> {
+    load(db, who, id).await?;
+    let versions: Vec<Published> = published(db, id).await?.into_iter().map(|r| r.0).collect();
+    report(db, who, &parse(draft)?, &versions).await
+}
+
+/// The definition of one published version.
+pub async fn version(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<Value> {
+    load(db, who, id).await?;
+    let v: Version = v.parse()?;
+    sqlx::query_scalar(
+        "select definition from workflow_versions \
+         where workflow_id = $1 and major = $2 and minor = $3 and patch = $4",
+    )
+    .bind(id)
+    .bind(v.major)
+    .bind(v.minor)
+    .bind(v.patch)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("there is no version {v}")))
+}
+
+/// Freezes the stored draft as version `v`. Needs write on the workflow.
+pub async fn publish(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<()> {
+    let v: Version = v.parse()?;
+    let (_, draft, rights) = load(db, who, id).await?;
+    need(&rights, WRITE, "publish this workflow")?;
+    let d = parse(&draft)?;
+    let found = check(&d, &known(db, who, &d).await?);
+    if !found.errors.is_empty() {
+        let all: Vec<_> = found.errors.into_iter().map(|p| p.message).collect();
+        return Err(AppError::BadRequest(format!(
+            "this workflow cannot be published yet. {}",
+            all.join(" ")
+        )));
+    }
+    let mut frozen = draft.clone();
+    if let Some(o) = frozen.as_object_mut() {
+        o.remove("based_on");
+    }
+    let by = who.signature(db).await?;
+
+    let mut tx = db.begin().await?;
+    // One publisher at a time, and only of the draft checked above.
+    let now: Option<Value> =
+        sqlx::query_scalar("select form_data from objects where id = $1 for update")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if now.as_ref() != Some(&draft) {
+        return Err(AppError::Conflict(
+            "someone changed the workflow just now; look at it and publish again".into(),
+        ));
+    }
+    let versions: Vec<Published> = published(&mut *tx, id)
+        .await?
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+    check_version(&versions, &d, v, &frozen)?;
+    sqlx::query(
+        "insert into workflow_versions \
+         (workflow_id, major, minor, patch, definition, published_by, published_by_name) \
+         values ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(v.major)
+    .bind(v.minor)
+    .bind(v.patch)
+    .bind(&frozen)
+    .bind(who.user_id)
+    .bind(by)
+    .execute(&mut *tx)
+    .await?;
+    // Further edits of the draft follow this version.
+    sqlx::query(
+        "update objects set form_data = jsonb_set(form_data, '{based_on}', to_jsonb($2::text)), \
+         updated_at = now() where id = $1",
+    )
+    .bind(id)
+    .bind(v.to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether the object has published versions; it must stay a workflow then.
+pub async fn is_published(db: &PgPool, id: Uuid) -> AppResult<bool> {
+    Ok(
+        sqlx::query_scalar(
+            "select exists (select 1 from workflow_versions where workflow_id = $1)",
+        )
+        .bind(id)
+        .fetch_one(db)
+        .await?,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const FORM: Uuid = Uuid::from_u128(0xf1);
+    const ASK: Uuid = Uuid::from_u128(0xf2);
+    const GROUP: Uuid = Uuid::from_u128(0xf3);
+
+    fn all_known() -> Known {
+        Known {
+            forms: [
+                (FORM, "form-definition".to_string()),
+                (ASK, "workflow-action-form".to_string()),
+            ]
+            .into(),
+            principals: [(GROUP, "group".to_string())].into(),
+            rights: [("write".to_string(), true), ("approve".to_string(), true)].into(),
+        }
+    }
+
+    /// draft -submit-> waiting -approve-> approved | waiting
+    fn sample() -> Value {
+        json!({
+            "title": "Purchase", "form": FORM, "start": "draft",
+            "states": [
+                {"key": "draft", "title": "Draft"},
+                {"key": "waiting", "title": "Waiting", "handover": GROUP},
+                {"key": "approved", "title": "Approved"}
+            ],
+            "actions": [
+                {"key": "submit", "title": "Submit", "right": "write", "states": ["draft"],
+                 "results": [{"key": "ok", "title": "OK"}]},
+                {"key": "approve", "title": "Approve", "right": "approve", "form": ASK,
+                 "states": ["waiting"],
+                 "results": [{"key": "ok", "title": "OK"}, {"key": "more", "title": "Needs more"}]}
+            ],
+            "transitions": [
+                {"state": "draft", "action": "submit", "result": "ok", "to": "waiting"},
+                {"state": "waiting", "action": "approve", "result": "ok", "to": "approved"},
+                {"state": "waiting", "action": "approve", "result": "more", "to": "waiting"}
+            ]
+        })
+    }
+
+    fn found(v: &Value) -> (Vec<String>, Vec<String>) {
+        let f = check(&parse(v).unwrap(), &all_known());
+        let text = |p: Vec<Problem>| p.into_iter().map(|p| p.message).collect();
+        (text(f.errors), text(f.warnings))
+    }
+
+    /// Adds `old`, retired by an automatic action leading to `to`.
+    fn retire(v: &mut Value, old: &str, to: &str) {
+        let push = |v: &mut Value, k: &str, x: Value| v[k].as_array_mut().unwrap().push(x);
+        let key = format!("retire_{old}");
+        push(v, "states", json!({"key": old, "title": old}));
+        push(
+            v,
+            "actions",
+            json!({"key": key, "title": key, "epsilon": true, "states": [old],
+                   "results": [{"key": "ok", "title": "OK"}]}),
+        );
+        push(
+            v,
+            "transitions",
+            json!({"state": old, "action": key, "result": "ok", "to": to}),
+        );
+    }
+
+    #[test]
+    fn a_complete_workflow_has_no_problems() {
+        assert_eq!(found(&sample()), (vec![], vec![]));
+    }
+
+    #[test]
+    fn an_empty_draft_says_what_is_missing() {
+        let (errors, _) = found(&json!({}));
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(parse(&json!({"states": "many"})).is_err());
+    }
+
+    #[test]
+    fn broken_workflows_are_refused() {
+        type Break = fn(&mut Value);
+        let cases: [(&str, Break); 11] = [
+            ("has no next state for the result “Needs more”", |v| {
+                v["transitions"].as_array_mut().unwrap().pop();
+            }),
+            ("which does not exist", |v| {
+                v["transitions"][0]["to"] = json!("nowhere");
+            }),
+            ("No state offers “Submit”", |v| {
+                v["actions"][0]["states"] = json!([]);
+            }),
+            ("does not say which right", |v| {
+                v["actions"][0]["right"] = json!(null);
+            }),
+            ("not an action of the access policies", |v| {
+                v["actions"][0]["right"] = json!("sing");
+            }),
+            ("start state “gone” does not exist", |v| {
+                v["start"] = json!("gone");
+            }),
+            ("not a workflow action form", |v| {
+                v["actions"][1]["form"] = json!(FORM);
+            }),
+            ("not a form definition", |v| v["form"] = json!(ASK)),
+            ("a group that does not exist", |v| {
+                v["states"][0]["handover"] = json!(FORM);
+            }),
+            ("Two states have the key", |v| {
+                v["states"][2]["key"] = json!("draft");
+            }),
+            ("that is not there", |v| {
+                v["actions"][0]["results"][0]["key"] = json!("ok");
+                let t =
+                    json!({"state": "approved", "action": "submit", "result": "ok", "to": "draft"});
+                v["transitions"].as_array_mut().unwrap().push(t);
+            }),
+        ];
+        for (want, break_it) in cases {
+            let mut v = sample();
+            break_it(&mut v);
+            let (errors, _) = found(&v);
+            assert!(
+                errors.iter().any(|e| e.contains(want)),
+                "{want}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_actions_retire_a_state_but_never_chain() {
+        let mut v = sample();
+        retire(&mut v, "old", "draft");
+        // Nothing leads to the retired state, and that is fine.
+        assert_eq!(found(&v), (vec![], vec![]));
+
+        retire(&mut v, "older", "old");
+        let (errors, _) = found(&v);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("has an automatic action itself"));
+
+        let mut v = sample();
+        retire(&mut v, "old", "old");
+        assert_eq!(found(&v).0.len(), 1);
+    }
+
+    #[test]
+    fn unreachable_states_and_endless_runs_are_warned_about() {
+        let mut v = sample();
+        v["states"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key": "island", "title": "Island"}));
+        let (errors, warnings) = found(&v);
+        assert!(errors.is_empty());
+        assert!(warnings[0].contains("cannot be reached"), "{warnings:?}");
+
+        let mut v = sample();
+        v["actions"][0]["states"] = json!(["draft", "approved"]);
+        v["transitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"state": "approved", "action": "submit", "result": "ok", "to": "draft"}));
+        assert!(found(&v).1[0].contains("never finishes"));
+    }
+
+    #[test]
+    fn versions_are_suggested_and_checked() {
+        let ver = |s: &str| s.parse::<Version>().unwrap();
+        for bad in ["1.0", "1.0.0.0", "1.x.0", "+1.0.0", "", "1.0.99999999999"] {
+            assert!(bad.parse::<Version>().is_err(), "{bad}");
+        }
+        let v1 = sample();
+        let d = parse(&v1).unwrap();
+        assert_eq!(suggest(&[], &d).0, ver("1.0.0"));
+
+        let mut versions = vec![(ver("1.0.0"), v1.clone()), (ver("1.2.0"), v1.clone())];
+        assert_eq!(suggest(&versions, &d).0, ver("1.2.1"));
+
+        // Without the state "approved" it is a new major version.
+        let mut v2 = v1.clone();
+        v2["states"].as_array_mut().unwrap().pop();
+        let d2 = parse(&v2).unwrap();
+        assert_eq!(
+            suggest(&versions, &d2),
+            (ver("2.0.0"), vec!["approved".to_string()])
+        );
+        assert!(check_version(&versions, &d2, ver("1.3.0"), &v2).is_err());
+        assert!(check_version(&versions, &d2, ver("2.0.0"), &v2).is_ok());
+
+        // Not newer, or not changed.
+        let mut fixed = v1.clone();
+        fixed["title"] = json!("Purchases");
+        assert!(check_version(&versions, &d, ver("1.1.0"), &fixed).is_err());
+        assert!(check_version(&versions, &d, ver("1.2.0"), &fixed).is_err());
+        assert!(check_version(&versions, &d, ver("1.2.1"), &v1).is_err());
+        assert!(check_version(&versions, &d, ver("1.2.1"), &fixed).is_ok());
+
+        // An old major version can still be fixed after a newer one is out.
+        versions.push((ver("2.0.0"), v2));
+        fixed["based_on"] = json!("1.2.0");
+        let d = parse(&fixed).unwrap();
+        assert_eq!(suggest(&versions, &d).0, ver("1.2.1"));
+        assert!(check_version(&versions, &d, ver("1.2.1"), &fixed).is_ok());
+    }
+}

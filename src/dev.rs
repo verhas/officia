@@ -242,7 +242,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     set(hr, SYSTEM_ACL).await?;
 
     add(root, "note", "Read me", text("Sample data, created on the first start in development mode.\nRun `just reset` to start over.\n\nSwitch the user at the top right to see what sophie (Sales), frank (Finance) and mia (Managers) see.")).await?;
-    add(forms, "form-definition", "Purchase request", Content::Form(json!({
+    let purchase_form = add(forms, "form-definition", "Purchase request", Content::Form(json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Purchase request", "type": "object",
         "properties": {
@@ -328,7 +328,29 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         text("Visible to Administrators only."),
     )
     .await?;
-    add(workflows, "workflow-definition", "Invoice approval", text("def on_submit(invoice):\n    if invoice.amount > 1000:\n        return route_to(\"manager\")\n    return approve()\n")).await?;
+    let reason_form = add(
+        workflows,
+        "workflow-action-form",
+        "Reason for a decision",
+        Content::Form(json!({
+            "title": "Reason", "type": "object",
+            "properties": { "reason": { "title": "Reason", "type": "string", "x-ui": { "widget": "textarea" } } },
+            "required": ["reason"], "x-order": ["reason"], "additionalProperties": false
+        })),
+    )
+    .await?;
+    let purchase = add(
+        workflows,
+        "workflow-definition",
+        "Purchase approval",
+        Content::Form(sample_workflow(
+            purchase_form.object_id,
+            reason_form.object_id,
+            managers,
+        )),
+    )
+    .await?;
+    crate::workflow::publish(db, sys, purchase.object_id, "1.0.0").await?;
 
     let customers = tree::create_tree(db, sys, "Customers").await?;
     set(customers.root_id, sales_acl).await?;
@@ -462,6 +484,40 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
 
     tracing::info!("sample trees created: Access policies, Company, Customers and People");
     Ok(())
+}
+
+/// A purchase request: submitted, then approved, rejected or sent back by
+/// a manager.
+fn sample_workflow(
+    form: uuid::Uuid,
+    reason: uuid::Uuid,
+    managers: uuid::Uuid,
+) -> serde_json::Value {
+    let ok = json!([{ "key": "ok", "title": "OK" }]);
+    json!({
+        "title": "Purchase approval",
+        "description": "Someone asks for a purchase, a manager decides.",
+        "form": form,
+        "start": "draft",
+        "states": [
+            { "key": "draft", "title": "Draft", "x": 40, "y": 160 },
+            { "key": "waiting", "title": "Waiting for approval", "handover": managers, "x": 310, "y": 160 },
+            { "key": "approved", "title": "Approved", "x": 600, "y": 60 },
+            { "key": "rejected", "title": "Rejected", "x": 600, "y": 260 }
+        ],
+        "actions": [
+            { "key": "submit", "title": "Submit", "right": "write", "states": ["draft"], "results": ok },
+            { "key": "approve", "title": "Approve", "right": "approve", "states": ["waiting"], "results": ok },
+            { "key": "reject", "title": "Reject", "right": "approve", "form": reason, "states": ["waiting"], "results": ok },
+            { "key": "send_back", "title": "Send back", "right": "approve", "form": reason, "states": ["waiting"], "results": ok }
+        ],
+        "transitions": [
+            { "state": "draft", "action": "submit", "result": "ok", "to": "waiting" },
+            { "state": "waiting", "action": "approve", "result": "ok", "to": "approved" },
+            { "state": "waiting", "action": "reject", "result": "ok", "to": "rejected" },
+            { "state": "waiting", "action": "send_back", "result": "ok", "to": "draft" }
+        ]
+    })
 }
 
 /// Sample form definitions by area. A field is `key:Title:kind`, where kind is

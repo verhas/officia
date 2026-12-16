@@ -1,6 +1,7 @@
 # Workflows
 
-The design agreed on 2026-12-16, to build from. Nothing here is built yet.
+The design agreed on 2026-12-16. Built so far: definitions, the editor, checks
+and versions (step 1 of the order of work).
 
 A **workflow** (type `workflow-definition`) is an object, like a form
 definition. A **workflow run** (type `workflow-instance`) is an instance of it,
@@ -89,6 +90,38 @@ The editor refuses to publish a definition with:
 It warns about states nothing leads to (except retired ones with an epsilon
 action).
 
+### The stored definition
+
+The content of a `workflow-definition` object is the draft, JSON like this. It
+may be incomplete; a wrong shape is refused when saving.
+
+```json
+{
+  "title": "Purchase approval", "description": "",
+  "form": "<form definition id>",
+  "start": "draft",
+  "states": [{ "key": "waiting", "title": "Waiting", "handover": "<group id>", "x": 310, "y": 160 }],
+  "actions": [{ "key": "approve", "title": "Approve", "epsilon": false, "right": "approve",
+                "form": "<action form id>", "states": ["waiting"],
+                "results": [{ "key": "ok", "title": "OK" }] }],
+  "transitions": [{ "state": "waiting", "action": "approve", "result": "ok", "to": "approved" }],
+  "based_on": "1.0.0"
+}
+```
+
+States, actions and results are known by their keys; titles may change freely.
+Changing the key of a published state counts as removing the state.
+`based_on` is the version the draft was made from, and is not part of a
+published version. `x` and `y` place a state in the diagram.
+
+The editor is `/workflow-designer/?object=<id>` (`&view=1` to only look). The
+checks and the version rules are in `src/workflow.rs`; the server applies them
+when publishing, whatever the editor shows. Publishing needs write on the
+workflow.
+
+Deleting a published state in the editor offers to **retire** it instead: what
+led to it leads to another state, and an epsilon action takes its runs there.
+
 ## Versions
 
 Workflows are versioned `M.m.p` (semver). Published versions are frozen; edits
@@ -98,6 +131,10 @@ go to a draft, and publishing freezes it as a new version.
   going: a run uses the newest version of its major.
 - A **major** version applies only to runs started from it; older runs keep
   the newest version of their own major.
+
+An older major can still be fixed: load its version into the draft (*Versions*,
+*Edit from here*), change it and publish it as the next version of that major.
+A version that changes nothing is refused.
 
 When publishing, the editor suggests `M.m.(p+1)`, or `(M+1).0.0` when a state
 of the previous version is missing. Within one major, every state of an

@@ -12,6 +12,7 @@ mod owners;
 mod tree;
 mod types;
 mod users;
+mod workflow;
 
 use std::time::Duration;
 

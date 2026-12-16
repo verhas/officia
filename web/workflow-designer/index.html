@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow designer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
+<style>
+/* Same look as the form designer: a drafting desk, with the workflow drawn on
+   the sheet in the middle, its parts on the left and their settings on the
+   right. Opened with ?object=<workflow id>, &view=1 to only look. */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--desk2:light-dark(#13306b,#0e1a3d);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--magsoft:light-dark(#fde7ef,#3a1430);--warn:light-dark(#a24b00,#ffb066);--ok:light-dark(#0b7a4b,#5fd49b);--edge:light-dark(#7c87a8,#7c87a8)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif;display:flex;flex-direction:column}
+body.god{background:#b3261e}
+button,input,select,textarea{font:inherit;color:inherit}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 18px;color:#fff}
+.top h1{font-size:22px}
+.top .info{color:#c9d3f0;font-size:14px;margin-right:auto}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 12px;min-height:36px;cursor:pointer;font-weight:500}
+.btn:hover{border-color:var(--mag)}
+.btn:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+.top .btn{background:transparent;color:#fff;border-color:#5a74b8}
+.btn.pri,.top .btn.pri{background:var(--mag);border-color:transparent;color:#fff}
+.btn.sm{min-height:28px;padding:2px 9px;font-size:13px}
+:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+main{flex:1;display:grid;grid-template-columns:240px minmax(0,1fr) 340px;gap:12px;padding:0 12px 12px;min-height:0}
+.panel{background:var(--panel);border-radius:10px;padding:14px;overflow:auto}
+.panel h2{font-size:17px;margin-bottom:8px}
+.panel h3{font:600 13px/1.3 "Red Hat Text",sans-serif;color:var(--muted);margin:16px 0 6px}
+.hint{color:var(--muted);font-size:13px;margin:4px 0}
+.row{display:flex;gap:6px;align-items:center}
+.row>:first-child{flex:1}
+.items{display:grid;gap:2px}
+.item{display:flex;gap:8px;align-items:center;width:100%;text-align:left;border:1px solid transparent;background:none;border-radius:7px;padding:5px 8px;cursor:pointer}
+.item:hover{background:var(--sunk)}
+.item.sel{background:var(--magsoft);border-color:var(--mag)}
+.item span:first-child{flex:1;overflow-wrap:anywhere}
+.tag{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:0 7px;white-space:nowrap}
+.mid{display:flex;flex-direction:column;gap:12px;min-height:0}
+.sheet{flex:1;position:relative;overflow:auto;background:var(--panel);border-radius:10px;background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:20px 20px}
+.board{position:relative}
+.board svg{position:absolute;inset:0;overflow:visible;pointer-events:none}
+.edge{fill:none;stroke:var(--edge);stroke-width:1.6}
+.edge.eps{stroke-dasharray:6 5}
+.edge.sel{stroke:var(--mag);stroke-width:2.4}
+.elab{position:absolute;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:1px 7px;font-size:12.5px;white-space:nowrap;cursor:pointer;display:block}
+.elab:hover{border-color:var(--mag)}
+.elab.sel{border-color:var(--mag);background:var(--magsoft)}
+.elab.eps{font-style:italic;color:var(--muted)}
+.st{position:absolute;width:170px;min-height:56px;display:grid;place-content:center;text-align:center;background:var(--panel);border:2px solid var(--ink);border-radius:10px;padding:6px 10px;cursor:grab;font-weight:600;touch-action:none;user-select:none;overflow-wrap:anywhere}
+.st small{font-weight:400;color:var(--muted);font-size:12px}
+.st.end{border-style:double;border-width:5px}
+.st.start{background:var(--ink);color:var(--panel)}
+.st.start small{color:inherit;opacity:.75}
+.st.old{opacity:.6;border-style:dashed}
+.st.sel{outline:3px solid var(--mag);outline-offset:3px}
+.st.bad{border-color:var(--mag)}
+.empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:var(--muted);padding:20px}
+.probs{max-height:170px;flex:none}
+.prob{display:flex;gap:8px;width:100%;border:0;background:none;text-align:left;padding:3px 4px;border-radius:6px;cursor:pointer}
+.prob:hover{background:var(--sunk)}
+.prob b{flex:none;width:66px;color:var(--mag);font-size:13px}
+.prob.w b{color:var(--warn)}
+.good{color:var(--ok);font-weight:600;margin:0}
+label.f{display:block;font-weight:600;font-size:13.5px;margin:10px 0 0}
+label.f>input,label.f>select,label.f>textarea{display:block;width:100%;font-weight:400;font-size:15px;margin-top:3px;border:1px solid var(--line);background:var(--sunk);border-radius:7px;padding:6px 8px}
+select,input:not([type=checkbox]){border:1px solid var(--line);background:var(--sunk);border-radius:7px;padding:5px 7px}
+input.mono{font-family:"Red Hat Mono",monospace;font-size:13.5px!important}
+label.c{display:flex;gap:8px;align-items:center;margin:6px 0;cursor:pointer}
+input[type=checkbox]{accent-color:var(--mag);width:16px;height:16px;flex:none}
+.wire{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0}
+.wire .row{margin-top:5px}
+.wire select{width:60%;flex:none}
+.link{border:0;background:none;padding:0;color:var(--mag);cursor:pointer;font-weight:600;text-align:left}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:18px}
+dialog{border:0;border-radius:12px;background:var(--panel);color:var(--ink);padding:22px;width:min(560px,calc(100vw - 30px));max-height:88vh;overflow:auto}
+dialog::backdrop{background:#0008}
+dialog h2{font-size:21px;margin-bottom:8px}
+.derr{color:var(--mag);font-weight:600;min-height:1.4em;margin:8px 0 0}
+table{border-collapse:collapse;width:100%}
+td,th{text-align:left;padding:6px 8px 6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:9px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw;z-index:9}
+.toast.on{opacity:1}
+@media (max-width:1000px){body{display:block;height:auto}main{display:flex;flex-direction:column}.sheet{min-height:60vh}.panel{overflow:visible}.probs{max-height:none}}
+</style>
+</head>
+<body>
+<script>if(localStorage.getItem('officia.god')==='1')document.body.classList.add('god')</script>
+<header class="top">
+  <h1 id="title">Workflow</h1>
+  <span class="info" id="info">Loading…</span>
+  <button class="btn" id="undo" title="Undo (Ctrl+Z)">Undo</button>
+  <button class="btn" id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+  <button class="btn" id="vers">Versions</button>
+  <button class="btn" id="back" hidden>Back to the draft</button>
+  <button class="btn" id="save">Saved</button>
+  <button class="btn pri" id="pub">Publish…</button>
+</header>
+<main>
+  <nav class="panel" id="parts" aria-label="States and actions"></nav>
+  <div class="mid">
+    <section class="sheet" id="sheet" aria-label="Diagram"><div class="board" id="board"></div></section>
+    <section class="panel probs" id="probs" aria-label="Problems" aria-live="polite"></section>
+  </div>
+  <aside class="panel" id="spec" aria-label="Settings"></aside>
+</main>
+<dialog id="dlg"></dialog>
+<div class="toast" id="toast" role="status"></div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const Q=new URLSearchParams(location.search),ID=Q.get('object'),VIEW=Q.get('view')==='1';
+async function api(method,path,body){
+  const h=body!==undefined?{'content-type':'application/json'}:{},u=localStorage.getItem('officia.user');
+  if(u)h['x-officia-user']=u;if(localStorage.getItem('officia.god')==='1')h['x-officia-god']='1';
+  let r;try{r=await fetch('/api'+path,{method,headers:h,body:body!==undefined?JSON.stringify(body):undefined})}catch(e){throw new Error('The server cannot be reached.')}
+  const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
+  if(!r.ok)throw new Error(d?.error||t||r.statusText);
+  return d;
+}
+let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),5000)}
+
+/* ---------- model ----------
+   W is the definition, as stored. sel is {t:'flow'|'state'|'action',k:key}. */
+let W=null,sel={t:'flow'},saved='',canWrite=false,shown=null,versions=[],report=null,name='';
+let draft=null;                       // the draft, kept while a version is shown
+let hist=[],fut=[],lastEdit='';
+let R={forms:[],asks:[],groups:[],rights:[],me:null};
+const locked=()=>!canWrite||!!shown;
+const json=()=>JSON.stringify(W);
+const shape=d=>Object.assign({title:'',description:'',form:null,start:null},d,{
+  states:(d?.states||[]).map(s=>({...s})),
+  actions:(d?.actions||[]).map(a=>({right:null,form:null,epsilon:false,...a,states:[...(a.states||[])],results:(a.results||[]).map(r=>({...r}))})),
+  transitions:(d?.transitions||[]).map(t=>({...t}))});
+const state=k=>W.states.find(s=>s.key===k),action=k=>W.actions.find(a=>a.key===k);
+const next=(s,a,r)=>W.transitions.find(t=>t.state===s&&t.action===a&&t.result===r)?.to||'';
+const offers=k=>W.actions.filter(a=>a.states.includes(k));
+const eps=k=>offers(k).some(a=>a.epsilon);
+function wire(s,a,r,to){W.transitions=W.transitions.filter(t=>!(t.state===s&&t.action===a&&t.result===r));if(to)W.transitions.push({state:s,action:a,result:r,to})}
+/* Drops wiring whose state, action or result is gone, or no longer attached. */
+function prune(){W.transitions=W.transitions.filter(t=>{const a=action(t.action);return a&&state(t.state)&&state(t.to)&&a.states.includes(t.state)&&a.results.some(r=>r.key===t.result)})}
+const slug=(s,d)=>{let k=s.normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^[^a-z]+|_+$/g,'').slice(0,50);return k||d};
+const uniq=(k,taken)=>{let n=k,i=2;while(taken.includes(n))n=k+'_'+i++;return n};
+/* Keys in the version the draft follows: changing one means removing it. */
+const base=()=>{const m=String(W.based_on||'').split('.')[0];return versions.find(v=>v.version.split('.')[0]===m)||versions[0]};
+const inVersion=k=>!!base()?.states.includes(k);
+
+/* One step of undo per edit; typing in one field is one step. */
+function edit(fn,tag=''){
+  if(locked())return;
+  const before=json();fn();prune();
+  if(json()===before)return;
+  if(!tag||tag!==lastEdit){hist.push(before);if(hist.length>100)hist.shift()}
+  lastEdit=tag;fut=[];changed();
+}
+function travel(from,to){if(locked()||!from.length)return;to.push(json());W=JSON.parse(from.pop());lastEdit='';if(sel.t!=='flow'&&!(sel.t==='state'?state:action)(sel.k))sel={t:'flow'};changed();drawSpec()}
+let ct;function changed(){drawAll();clearTimeout(ct);ct=setTimeout(check,350)}
+let seq=0;async function check(){
+  if(shown)return;const n=++seq;
+  try{const r=await api('POST',`/objects/${ID}/workflow/check`,W);if(n===seq&&!shown){report=r;drawProbs();drawBoard()}}catch(e){if(n===seq)toast(e.message)}
+}
+
+/* ---------- drawing ---------- */
+function drawAll(){drawTop();drawParts();drawBoard();drawProbs()}
+function drawTop(){
+  const dirty=json()!==saved;
+  $('#title').textContent=W.title||name||'Workflow';document.title=(W.title||name)+' · Workflow';
+  $('#info').textContent=shown?`Version ${shown}: published, so it does not change`:!canWrite?(VIEW?'Draft, view only':'Read only: you may not change this workflow'):'Draft'+(W.based_on?`, follows version ${W.based_on}`:', never published');
+  $('#save').hidden=$('#pub').hidden=$('#undo').hidden=$('#redo').hidden=locked();$('#back').hidden=!shown;
+  $('#save').disabled=!dirty||!!shown;$('#save').textContent=dirty?'Save':'Saved';
+  $('#undo').disabled=!hist.length;$('#redo').disabled=!fut.length;
+}
+const isSel=(t,k)=>sel.t===t&&sel.k===k;
+function drawParts(){
+  const add=locked()?'':null;
+  $('#parts').innerHTML=`<button class="item${sel.t==='flow'?' sel':''}" data-sel="flow"><span><b>${esc(W.title||'Untitled workflow')}</b></span></button>
+  <h3>States</h3><div class="items">${W.states.map(s=>`<button class="item${isSel('state',s.key)?' sel':''}" data-sel="state" data-k="${esc(s.key)}"><span>${esc(s.title||s.key)}</span>${s.key===W.start?'<span class="tag">start</span>':eps(s.key)?'<span class="tag">retired</span>':offers(s.key).length?'':'<span class="tag">end</span>'}</button>`).join('')||'<p class="hint">No states yet.</p>'}</div>
+  ${add??'<button class="btn sm" id="addstate" style="margin-top:6px">Add state</button>'}
+  <h3>Actions</h3><div class="items">${W.actions.map(a=>`<button class="item${isSel('action',a.key)?' sel':''}" data-sel="action" data-k="${esc(a.key)}"><span>${esc(a.title||a.key)}</span>${a.epsilon?'<span class="tag">automatic</span>':`<span class="tag" title="States offering it">${a.states.length}</span>`}</button>`).join('')||'<p class="hint">No actions yet.</p>'}</div>
+  ${add??'<button class="btn sm" id="addaction" style="margin-top:6px">Add action</button>'}`;
+}
+const BW=170,BH=56;
+/* Columns by distance from the start; used when states have no place yet. */
+function arrange(all){
+  const depth=new Map();let front=W.start&&state(W.start)?[W.start]:[],d=0;
+  while(front.length){for(const k of front)depth.set(k,d);front=[...new Set(W.transitions.filter(t=>front.includes(t.state)&&!depth.has(t.to)).map(t=>t.to))];d++}
+  const used={};for(const s of W.states){const c=depth.get(s.key)??d;if(all||s.x===undefined||s.y===undefined){used[c]=used[c]||0;s.x=40+c*280;s.y=60+used[c]*140+(c%2)*30;used[c]++}}
+}
+/* The point where the line from the middle of a box towards (x,y) leaves it. */
+function border(s,h,x,y){const cx=s.x+BW/2,cy=s.y+h/2,dx=x-cx,dy=y-cy,k=Math.min(Math.abs(dx)>.01?(BW/2+4)/Math.abs(dx):1e9,Math.abs(dy)>.01?(h/2+4)/Math.abs(dy):1e9);return[cx+dx*k,cy+dy*k]}
+function drawBoard(){
+  const bad=new Set((shown?[]:report?.errors||[]).map(p=>p.state).filter(Boolean)),B=$('#board');
+  const nodes=W.states.map(s=>{const end=!offers(s.key).length;const g=s.handover&&R.groups.find(x=>x.id===s.handover);
+    return`<div class="st${end?' end':''}${s.key===W.start?' start':''}${eps(s.key)?' old':''}${isSel('state',s.key)?' sel':''}${bad.has(s.key)?' bad':''}" tabindex="0" role="button" data-k="${esc(s.key)}" style="left:${s.x}px;top:${s.y}px">${esc(s.title||s.key)}${s.handover?`<small>hands over to ${esc(g?.name||'an unknown group')}</small>`:''}</div>`}).join('');
+  B.innerHTML=(W.states.length?'':`<div class="empty"><p>${locked()?'This workflow has no states.':'Add the first state: where a new run starts.'}</p></div>`)+'<svg><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="context-stroke"/></marker></defs></svg>'+nodes;
+  const H={};for(const n of B.querySelectorAll('.st'))H[n.dataset.k]=n.offsetHeight||BH;
+  // One arrow per pair of states, with everything that leads that way on it.
+  const pairs=new Map();
+  for(const t of W.transitions){const a=action(t.action),s=state(t.state),to=state(t.to);if(!a||!s||!to)continue;const k=t.state+'\n'+t.to;if(!pairs.has(k))pairs.set(k,{s,to,list:[]});pairs.get(k).list.push({a,r:a.results.find(r=>r.key===t.result)})}
+  let paths='',labels='';
+  for(const{s,to,list}of pairs.values()){
+    const on=list.some(x=>isSel('action',x.a.key)),e=list.every(x=>x.a.epsilon);let d,lx,ly;
+    const hs=H[s.key],ht=H[to.key];
+    if(s===to){const x=s.x+BW/2,y=s.y-3;d=`M${x-32} ${y}C${x-50} ${y-58} ${x+50} ${y-58} ${x+32} ${y}`;lx=x;ly=y-44}
+    else{
+      const x1=s.x+BW/2,y1=s.y+hs/2,x2=to.x+BW/2,y2=to.y+ht/2,dx=x2-x1,dy=y2-y1,len=Math.hypot(dx,dy)||1;
+      // Bend when there is an arrow back, or another state in between.
+      const through=W.states.some(o=>{if(o===s||o===to)return false;const ox=o.x+BW/2-x1,oy=o.y+H[o.key]/2-y1,p=(ox*dx+oy*dy)/(len*len);return p>.05&&p<.95&&Math.abs(ox*dy-oy*dx)/len<70});
+      const bend=through?120:pairs.has(to.key+'\n'+s.key)?46:0;
+      const mx=(x1+x2)/2-dy/len*-bend,my=(y1+y2)/2+dx/len*-bend;
+      const[a,b]=border(s,hs,mx,my),[c,f]=border(to,ht,mx,my);d=`M${a} ${b}Q${mx} ${my} ${c} ${f}`;lx=(a+2*mx+c)/4;ly=(b+2*my+f)/4;
+    }
+    paths+=`<path class="edge${e?' eps':''}${on?' sel':''}" d="${d}" marker-end="url(#ar)"/>`;
+    labels+=list.map(({a,r},i)=>`<button class="elab${a.epsilon?' eps':''}${isSel('action',a.key)?' sel':''}" data-a="${esc(a.key)}" style="left:${lx}px;top:${ly+(i-(list.length-1)/2)*23}px">${esc(a.title||a.key)}${a.results.length>1?': '+esc(r?.title||r?.key):''}</button>`).join('');
+  }
+  B.querySelector('svg').insertAdjacentHTML('beforeend',paths);B.insertAdjacentHTML('beforeend',labels);
+  B.style.width=Math.max(0,...W.states.map(s=>s.x+BW+60))+'px';B.style.height=Math.max(0,...W.states.map(s=>s.y+120))+'px';
+}
+function drawProbs(){
+  const el=$('#probs');el.hidden=!!shown;if(shown||!report)return;
+  const p=(x,w)=>`<button class="prob${w?' w':''}" data-s="${esc(x.state||'')}" data-a="${esc(x.action||'')}"><b>${w?'Warning':'Problem'}</b><span>${esc(x.message)}</span></button>`;
+  el.innerHTML=report.errors.length||report.warnings.length?report.errors.map(x=>p(x)).join('')+report.warnings.map(x=>p(x,1)).join(''):'<p class="good">No problems. This workflow can be published.</p>';
+}
+
+/* ---------- settings ---------- */
+const opts=(list,cur,none)=>`<option value="">${esc(none)}</option>`+list.map(x=>`<option value="${esc(x.id)}"${x.id===cur?' selected':''}>${esc(x.name)}</option>`).join('')+(cur&&!list.some(x=>x.id===cur)?`<option value="${esc(cur)}" selected>(not found)</option>`:'');
+const stateOpts=cur=>opts(W.states.map(s=>({id:s.key,name:s.title||s.key})),cur,'Choose the next state…');
+const field=(l,p,v,x='')=>`<label class="f">${l}<input data-p="${p}" value="${esc(v)}" maxlength="255" ${x}></label>`;
+const area=(l,p,v)=>`<label class="f">${l}<textarea data-p="${p}" rows="3">${esc(v)}</textarea></label>`;
+const pick=(l,p,list,cur,none)=>`<label class="f">${l}<select data-p="${p}">${opts(list,cur,none)}</select></label>`;
+const formList=l=>l.map(f=>({id:f.id,name:f.name+(f.folder?` (${f.folder})`:'')}));
+/* Where each result of an action leads, from one state. */
+const wires=(s,a)=>a.results.map(r=>`<div class="row"><span>${a.results.length>1?esc(r.title||r.key)+' →':'leads to'}</span><select data-w="${esc(s)}" data-wa="${esc(a.key)}" data-wr="${esc(r.key)}" aria-label="Next state">${stateOpts(next(s,a.key,r.key))}</select></div>`).join('');
+function drawSpec(){
+  const el=$('#spec');let h='';
+  if(sel.t==='state'){
+    const s=state(sel.k),mine=offers(s.key),rest=W.actions.filter(a=>!a.states.includes(s.key));
+    h=`<h2>State</h2>${field('Title','title',s.title)}${field('Key','key',s.key,'class="mono"')}
+    ${inVersion(s.key)?`<p class="hint">Version ${esc(base().version)} has this state. Changing its key, or deleting it, makes a new major version; changing the title does not.</p>`:''}
+    <label class="c"><input type="checkbox" data-p="start"${W.start===s.key?' checked disabled':''}> New runs start here</label>
+    ${pick('Hand over to someone in','handover',R.groups,s.handover,'Nobody: the owner stays')}
+    <p class="hint">A step into this state asks for a person of the group and offers the run to them.</p>
+    ${area('Description','description',s.description)}
+    <h3>Actions offered here</h3>
+    ${mine.map(a=>`<div class="wire"><div class="row"><button class="link" data-sel="action" data-k="${esc(a.key)}">${esc(a.title||a.key)}</button>${a.epsilon?'<span class="tag">automatic</span>':''}<button class="btn sm" data-detach="${esc(a.key)}" title="Stop offering it here">Remove</button></div>${wires(s.key,a)}</div>`).join('')||'<p class="hint">None, so this is an end state: a run that gets here is finished.</p>'}
+    <div class="row"><select id="attach" aria-label="Offer an action here"><option value="">Offer an action here…</option>${rest.map(a=>`<option value="${esc(a.key)}">${esc(a.title||a.key)}</option>`).join('')}<option value="+">New action</option></select></div>
+    <div class="acts"><button class="btn" data-do="delstate">Delete state</button></div>`;
+  }else if(sel.t==='action'){
+    const a=action(sel.k);
+    h=`<h2>Action</h2>${field('Title','title',a.title)}${field('Key','key',a.key,'class="mono"')}
+    <label class="c"><input type="checkbox" data-p="epsilon"${a.epsilon?' checked':''}> Automatic</label>
+    ${a.epsilon?'<p class="hint">Done by the system for runs still in a retired state. It only moves the run on, and nobody sees a button.</p>':`
+    <label class="f">Right needed on the run<select data-p="right">${opts(R.rights.map(r=>({id:r.name,name:r.title})),a.right,'Choose…')}</select></label>
+    ${R.me?.actions_rights?.includes('write')?'<button class="link" data-do="newright" style="margin-top:4px">Add a right…</button>':''}
+    <p class="hint">An action of the access policies. Whoever the run’s policy grants it to may do this.</p>
+    ${pick('Form to fill in for this step','form',formList(R.asks),a.form,'None: only a button')}`}
+    ${area('Description','description',a.description)}
+    <h3>Results</h3>
+    ${a.results.map((r,i)=>`<div class="row" style="margin:4px 0"><input data-rt="${i}" value="${esc(r.title)}" aria-label="Result title" maxlength="255"><input data-rk="${i}" value="${esc(r.key)}" class="mono" style="width:90px" aria-label="Result key">${a.results.length>1?`<button class="btn sm" data-delres="${i}" aria-label="Remove result">✕</button>`:''}</div>`).join('')}
+    ${a.epsilon?'':'<button class="btn sm" data-do="addres">Add result</button><p class="hint">Scripts will choose among several results. Until there are scripts, a step takes the first.</p>'}
+    <h3>Offered in</h3>
+    ${W.states.map(s=>{const on=a.states.includes(s.key);return`<div class="${on?'wire':''}"><label class="c" style="margin:${on?0:'6px'} ${on?0:'11px'}"><input type="checkbox" data-at="${esc(s.key)}"${on?' checked':''}> ${esc(s.title||s.key)}</label>${on?wires(s.key,a):''}</div>`}).join('')||'<p class="hint">Add a state first.</p>'}
+    <div class="acts"><button class="btn" data-do="delaction">Delete action</button></div>`;
+  }else h=`<h2>Workflow</h2>${field('Title','title',W.title)}${area('Description','description',W.description)}
+    ${pick('Main form','form',formList(R.forms),W.form,'Choose a form definition…')}
+    <p class="hint">A run keeps its data in a filled form of this kind, made together with the run.</p>
+    ${pick('Start state','startpick',W.states.map(s=>({id:s.key,name:s.title||s.key})),W.start,'Choose…')}
+    <div class="acts"><button class="btn" data-do="arrange">Arrange the diagram</button></div>`;
+  el.innerHTML=h;
+  if(locked())for(const x of el.querySelectorAll('input,select,textarea,button:not([data-sel])'))x.disabled=true;
+}
+function select(t,k){sel={t,k};lastEdit='';drawParts();drawBoard();drawSpec()}
+
+/* ---------- editing ---------- */
+const item=()=>sel.t==='state'?state(sel.k):sel.t==='action'?action(sel.k):W;
+function rekey(old,neu){
+  if(sel.t==='state'){state(old).key=neu;if(W.start===old)W.start=neu;for(const a of W.actions)a.states=a.states.map(s=>s===old?neu:s);for(const t of W.transitions){if(t.state===old)t.state=neu;if(t.to===old)t.to=neu}}
+  else{action(old).key=neu;for(const t of W.transitions)if(t.action===old)t.action=neu}
+  sel.k=neu;
+}
+const KEY=/^[a-z][a-z0-9_-]{0,62}$/;
+$('#spec').addEventListener('input',e=>{
+  const p=e.target.dataset.p,rt=e.target.dataset.rt,v=e.target.value;
+  if(rt!==undefined)return edit(()=>{item().results[rt].title=v},'rt'+sel.k+rt);
+  if(p==='title')return edit(()=>{
+    const it=item(),list=sel.t==='state'?W.states:W.actions;
+    // The key follows the title until it is published or edited by hand.
+    const follows=sel.t!=='flow'&&it.autokey&&!(sel.t==='state'&&inVersion(it.key));
+    it.title=v;
+    if(follows){rekey(it.key,uniq(slug(v,sel.t),list.filter(x=>x!==it).map(x=>x.key)));$('#spec [data-p=key]').value=it.key}
+  },'title'+sel.t+W.states.indexOf(state(sel.k))+W.actions.indexOf(action(sel.k)));
+  if(p==='description')edit(()=>{item().description=v},'desc'+sel.t+sel.k);
+});
+$('#spec').addEventListener('change',e=>{
+  const el=e.target,d=el.dataset,v=el.value,on=el.checked;
+  if(d.p==='key'){
+    const k=v.trim(),list=sel.t==='state'?W.states:W.actions;
+    if(k===sel.k)return;
+    if(!KEY.test(k)){toast('A key starts with a letter and holds only a-z, 0-9, _ and -.');el.value=sel.k;return}
+    if(list.some(x=>x.key===k)){toast('That key is taken.');el.value=sel.k;return}
+    edit(()=>{delete item().autokey;rekey(sel.k,k)});
+  }
+  else if(d.p==='start')edit(()=>{W.start=sel.k});
+  else if(d.p==='startpick')edit(()=>{W.start=v||null});
+  else if(d.p==='handover'||d.p==='form'||d.p==='right')edit(()=>{item()[d.p]=v||null});
+  else if(d.p==='epsilon')edit(()=>{const a=item();a.epsilon=on;if(on){a.right=null;a.form=null;a.results.splice(1)}});
+  else if(d.w!==undefined)edit(()=>wire(d.w,d.wa,d.wr,v));
+  else if(d.at!==undefined)edit(()=>{const a=item();a.states=on?[...a.states,d.at]:a.states.filter(s=>s!==d.at)});
+  else if(d.rk!==undefined){
+    const a=item(),r=a.results[d.rk],k=v.trim();
+    if(!KEY.test(k)||a.results.some(x=>x!==r&&x.key===k)){toast('A result key is unique, starts with a letter and holds only a-z, 0-9, _ and -.');el.value=r.key;return}
+    edit(()=>{for(const t of W.transitions)if(t.action===a.key&&t.result===r.key)t.result=k;r.key=k});
+  }
+  else if(el.id==='attach'){if(v==='+')return addAction(sel.k);if(v)edit(()=>action(v).states.push(sel.k))}
+  else return;
+  drawSpec();
+});
+$('#spec').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+  if(d.sel)return select(d.sel,d.k);
+  if(d.detach)edit(()=>{const a=action(d.detach);a.states=a.states.filter(s=>s!==sel.k)});
+  else if(d.delres)edit(()=>item().results.splice(+d.delres,1));
+  else if(d.do==='addres')edit(()=>{const r=item().results;r.push({key:uniq('result',r.map(x=>x.key)),title:'New result'})});
+  else if(d.do==='delaction'){const k=sel.k;sel={t:'flow'};edit(()=>{W.actions=W.actions.filter(a=>a.key!==k)})}
+  else if(d.do==='delstate')return deleteState(sel.k);
+  else if(d.do==='arrange')edit(()=>arrange(true));
+  else if(d.do==='newright')return newRight();
+  else return;
+  drawSpec();
+});
+function focusTitle(){const t=$('#spec [data-p=title]');t?.focus();t?.select()}
+function addState(){
+  edit(()=>{const k=uniq('state',W.states.map(s=>s.key)),n=W.states.length,at=sel.t==='state'&&state(sel.k);
+    let x=at?at.x+310:40+(n%3)*310,y=at?at.y:60+Math.floor(n/3)*140;while(W.states.some(s=>Math.abs(s.x-x)<BW&&Math.abs(s.y-y)<90))y+=120;
+    W.states.push({key:k,title:'New state',autokey:true,x,y});if(!W.start)W.start=k;sel={t:'state',k}});
+  drawSpec();focusTitle();
+}
+function addAction(at){
+  edit(()=>{const k=uniq('action',W.actions.map(a=>a.key));W.actions.push({key:k,title:'New action',autokey:true,epsilon:false,right:null,form:null,states:at?[at]:[],results:[{key:'ok',title:'OK'}]});sel={t:'action',k}});
+  drawSpec();focusTitle();
+}
+$('#parts').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.id==='addstate')addState();else if(b.id==='addaction')addAction(sel.t==='state'?sel.k:null);else select(b.dataset.sel,b.dataset.k);
+});
+$('#probs').addEventListener('click',e=>{const b=e.target.closest('.prob');if(!b)return;const{s,a}=b.dataset;if(a&&action(a))select('action',a);else if(s&&state(s))select('state',s);else select('flow')});
+function dropState(k){W.states=W.states.filter(s=>s.key!==k);if(W.start===k)W.start=null;for(const a of W.actions)a.states=a.states.filter(s=>s!==k)}
+/* Deleting a published state strands the runs in it, so retiring is offered:
+   the state stays, nothing leads to it, and an automatic action takes its runs
+   to another state. */
+async function deleteState(k){
+  const s=state(k),to=W.states.filter(x=>x.key!==k&&!eps(x.key));
+  if(!inVersion(k)){sel={t:'flow'};edit(()=>dropState(k));return drawSpec()}
+  const v=await dialog(`<h2>Delete “${esc(s.title)}”?</h2><p>Version ${esc(base().version)} has this state, so runs may be in it.</p>
+    ${to.length&&!eps(k)?`<label class="f">Retire it, and take its runs to<select name="to">${to.map(x=>`<option value="${esc(x.key)}">${esc(x.title||x.key)}</option>`).join('')}</select></label><p class="hint">Stays a minor change: runs already going follow it. Everything that led to “${esc(s.title)}” leads to the chosen state instead.</p>`:''}`,
+    [['cancel','Cancel'],['delete','Delete: new major version'],...(to.length&&!eps(k)?[['retire','Retire','pri']]:[])]);
+  if(!v||v.button==='cancel')return;
+  if(v.button==='delete'){sel={t:'flow'};edit(()=>dropState(k))}
+  else edit(()=>{
+    if(W.start===k)W.start=v.to;
+    for(const t of W.transitions)if(t.to===k)t.to=v.to;
+    for(const a of W.actions)a.states=a.states.filter(x=>x!==k);prune();
+    const key=uniq('retire_'+k.slice(0,50),W.actions.map(a=>a.key));
+    W.actions.push({key,title:'Retire '+s.title,epsilon:true,right:null,form:null,states:[k],results:[{key:'ok',title:'OK'}]});wire(k,key,'ok',v.to);
+  });
+  drawSpec();
+}
+/* Dragging a state moves it; a click selects it. */
+$('#board').addEventListener('pointerdown',e=>{
+  const n=e.target.closest('.st');if(!n||e.button)return;const k=n.dataset.k,s=state(k),x0=e.clientX,y0=e.clientY,ox=s.x,oy=s.y,before=json();let moved=false;
+  const move=m=>{if(locked())return;const dx=m.clientX-x0,dy=m.clientY-y0;if(!moved&&Math.hypot(dx,dy)<4)return;moved=true;s.x=Math.max(10,Math.round((ox+dx)/10)*10);s.y=Math.max(10,Math.round((oy+dy)/10)*10);drawBoard()};
+  const up=()=>{removeEventListener('pointermove',move);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);if(moved&&json()!==before){hist.push(before);fut=[];lastEdit='';drawTop()}else if(!moved)select('state',k)};
+  addEventListener('pointermove',move);addEventListener('pointerup',up);addEventListener('pointercancel',up);
+});
+$('#board').addEventListener('click',e=>{const l=e.target.closest('.elab');if(l)select('action',l.dataset.a)});
+$('#board').addEventListener('keydown',e=>{const n=e.target.closest('.st');if(n&&(e.key==='Enter'||e.key===' ')){e.preventDefault();const k=n.dataset.k;select('state',k);$(`.st[data-k="${k}"]`)?.focus()}});
+$('#undo').addEventListener('click',()=>travel(hist,fut));$('#redo').addEventListener('click',()=>travel(fut,hist));
+addEventListener('keydown',e=>{if(!(e.metaKey||e.ctrlKey)||$('#dlg').open)return;const k=e.key.toLowerCase();
+  if(k==='s'){e.preventDefault();if(!locked())save()}
+  else if(e.target.closest?.('input,textarea'))return;
+  else if(k==='z'){e.preventDefault();e.shiftKey?travel(fut,hist):travel(hist,fut)}else if(k==='y'){e.preventDefault();travel(fut,hist)}});
+
+/* ---------- dialogs ---------- */
+/* Resolves to the form's values and the button pressed; null on Escape.
+   check(values) may throw, which keeps the dialog open. */
+function dialog(html,buttons,check){
+  const d=$('#dlg');
+  d.innerHTML=`<form method="dialog">${html}<p class="derr" role="alert"></p><div class="acts" style="justify-content:flex-end">${buttons.map(([v,l,c])=>`<button class="btn ${c||''}" type="${c==='pri'?'submit':'button'}" value="${v}">${esc(l)}</button>`).join('')}</div></form>`;
+  return new Promise(done=>{
+    let out=null;const f=d.querySelector('form');
+    const finish=async b=>{const v={...Object.fromEntries(new FormData(f)),button:b};
+      if(b!=='cancel'&&check){for(const x of f.querySelectorAll('.acts button'))x.disabled=true;try{await check(v)}catch(e){f.querySelector('.derr').textContent=e.message;for(const x of f.querySelectorAll('.acts button'))x.disabled=false;return}}
+      out=v;d.close()};
+    f.addEventListener('submit',e=>{e.preventDefault();finish(e.submitter?.value||'ok')});
+    f.querySelector('.acts').addEventListener('click',e=>{const b=e.target.closest('button[type=button]');if(b)finish(b.value)});
+    d.addEventListener('close',()=>done(out),{once:true});d.showModal();
+  });
+}
+async function newRight(){
+  const at=sel.k;
+  const v=await dialog(`<h2>Add a right</h2><p class="hint">A new action for the access policies, shared by all workflows. Afterwards, grant it in the policies of the runs.</p><label class="f">Title<input name="title" required maxlength="255" placeholder="Sign off"></label><label class="f">Name<input name="name" class="mono" required placeholder="sign-off" pattern="[a-z][a-z0-9-]*" title="Lower-case letters, digits and -"></label>`,
+    [['cancel','Cancel'],['add','Add','pri']],async v=>{
+      await api('POST','/actions',{name:v.name,title:v.title,description:''});
+      // So that the policy editor offers it for workflow runs.
+      const t=await api('GET','/types/workflow-instance');await api('PUT','/types/workflow-instance',{actions:[...t.actions,v.name]});
+      R.rights=await api('GET','/actions');
+    });
+  if(v&&v.button==='add'&&action(at)){edit(()=>{action(at).right=v.name});drawSpec()}
+}
+
+/* ---------- saving, publishing, versions ---------- */
+async function save(){
+  try{const sent=json();await api('PUT',`/objects/${ID}/content`,JSON.parse(sent));saved=sent;drawTop();return true}catch(e){toast('Not saved: '+e.message);return false}
+}
+$('#save').addEventListener('click',async()=>{if(await save())toast('Draft saved.')});
+async function refresh(){
+  const o=await api('GET',`/objects/${ID}/workflow`);name=o.name;versions=o.versions;report=o.report;canWrite=!VIEW&&o.rights.includes('write');
+  return o;
+}
+function open(d){W=shape(d);if(W.states.some(s=>s.x===undefined||s.y===undefined))arrange(false);saved=json()}
+$('#pub').addEventListener('click',async()=>{
+  // Published keys are kept: they stop following the titles.
+  for(const x of [...W.states,...W.actions])delete x.autokey;
+  if(json()!==saved&&!await save())return;
+  let o;try{o=await refresh()}catch(e){return toast(e.message)}
+  drawProbs();
+  if(report.errors.length)return void dialog(`<h2>Not ready to publish</h2><p>Solve these first:</p><ul>${report.errors.map(p=>`<li>${esc(p.message)}</li>`).join('')}</ul>`,[['ok','Close','pri']]);
+  const b=base(),gone=report.missing_states,[M]=report.suggested.split('.');
+  const why=!versions.length?'The first version.':gone.length?`A new major version, because ${gone.map(s=>`“${esc(s)}”`).join(', ')} of version ${esc(b.version)} ${gone.length>1?'are':'is'} gone. Runs already going keep the newest version ${esc(b.version.split('.')[0])}.`:`Runs already going on version ${esc(M)} will follow this one. To leave them as they are, raise the first number.`;
+  const v=await dialog(`<h2>Publish</h2><label class="f">Version<input name="version" class="mono" required pattern="\\d+\\.\\d+\\.\\d+" title="Three numbers, like 1.0.0" value="${esc(report.suggested)}"></label><p class="hint">${why}</p><p class="hint">A published version never changes.</p>${report.warnings.length?`<h3>Warnings</h3><ul>${report.warnings.map(p=>`<li>${esc(p.message)}</li>`).join('')}</ul>`:''}`,
+    [['cancel','Cancel'],['publish','Publish','pri']],v=>api('POST',`/objects/${ID}/workflow/publish`,{version:v.version}));
+  if(v?.button!=='publish')return;
+  // Only the version it follows changed, so the undo history stays useful.
+  W.based_on=v.version.trim();hist=[];fut=[];
+  try{const o2=await refresh();open(o2.draft)}catch(e){toast(e.message)}
+  drawAll();drawSpec();toast(`Version ${v.version} is published.`);
+});
+$('#vers').addEventListener('click',async()=>{
+  try{await refresh()}catch(e){return toast(e.message)}
+  check();
+  await dialog(`<h2>Versions</h2>${versions.length?`<table><thead><tr><th>Version</th><th>Published</th><th>By</th><th></th></tr></thead><tbody>${versions.map(x=>`<tr><td><b>${esc(x.version)}</b></td><td>${new Date(x.published_at).toLocaleString()}</td><td>${esc(x.published_by)}</td><td style="white-space:nowrap"><button class="btn sm" type="button" value="see ${esc(x.version)}">View</button>${canWrite?`<button class="btn sm" type="button" value="edit ${esc(x.version)}">Edit from here</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p>Nothing is published yet.</p>'}`,
+    [['cancel','Close','pri']]);
+});
+// The buttons in the list of versions; the dialog's own row has its handler.
+$('#dlg').addEventListener('click',async e=>{
+  const m=/^(see|edit) (.+)$/.exec(e.target.closest('td button')?.value||'');if(!m)return;
+  let d;try{d=await api('GET',`/objects/${ID}/workflow/versions/${m[2]}`)}catch(x){return toast(x.message)}
+  $('#dlg').close();
+  if(m[1]==='see'){if(!shown)draft={W,saved,sel};shown=m[2];const keep=saved;open(d);saved=keep;sel={t:'flow'}}
+  else{
+    back();
+    edit(()=>{W=shape({...d,based_on:m[2]});if(W.states.some(s=>s.x===undefined||s.y===undefined))arrange(false);sel={t:'flow'}});
+    toast(`The draft now holds version ${m[2]}. Undo brings the earlier draft back.`);
+  }
+  drawAll();drawSpec();
+});
+function back(){if(!shown)return;({W,saved,sel}=draft);shown=draft=null;check()}
+$('#back').addEventListener('click',()=>{back();drawAll();drawSpec()});
+addEventListener('beforeunload',e=>{const w=shown?draft.W:W;if(w&&canWrite&&JSON.stringify(w)!==saved){e.preventDefault();e.returnValue=''}});
+
+async function start(){
+  if(!ID){$('#info').textContent='Open a workflow from the trees.';for(const b of document.querySelectorAll('.top .btn'))b.hidden=true;return}
+  try{
+    const list=p=>api('GET',p).catch(()=>[]);
+    const[o,forms,asks,people,rights,me]=await Promise.all([refresh(),list('/objects?type=form-definition'),list('/objects?type=workflow-action-form'),list('/principals'),list('/actions'),api('GET','/me').catch(()=>null)]);
+    R={forms,asks,groups:people.filter(p=>p.kind==='group'),rights,me};open(o.draft);drawAll();drawSpec();
+  }catch(e){$('#info').textContent='Could not open the workflow: '+e.message;for(const b of document.querySelectorAll('.top .btn'))b.hidden=true}
+}
+start();
+}
+</script>
+</body>
+</html>

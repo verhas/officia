@@ -255,6 +255,10 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT /api/objects/{id}/visible/{path}` | Administrators (later: workflows): show (`true`) or hide (`false`) a hidden field of a filled form; dotted path, like `items.0.price` |
 | `GET /api/objects/{id}/versions` | Administrators acting as themselves: the versions of an object's content, numbered, with dates |
 | `GET /api/objects/{id}/versions/{history_id}` | One earlier version's form data |
+| `GET /api/objects/{id}/workflow` | A workflow: its draft, versions, problems and the suggested next version |
+| `POST /api/objects/{id}/workflow/check` | The problems of the draft in the body; saves nothing |
+| `POST /api/objects/{id}/workflow/publish` | Freeze the stored draft as a version: `{"version": "1.0.1"}`; needs write |
+| `GET /api/objects/{id}/workflow/versions/{version}` | A published definition |
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Remove an entry from your inbox; the object stays |
 | `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; it takes that folder's policy |

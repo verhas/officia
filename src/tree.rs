@@ -748,9 +748,13 @@ pub async fn duplicate(db: &PgPool, who: &Actor, leaf_id: Uuid) -> AppResult<Lea
 /// content except policies and principals.
 fn kinds_for(ty: &str) -> &'static [&'static str] {
     match ty {
-        "note" | "workflow-definition" => &["text"],
+        "note" => &["text"],
         "file" => &["file", "blob"],
-        "form-definition" | "form-data" | "workflow-instance" => &["form"],
+        "form-definition"
+        | "form-data"
+        | "workflow-definition"
+        | "workflow-action-form"
+        | "workflow-instance" => &["form"],
         "acl" => &["acl"],
         "group" | "role" => &["principal"],
         _ => &["text", "file", "blob", "form"],
@@ -776,7 +780,20 @@ pub async fn set_type(db: &PgPool, who: &Actor, id: Uuid, ty: &str) -> AppResult
             "access policies, groups and roles cannot change their type".into(),
         ));
     }
+    if crate::workflow::is_published(db, id).await? {
+        return Err(AppError::BadRequest(
+            "this workflow has published versions, so it stays a workflow".into(),
+        ));
+    }
     if kinds_for(ty).contains(&kind.as_str()) {
+        if kind == "form" {
+            let data: serde_json::Value =
+                sqlx::query_scalar("select form_data from objects where id = $1")
+                    .bind(id)
+                    .fetch_one(db)
+                    .await?;
+            check_form_definition(ty, &data)?;
+        }
         sqlx::query("update objects set type = $2, updated_at = now() where id = $1")
             .bind(id)
             .bind(ty)
@@ -877,7 +894,12 @@ pub struct ObjectRef {
 /// Every object has an owner, so a form cannot have a field keyed `owner`:
 /// in form data that key would claim the Owner role.
 fn check_form_definition(ty: &str, v: &serde_json::Value) -> AppResult<()> {
-    if ty == "form-definition" && v.pointer("/properties/owner").is_some() {
+    if ty == "workflow-definition" {
+        crate::workflow::parse(v)?;
+    }
+    if matches!(ty, "form-definition" | "workflow-action-form")
+        && v.pointer("/properties/owner").is_some()
+    {
         return Err(AppError::BadRequest(
             "a form cannot have a field with the key “owner”: every object has an owner already"
                 .into(),
@@ -2286,6 +2308,82 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn workflows_are_published_and_frozen(db: PgPool) {
+        use crate::workflow;
+        use serde_json::json;
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sally = as_user(&db, "sally").await;
+        let id: Uuid =
+            sqlx::query_scalar("select id from objects where name = 'Purchase approval'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        // The sample is published without a problem; the draft follows it.
+        let o = workflow::overview(&db, &sally, id).await.unwrap();
+        assert!(o.report.errors.is_empty() && o.report.warnings.is_empty());
+        assert_eq!(o.versions[0].version, "1.0.0");
+        assert_eq!(o.draft["based_on"], "1.0.0");
+        assert_eq!(o.report.suggested, "1.0.1");
+        assert!(matches!(
+            workflow::publish(&db, &sally, id, "1.0.1").await,
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            workflow::publish(&db, &admin, id, "1.0.1").await,
+            Err(AppError::Conflict(_))
+        ));
+
+        // A change is published; the older version stays as it was.
+        let mut draft = o.draft;
+        draft["states"][0]["title"] = json!("New");
+        set_content(&db, &admin, id, draft.clone()).await.unwrap();
+        workflow::publish(&db, &admin, id, "1.0.1").await.unwrap();
+        let old = workflow::version(&db, &sally, id, "1.0.0").await.unwrap();
+        let new = workflow::version(&db, &sally, id, "1.0.1").await.unwrap();
+        assert_eq!(old["states"][0]["title"], "Draft");
+        assert_eq!(new["states"][0]["title"], "New");
+        assert!(new.get("based_on").is_none());
+        assert!(
+            sqlx::query("update workflow_versions set definition = '{}' where workflow_id = $1")
+                .bind(id)
+                .execute(&db)
+                .await
+                .is_err()
+        );
+
+        // An incomplete draft is saved but not published; a wrong shape is not saved.
+        draft["start"] = json!(null);
+        set_content(&db, &admin, id, draft).await.unwrap();
+        assert!(matches!(
+            workflow::publish(&db, &admin, id, "1.0.2").await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(
+            set_content(&db, &admin, id, json!({"states": 7}))
+                .await
+                .is_err()
+        );
+        // It stays a workflow, and the publisher may be deleted.
+        assert!(set_type(&db, &admin, id, "form-data").await.is_err());
+        sqlx::query("update workflow_versions set published_by = null where workflow_id = $1")
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // An action form is never filled in as an ordinary form.
+        let (reason, offer): (Uuid, Uuid) = sqlx::query_as(
+            "select (select id from objects where name = 'Reason for a decision'), \
+                    (select id from objects where name = 'Offer ACME 2026-114')",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(set_form_schema(&db, &admin, offer, reason).await.is_err());
     }
 
     #[sqlx::test(migrations = "./migrations")]
