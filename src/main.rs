@@ -10,6 +10,7 @@ mod error;
 mod groups;
 mod owners;
 mod runs;
+mod script;
 mod tree;
 mod types;
 mod users;

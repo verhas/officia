@@ -60,6 +60,7 @@ main{flex:1;display:grid;grid-template-columns:240px minmax(0,1fr) 340px;gap:12p
 .st.old{opacity:.6;border-style:dashed}
 .st.sel{outline:3px solid var(--mag);outline-offset:3px}
 .st.bad{border-color:var(--mag)}
+.src{background:var(--sunk);border-radius:7px;padding:8px 10px;overflow:auto;max-height:50vh;font:13px/1.5 "Red Hat Mono",monospace;margin:4px 0}
 .empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:var(--muted);padding:20px}
 .probs{max-height:170px;flex:none}
 .prob{display:flex;gap:8px;width:100%;border:0;background:none;text-align:left;padding:3px 4px;border-radius:6px;cursor:pointer}
@@ -111,6 +112,7 @@ td,th{text-align:left;padding:6px 8px 6px 0;border-bottom:1px solid var(--line);
 </main>
 <dialog id="dlg"></dialog>
 <div class="toast" id="toast" role="status"></div>
+<script src="/common/script-template.js"></script>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -128,16 +130,18 @@ let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on
 
 /* ---------- model ----------
    W is the definition, as stored. sel is {t:'flow'|'state'|'action',k:key}. */
-let W=null,sel={t:'flow'},saved='',canWrite=false,shown=null,versions=[],report=null,name='';
+let W=null,sel={t:'flow'},saved='',canWrite=false,canPublish=false,shown=null,versions=[],report=null,name='';
 let draft=null;                       // the draft, kept while a version is shown
 let hist=[],fut=[],lastEdit='';
-let R={forms:[],asks:[],groups:[],rights:[],me:null};
+let R={forms:[],asks:[],scripts:[],groups:[],rights:[],me:null};
 const locked=()=>!canWrite||!!shown;
 const json=()=>JSON.stringify(W);
 const shape=d=>Object.assign({title:'',description:'',form:null,start:null},d,{
   states:(d?.states||[]).map(s=>({...s})),
-  actions:(d?.actions||[]).map(a=>({right:null,form:null,epsilon:false,...a,states:[...(a.states||[])],results:(a.results||[]).map(r=>({...r}))})),
+  actions:(d?.actions||[]).map(a=>({right:null,form:null,script:null,epsilon:false,...a,states:[...(a.states||[])],results:(a.results||[]).map(r=>({...r}))})),
   transitions:(d?.transitions||[]).map(t=>({...t}))});
+/* A published version carries copies of its scripts and forms; a draft does not. */
+const bare=d=>{const{scripts,forms,...rest}=d;return rest};
 const state=k=>W.states.find(s=>s.key===k),action=k=>W.actions.find(a=>a.key===k);
 const next=(s,a,r)=>W.transitions.find(t=>t.state===s&&t.action===a&&t.result===r)?.to||'';
 const offers=k=>W.actions.filter(a=>a.states.includes(k));
@@ -172,7 +176,8 @@ function drawTop(){
   const dirty=json()!==saved;
   $('#title').textContent=W.title||name||'Workflow';document.title=(W.title||name)+' · Workflow';
   $('#info').textContent=shown?`Version ${shown}: published, so it does not change`:!canWrite?(VIEW?'Draft, view only':'Read only: you may not change this workflow'):'Draft'+(W.based_on?`, follows version ${W.based_on}`:', never published');
-  $('#save').hidden=$('#pub').hidden=$('#undo').hidden=$('#redo').hidden=locked();$('#back').hidden=!shown;
+  $('#pub').hidden=!!shown||!canWrite&&!canPublish;$('#pub').disabled=!canPublish;$('#pub').title=canPublish?'':'You need the right “Publish” on this workflow';
+  $('#save').hidden=$('#undo').hidden=$('#redo').hidden=locked();$('#back').hidden=!shown;
   $('#save').disabled=!dirty||!!shown;$('#save').textContent=dirty?'Save':'Saved';
   $('#undo').disabled=!hist.length;$('#redo').disabled=!fut.length;
 }
@@ -237,6 +242,13 @@ const pick=(l,p,list,cur,none)=>`<label class="f">${l}<select data-p="${p}">${op
 const formList=l=>l.map(f=>({id:f.id,name:f.name+(f.folder?` (${f.folder})`:'')}));
 /* Where each result of an action leads, from one state. */
 const wires=(s,a)=>a.results.map(r=>`<div class="row"><span>${a.results.length>1?esc(r.title||r.key)+' →':'leads to'}</span><select data-w="${esc(s)}" data-wa="${esc(a.key)}" data-wr="${esc(r.key)}" aria-label="Next state">${stateOpts(next(s,a.key,r.key))}</select></div>`).join('');
+/* The script of an action; in a published version, its frozen text. */
+function scriptPart(a){
+  if(shown){const s=W.scripts?.[a.script];return a.script?`<h3>Script</h3><p class="hint">${esc(s?.name||'')}, as it was when version ${esc(shown)} was published.</p><pre class="src">${esc(s?.source||'')}</pre>`:''}
+  return`${pick('Script','script',formList(R.scripts),a.script,'None: always offered')}
+    <p class="hint">Decides whether the action is offered and which result it has. Publishing copies it, so later changes need a new version. ${a.script?`<a href="/script-editor/?object=${esc(a.script)}" target="_blank">Open the script</a>`:''}</p>
+    ${canWrite?'<button class="btn sm" data-do="newscript">New script…</button>':''}`;
+}
 function drawSpec(){
   const el=$('#spec');let h='';
   if(sel.t==='state'){
@@ -261,10 +273,11 @@ function drawSpec(){
     ${R.me?.actions_rights?.includes('write')?'<button class="link" data-do="newright" style="margin-top:4px">Add a right…</button>':''}
     <p class="hint">An action of the access policies. Whoever the run’s policy grants it to may do this.</p>
     ${pick('Form to fill in for this step','form',formList(R.asks),a.form,'None: only a button')}`}
+    ${a.epsilon?'':scriptPart(a)}
     ${area('Description','description',a.description)}
     <h3>Results</h3>
     ${a.results.map((r,i)=>`<div class="row" style="margin:4px 0"><input data-rt="${i}" value="${esc(r.title)}" aria-label="Result title" maxlength="255"><input data-rk="${i}" value="${esc(r.key)}" class="mono" style="width:90px" aria-label="Result key">${a.results.length>1?`<button class="btn sm" data-delres="${i}" aria-label="Remove result">✕</button>`:''}</div>`).join('')}
-    ${a.epsilon?'':'<button class="btn sm" data-do="addres">Add result</button><p class="hint">Scripts will choose among several results. Until there are scripts, a step takes the first.</p>'}
+    ${a.epsilon?'':'<button class="btn sm" data-do="addres">Add result</button><p class="hint">With several results, the function <code>result</code> of the script chooses one.</p>'}
     <h3>Offered in</h3>
     ${W.states.map(s=>{const on=a.states.includes(s.key);return`<div class="${on?'wire':''}"><label class="c" style="margin:${on?0:'6px'} ${on?0:'11px'}"><input type="checkbox" data-at="${esc(s.key)}"${on?' checked':''}> ${esc(s.title||s.key)}</label>${on?wires(s.key,a):''}</div>`}).join('')||'<p class="hint">Add a state first.</p>'}
     <div class="acts"><button class="btn" data-do="delaction">Delete action</button></div>`;
@@ -311,8 +324,8 @@ $('#spec').addEventListener('change',e=>{
   else if(d.p==='startpick')edit(()=>{W.start=v||null});
   else if(d.p==='handover_all')edit(()=>{if(v)item().handover_all=true;else delete item().handover_all});
   else if(d.p==='handover')edit(()=>{item().handover=v||null;if(!v)delete item().handover_all});
-  else if(d.p==='form'||d.p==='right')edit(()=>{item()[d.p]=v||null});
-  else if(d.p==='epsilon')edit(()=>{const a=item();a.epsilon=on;if(on){a.right=null;a.form=null;a.results.splice(1)}});
+  else if(d.p==='form'||d.p==='right'||d.p==='script')edit(()=>{item()[d.p]=v||null});
+  else if(d.p==='epsilon')edit(()=>{const a=item();a.epsilon=on;if(on){a.right=null;a.form=null;a.script=null;a.results.splice(1)}});
   else if(d.w!==undefined)edit(()=>wire(d.w,d.wa,d.wr,v));
   else if(d.at!==undefined)edit(()=>{const a=item();a.states=on?[...a.states,d.at]:a.states.filter(s=>s!==d.at)});
   else if(d.rk!==undefined){
@@ -334,6 +347,7 @@ $('#spec').addEventListener('click',e=>{
   else if(d.do==='delstate')return deleteState(sel.k);
   else if(d.do==='arrange')edit(()=>arrange(true));
   else if(d.do==='newright')return newRight();
+  else if(d.do==='newscript')return newScript();
   else return;
   drawSpec();
 });
@@ -405,6 +419,19 @@ function dialog(html,buttons,check){
     d.addEventListener('close',()=>done(out),{once:true});d.showModal();
   });
 }
+/* Makes a script beside the workflow and opens it in its editor. */
+async function newScript(){
+  const at=sel.k,a=action(at);let made=null;
+  const v=await dialog(`<h2>New script</h2><label class="f">Name<input name="name" required maxlength="255" value="${esc(a.title)} script"></label><p class="hint">It is stored in the folder of the workflow and opens in a new tab.</p>`,
+    [['cancel','Cancel'],['add','Create','pri']],async v=>{
+      const p=(await api('GET',`/objects/${ID}/placements`))[0];if(!p)throw new Error('You may not see the folder of this workflow.');
+      made=await api('POST',`/nodes/${p.node_id}/objects`,{type:'workflow-script',name:v.name,kind:'text',content:SCRIPT_TEMPLATE});
+      R.scripts=await api('GET','/objects?type=workflow-script');
+    });
+  if(v?.button!=='add'||!made)return;
+  if(action(at)){edit(()=>{action(at).script=made.object_id});drawSpec()}
+  if(!window.open(`/script-editor/?object=${made.object_id}`,'_blank'))toast('The script is made. Open it with the link under Script.');
+}
 async function newRight(){
   const at=sel.k;
   const shownDialog=dialog(`<h2>Add a right</h2><p class="hint">A new action for the access policies, shared by all workflows. Afterwards, grant it in the policies of the runs.</p><label class="f">Title<input name="title" required maxlength="255" placeholder="Sign off"></label><label class="f">Name<input name="name" class="mono" required placeholder="sign-off" maxlength="63" pattern="[a-z][a-z0-9_\\-]*" title="Start with a lower-case letter; then a-z, 0-9, _ and -"></label>`,
@@ -428,25 +455,24 @@ async function save(){
 }
 $('#save').addEventListener('click',async()=>{if(await save())toast('Draft saved.')});
 async function refresh(){
-  const o=await api('GET',`/objects/${ID}/workflow`);name=o.name;versions=o.versions;report=o.report;canWrite=!VIEW&&o.rights.includes('write');
+  const o=await api('GET',`/objects/${ID}/workflow`);name=o.name;versions=o.versions;report=o.report;canWrite=!VIEW&&o.rights.includes('write');canPublish=o.rights.includes('publish');
   return o;
 }
-function open(d){W=shape(d);if(W.states.some(s=>s.x===undefined||s.y===undefined))arrange(false);saved=json()}
+function openDraft(d){W=shape(d);if(W.states.some(s=>s.x===undefined||s.y===undefined))arrange(false);saved=json()}
 $('#pub').addEventListener('click',async()=>{
   // Published keys are kept: they stop following the titles.
-  for(const x of [...W.states,...W.actions])delete x.autokey;
-  if(json()!==saved&&!await save())return;
+  if(canWrite){for(const x of [...W.states,...W.actions])delete x.autokey;if(json()!==saved&&!await save())return}
   let o;try{o=await refresh()}catch(e){return toast(e.message)}
   drawProbs();
   if(report.errors.length)return void dialog(`<h2>Not ready to publish</h2><p>Solve these first:</p><ul>${report.errors.map(p=>`<li>${esc(p.message)}</li>`).join('')}</ul>`,[['ok','Close','pri']]);
   const b=base(),gone=report.missing_states,[M]=report.suggested.split('.');
   const why=!versions.length?'The first version.':gone.length?`A new major version, because ${gone.map(s=>`“${esc(s)}”`).join(', ')} of version ${esc(b.version)} ${gone.length>1?'are':'is'} gone. Runs already going keep the newest version ${esc(b.version.split('.')[0])}.`:`Runs already going on version ${esc(M)} will follow this one. To leave them as they are, raise the first number.`;
-  const v=await dialog(`<h2>Publish</h2><label class="f">Version<input name="version" class="mono" required pattern="\\d+\\.\\d+\\.\\d+" title="Three numbers, like 1.0.0" value="${esc(report.suggested)}"></label><p class="hint">${why}</p><p class="hint">A published version never changes.</p>${report.warnings.length?`<h3>Warnings</h3><ul>${report.warnings.map(p=>`<li>${esc(p.message)}</li>`).join('')}</ul>`:''}`,
+  const v=await dialog(`<h2>Publish</h2><label class="f">Version<input name="version" class="mono" required pattern="\\d+\\.\\d+\\.\\d+" title="Three numbers, like 1.0.0" value="${esc(report.suggested)}"></label><p class="hint">${why}</p><p class="hint">A published version never changes. It keeps copies of the scripts and action forms as they are now.</p>${report.warnings.length?`<h3>Warnings</h3><ul>${report.warnings.map(p=>`<li>${esc(p.message)}</li>`).join('')}</ul>`:''}`,
     [['cancel','Cancel'],['publish','Publish','pri']],v=>api('POST',`/objects/${ID}/workflow/publish`,{version:v.version}));
   if(v?.button!=='publish')return;
   // Only the version it follows changed, so the undo history stays useful.
   W.based_on=v.version.trim();hist=[];fut=[];
-  try{const o2=await refresh();open(o2.draft)}catch(e){toast(e.message)}
+  try{const o2=await refresh();openDraft(o2.draft)}catch(e){toast(e.message)}
   drawAll();drawSpec();toast(`Version ${v.version} is published.`);
 });
 $('#vers').addEventListener('click',async()=>{
@@ -460,10 +486,10 @@ $('#dlg').addEventListener('click',async e=>{
   const m=/^(see|edit) (.+)$/.exec(e.target.closest('td button')?.value||'');if(!m)return;
   let d;try{d=await api('GET',`/objects/${ID}/workflow/versions/${m[2]}`)}catch(x){return toast(x.message)}
   $('#dlg').close();
-  if(m[1]==='see'){if(!shown)draft={W,saved,sel};shown=m[2];const keep=saved;open(d);saved=keep;sel={t:'flow'}}
+  if(m[1]==='see'){if(!shown)draft={W,saved,sel};shown=m[2];const keep=saved;openDraft(d);saved=keep;sel={t:'flow'}}
   else{
     back();
-    edit(()=>{W=shape({...d,based_on:m[2]});if(W.states.some(s=>s.x===undefined||s.y===undefined))arrange(false);sel={t:'flow'}});
+    edit(()=>{W=shape({...bare(d),based_on:m[2]});if(W.states.some(s=>s.x===undefined||s.y===undefined))arrange(false);sel={t:'flow'}});
     toast(`The draft now holds version ${m[2]}. Undo brings the earlier draft back.`);
   }
   drawAll();drawSpec();
@@ -476,10 +502,12 @@ async function start(){
   if(!ID){$('#info').textContent='Open a workflow from the trees.';for(const b of document.querySelectorAll('.top .btn'))b.hidden=true;return}
   try{
     const list=p=>api('GET',p).catch(()=>[]);
-    const[o,forms,asks,people,rights,me]=await Promise.all([refresh(),list('/objects?type=form-definition'),list('/objects?type=workflow-action-form'),list('/principals'),list('/actions'),api('GET','/me').catch(()=>null)]);
-    R={forms,asks,groups:people.filter(p=>p.kind==='group'),rights,me};open(o.draft);drawAll();drawSpec();
+    const[o,forms,asks,scripts,people,rights,me]=await Promise.all([refresh(),list('/objects?type=form-definition'),list('/objects?type=workflow-action-form'),list('/objects?type=workflow-script'),list('/principals'),list('/actions'),api('GET','/me').catch(()=>null)]);
+    R={forms,asks,scripts,groups:people.filter(p=>p.kind==='group'),rights,me};openDraft(o.draft);drawAll();drawSpec();
   }catch(e){$('#info').textContent='Could not open the workflow: '+e.message;for(const b of document.querySelectorAll('.top .btn'))b.hidden=true}
 }
+// A script or a form may have been changed in another tab.
+document.addEventListener('visibilitychange',async()=>{if(document.hidden||!W||shown||$('#dlg').open)return;check();const s=await api('GET','/objects?type=workflow-script').catch(()=>null);if(s&&JSON.stringify(s)!==JSON.stringify(R.scripts)){R.scripts=s;if(!$('#spec').contains(document.activeElement))drawSpec()}});
 start();
 }
 </script>

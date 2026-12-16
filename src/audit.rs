@@ -114,7 +114,10 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| req.uri().path().to_string());
     // Checking a draft changes nothing; the editor does it while one types.
-    if route == "/api/objects/{id}/workflow/check" {
+    if matches!(
+        route.as_str(),
+        "/api/objects/{id}/workflow/check" | "/api/scripts/check"
+    ) {
         return next.run(req).await;
     }
     let mut ids: Vec<Uuid> = req

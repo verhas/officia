@@ -257,9 +257,11 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/objects/{id}/versions/{history_id}` | One earlier version's form data |
 | `GET /api/objects/{id}/workflow` | A workflow: its draft, versions, problems and the suggested next version |
 | `POST /api/objects/{id}/workflow/check` | The problems of the draft in the body; saves nothing |
-| `POST /api/objects/{id}/workflow/publish` | Freeze the stored draft as a version: `{"version": "1.0.1"}`; needs write |
+| `POST /api/objects/{id}/workflow/publish` | Freeze the stored draft as a version: `{"version": "1.0.1"}`, with copies of its scripts and action forms; needs publish |
 | `GET /api/objects/{id}/workflow/versions/{version}` | A published definition |
 | `PUT /api/nodes/{id}/types` | The types a folder offers, in order: `{"types": [...], "only": true, "recursive": false}`; needs change-policy |
+| `POST /api/scripts/check` | What is wrong in a script: `{"source": "..."}`; nothing is run |
+| `GET /api/objects/{id}/locked` | Whether a filled form belongs to a finished run, so it does not change |
 | `GET /api/workflows` | The published workflows the user can start |
 | `POST /api/nodes/{id}/runs` | Starts a run and its main form: `{"workflow": id, "name": "..."}` |
 | `GET /api/objects/{id}/run` | A run: state, offered actions, attachments, history |

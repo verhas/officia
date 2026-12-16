@@ -831,11 +831,11 @@ async function loadData(){
   document.body.classList.add('datamode');document.querySelector('.top h1').textContent='Form';$('#objinfo').hidden=false;$('#objinfo').textContent='Loading…';
   try{
     const [form,data,rights]=await Promise.all([oapi('GET',`/objects/${DATA}/form`),oapi('GET',`/objects/${DATA}/content`),oapi('GET',`/objects/${DATA}/rights`)]);
-    canWrite=rights.includes('write');EDIT=EDIT&&canWrite;
+    const lock=await oapi('GET',`/objects/${DATA}/locked`);canWrite=rights.includes('write')&&!lock;EDIT=EDIT&&canWrite;
     model={title:form?.title||'Form',description:form?.description||'',fields:form?.properties?fieldsFrom(form):[]};
     pvData=Object.assign(seed(model.fields,{}),data&&typeof data==='object'&&!Array.isArray(data)?data:{});
     savedData=JSON.stringify(pvData);CURRENT=pvData;await loadVersions();
-    $('#objinfo').textContent=EDIT?'Filling in the form':'Viewing the form'+(canWrite?'':' (read only)');
+    $('#objinfo').textContent=EDIT?'Filling in the form':'Viewing the form'+(lock?' (its workflow run is finished, so it does not change any more)':canWrite?'':' (read only)');
     document.title=model.title+(EDIT?' · Fill in':' · View');
   }catch(e){$('#objinfo').textContent='Could not open the filled form: '+e.message;model=blank()}
   tab='try';sel=null;setTab('try');

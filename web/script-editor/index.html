@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Script</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
+<style>
+/* A workflow script: its text with line numbers, and what is wrong in it.
+   Opened with ?object=<script id>, &view=1 to only look. */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--magsoft:light-dark(#fde7ef,#3a1430);--ok:light-dark(#0b6b3a,#6fdc9f)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif;display:flex;flex-direction:column}
+body.god{background:#b3261e}
+button,textarea{font:inherit;color:inherit}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.15;margin:0}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 18px;color:#fff}
+.top h1{font-size:22px;overflow-wrap:anywhere}
+.top .info{color:#c9d3f0;font-size:14px;margin-right:auto}
+.btn{border:1px solid #5a74b8;background:transparent;color:#fff;border-radius:8px;padding:6px 14px;min-height:36px;cursor:pointer;font-weight:500}
+.btn:hover{border-color:var(--mag)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.pri{background:var(--mag);border-color:transparent}
+:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:12px;padding:0 12px 12px}
+.panel{background:var(--panel);border-radius:10px;overflow:auto}
+.ed{display:flex;overflow:hidden}
+.nums{flex:none;padding:14px 8px 14px 14px;text-align:right;color:var(--muted);background:var(--sunk);overflow:hidden;user-select:none;min-width:52px}
+.nums,.ed textarea{font:14px/21px "Red Hat Mono",ui-monospace,Menlo,monospace}
+.nums div{border-radius:4px;padding:0 4px}
+.nums .bad{background:var(--mag);color:#fff}
+.ed textarea{flex:1;border:0;background:none;padding:14px;resize:none;white-space:pre;overflow:auto;tab-size:4}
+.ed textarea:focus-visible{outline:0}
+.ed:focus-within{box-shadow:0 0 0 3px var(--mag)}
+.side{padding:16px}
+.side h2{font-size:17px;margin:0 0 8px}
+.side h2+*{margin-top:0}
+.side section+section{margin-top:22px}
+.hint{color:var(--muted);font-size:13.5px}
+.good{color:var(--ok);font-weight:600;margin:0}
+.prob{display:block;width:100%;border:0;background:none;text-align:left;padding:5px 6px;border-radius:6px;cursor:pointer}
+.prob:hover{background:var(--sunk)}
+.prob b{color:var(--mag);font-size:13px;display:block}
+code{font:13px "Red Hat Mono",monospace;background:var(--sunk);border-radius:4px;padding:1px 4px}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:9px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw}
+.toast.on{opacity:1}
+@media (max-width:850px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(50vh,1fr) auto}}
+</style>
+</head>
+<body>
+<script>if(localStorage.getItem('officia.god')==='1')document.body.classList.add('god')</script>
+<header class="top"><h1 id="title">Script</h1><span class="info" id="info">Loading…</span><button class="btn pri" id="save" hidden>Save</button></header>
+<main id="main" hidden>
+  <div class="panel ed"><div class="nums" id="nums" aria-hidden="true"></div><textarea id="src" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Script" aria-describedby="keys"></textarea></div>
+  <aside class="panel side">
+    <section><h2>Check</h2><div id="probs" aria-live="polite"></div></section>
+    <section><h2>What a script does</h2>
+      <p><code>offered(run)</code> returns whether the action is offered now.</p>
+      <p><code>result(run, input)</code> returns the key of the result of the step. <code>input</code> is what was filled in for it.</p>
+      <p class="hint">Write one or both. The language is <a href="https://github.com/bazelbuild/starlark/blob/master/spec.md" target="_blank" rel="noopener" style="color:var(--mag)">Starlark</a>, which looks like Python.</p>
+      <p class="hint">Scripts are stored and checked, but they do not run yet.</p>
+      <p class="hint">A published workflow keeps its own copy. After a change here, publish the workflow again to use it.</p>
+      <p class="hint" id="keys">Tab indents; press Escape first to leave the text with Tab.</p></section>
+  </aside>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const Q=new URLSearchParams(location.search),ID=Q.get('object'),VIEW=Q.get('view')==='1',src=$('#src');
+async function api(method,path,body,raw){
+  const h=body!==undefined?{'content-type':'application/json'}:{},u=localStorage.getItem('officia.user');
+  if(u)h['x-officia-user']=u;if(localStorage.getItem('officia.god')==='1')h['x-officia-god']='1';
+  let r;try{r=await fetch('/api'+path,{method,headers:h,body:body!==undefined?JSON.stringify(body):undefined})}catch(e){throw new Error('The server cannot be reached.')}
+  const t=await r.text();if(r.ok&&raw)return t;let d=null;try{d=t?JSON.parse(t):null}catch(e){}
+  if(!r.ok)throw new Error(d?.error||t||r.statusText);
+  return d;
+}
+let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),5000)}
+let saved='',write=false,probs=[];
+
+function nums(){
+  const bad=new Set(probs.map(p=>p.line)),n=src.value.split('\n').length;
+  $('#nums').innerHTML=Array.from({length:n},(_,i)=>`<div${bad.has(i+1)?' class="bad"':''}>${i+1}</div>`).join('')+'<div style="height:40px"></div>';
+  $('#nums').scrollTop=src.scrollTop;
+}
+function state(){const dirty=src.value!==saved;$('#save').disabled=!dirty;$('#save').textContent=dirty?'Save':'Saved'}
+let seq=0;async function check(){
+  const n=++seq;let r;try{r=await api('POST','/scripts/check',{source:src.value})}catch(e){if(n===seq)$('#probs').innerHTML=`<p class="hint">Not checked: ${esc(e.message)}</p>`;return}
+  if(n!==seq)return;probs=r.problems;nums();
+  const has=[r.offered&&'offered',r.result&&'result'].filter(Boolean).map(f=>`<code>${f}</code>`).join(' and ');
+  $('#probs').innerHTML=probs.map((p,i)=>`<button class="prob" data-i="${i}"><b>${p.line?'Line '+p.line:'The script'}</b>${esc(p.message)}</button>`).join('')||`<p class="good">No problems.</p><p class="hint">It has ${has}.</p>`;
+}
+let ct;src.addEventListener('input',()=>{nums();state();clearTimeout(ct);ct=setTimeout(check,400)});
+src.addEventListener('scroll',()=>{$('#nums').scrollTop=src.scrollTop});
+$('#probs').addEventListener('click',e=>{const p=probs[e.target.closest('.prob')?.dataset.i];if(!p?.line)return;const L=src.value.split('\n'),at=L.slice(0,p.line-1).reduce((a,l)=>a+l.length+1,0)+Math.min((p.column||1)-1,L[p.line-1]?.length||0);src.focus();src.setSelectionRange(at,at);src.scrollTop=Math.max(0,(p.line-6)*21)});
+/* Typing through execCommand keeps the browser's own undo. */
+const put=t=>document.execCommand('insertText',false,t);
+let leave=false;src.addEventListener('keydown',e=>{
+  if(src.readOnly)return;
+  if(e.key==='Escape'){leave=true;return}
+  if(e.key==='Tab'&&!leave&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
+    e.preventDefault();const v=src.value,s=src.selectionStart,t=src.selectionEnd,a=v.lastIndexOf('\n',s-1)+1;
+    if(s===t&&!e.shiftKey)return put(' '.repeat(4-(s-a)%4));
+    // Whole lines: in or out by one step.
+    const end=t>s&&v[t-1]==='\n'?t-1:t,b=v.indexOf('\n',end)<0?v.length:v.indexOf('\n',end),old=v.slice(a,b);
+    const neu=old.split('\n').map(l=>e.shiftKey?l.replace(/^ {1,4}|^\t/,''):l&&'    '+l).join('\n');if(neu===old)return;
+    src.setSelectionRange(a,b);if(neu)put(neu);else document.execCommand('delete');
+    if(s===t){const c=Math.max(a,s+neu.length-old.length);src.setSelectionRange(c,c)}else src.setSelectionRange(a,a+neu.length);return;
+  }
+  if(e.key==='Enter'&&!e.isComposing&&!e.metaKey&&!e.ctrlKey){
+    // Keep the indent; one deeper after a colon.
+    const v=src.value,s=src.selectionStart,line=v.slice(v.lastIndexOf('\n',s-1)+1,s);e.preventDefault();
+    put('\n'+/^ */.exec(line)[0]+(/:\s*(#.*)?$/.test(line)?'    ':''));
+  }
+  if(!['Shift','Control','Alt','Meta'].includes(e.key))leave=false;
+});
+src.addEventListener('blur',()=>{leave=false});
+async function save(){
+  if(!write||src.value===saved)return;const t=src.value;
+  try{await api('PUT',`/objects/${ID}/content`,t);saved=t;state();await check();toast(probs.length?'Saved, with problems: a workflow cannot be published with it yet.':'Saved. Publish the workflow again to use it.')}catch(e){toast('Not saved: '+e.message)}
+}
+$('#save').addEventListener('click',save);
+addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save()}});
+addEventListener('beforeunload',e=>{if(write&&src.value!==saved){e.preventDefault();e.returnValue=''}});
+(async()=>{
+  if(!ID){$('#info').textContent='No script was named. Open one from the trees.';return}
+  try{
+    const[t,rights,at]=await Promise.all([api('GET',`/objects/${ID}/content`,undefined,true),api('GET',`/objects/${ID}/rights`),api('GET',`/objects/${ID}/placements`).catch(()=>[])]);
+    write=!VIEW&&rights.includes('write');saved=src.value=t.replace(/\r\n?/g,'\n');src.readOnly=!write;
+    const n=at[0]?.leaf_name||'Script';$('#title').textContent=n;document.title=n+' · Script';
+    $('#info').textContent=(write?'Workflow script':'Workflow script, read only')+(at[0]?` in ${at[0].path}`:'');
+    $('#save').hidden=!write;$('#main').hidden=false;nums();state();check();if(write){src.focus();src.setSelectionRange(0,0)}
+  }catch(e){$('#info').textContent='Could not open the script: '+e.message}
+})();
+}
+</script>
+</body>
+</html>

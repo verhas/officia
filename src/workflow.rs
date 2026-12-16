@@ -17,10 +17,14 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    access::{Actor, READ, WRITE, need},
+    access::{Actor, READ, need},
     error::{AppError, AppResult},
+    script,
     tree::object_rights,
 };
+
+/// The right on a workflow that publishing needs.
+pub const PUBLISH: &str = "publish";
 
 /// A workflow definition. A draft may be incomplete, so everything has a
 /// default; [`check`] says what is missing before publishing.
@@ -35,6 +39,9 @@ pub struct Definition {
     transitions: Vec<Transition>,
     /// The version the draft was made from. Not part of a published version.
     based_on: Option<String>,
+    /// Only in a published version: its action forms, as they were then.
+    #[serde(default)]
+    pub forms: HashMap<Uuid, Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +72,9 @@ pub struct Action {
     /// The form definition asking for the input of the step.
     #[serde(default)]
     pub form: Option<Uuid>,
+    /// The script that decides when it is offered and what its result is.
+    #[serde(default)]
+    script: Option<Uuid>,
     /// The states that offer this action.
     #[serde(default)]
     states: Vec<String>,
@@ -231,6 +241,15 @@ struct Known {
     principals: HashMap<Uuid, String>,
     /// Policy actions, and whether the policy editor lists them for runs.
     rights: HashMap<String, bool>,
+    /// The content of the action forms, to freeze.
+    asks: HashMap<Uuid, Value>,
+    scripts: HashMap<Uuid, KnownScript>,
+}
+
+struct KnownScript {
+    name: String,
+    source: String,
+    checked: script::Checked,
 }
 
 async fn known(db: &PgPool, who: &Actor, d: &Definition) -> AppResult<Known> {
@@ -239,11 +258,37 @@ async fn known(db: &PgPool, who: &Actor, d: &Definition) -> AppResult<Known> {
     for id in ids.copied().collect::<HashSet<_>>() {
         // A form the user may not read counts as missing.
         if object_rights(db, who, id).await.is_ok() {
-            let ty = sqlx::query_scalar("select type from objects where id = $1")
-                .bind(id)
-                .fetch_one(db)
-                .await?;
+            let (ty, data): (String, Option<Value>) =
+                sqlx::query_as("select type, form_data from objects where id = $1")
+                    .bind(id)
+                    .fetch_one(db)
+                    .await?;
+            if ty == "workflow-action-form" {
+                k.asks.insert(id, data.unwrap_or_default());
+            }
             k.forms.insert(id, ty);
+        }
+    }
+    let ids = d.actions.iter().filter_map(|a| a.script);
+    for id in ids.collect::<HashSet<_>>() {
+        if object_rights(db, who, id).await.is_err() {
+            continue;
+        }
+        let row: Option<(String, String)> = sqlx::query_as(
+            "select name, coalesce(text_content, '') from objects \
+             where id = $1 and type = 'workflow-script'",
+        )
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+        if let Some((name, source)) = row {
+            let checked = script::check(source.clone()).await?;
+            let known = KnownScript {
+                name,
+                source,
+                checked,
+            };
+            k.scripts.insert(id, known);
         }
     }
     let groups: Vec<Uuid> = d.states.iter().filter_map(|s| s.handover).collect();
@@ -316,6 +361,61 @@ fn check_keys<'a>(
             report(format!("The {what} “{key}” has no title."), key);
         }
     }
+}
+
+fn check_script(a: &Action, k: &Known, f: &mut Findings) {
+    let act = Some(a.key.as_str());
+    let Some(id) = a.script else {
+        if a.results.len() > 1 {
+            f.warn(
+                format!(
+                    "“{}” has several results but no script to choose one, so it always takes the first.",
+                    a.title
+                ),
+                None,
+                act,
+            );
+        }
+        return;
+    };
+    let Some(s) = k.scripts.get(&id) else {
+        f.error(
+            format!(
+                "The script of “{}” does not exist, or you may not read it.",
+                a.title
+            ),
+            None,
+            act,
+        );
+        return;
+    };
+    for p in &s.checked.problems {
+        let line = p.line.map(|l| format!(" line {l}")).unwrap_or_default();
+        f.error(
+            format!("“{}”, script “{}”{line}: {}.", a.title, s.name, p.message),
+            None,
+            act,
+        );
+    }
+    if a.results.len() > 1 && !s.checked.result && s.checked.problems.is_empty() {
+        f.warn(
+            format!(
+                "“{}” has several results, but its script has no function `result` to choose one, so it always takes the first.",
+                a.title
+            ),
+            None,
+            act,
+        );
+    }
+    // Goes when scripts run.
+    f.warn(
+        format!(
+            "The script of “{}” is stored, but scripts do not run yet.",
+            a.title
+        ),
+        None,
+        act,
+    );
 }
 
 /// The rules of `docs/workflow.md`, except those about versions.
@@ -409,7 +509,15 @@ fn check(d: &Definition, k: &Known) -> Findings {
                     act,
                 );
             }
+            if a.script.is_some() {
+                f.error(
+                    format!("“{}” is automatic, so it cannot have a script.", a.title),
+                    None,
+                    act,
+                );
+            }
         } else {
+            check_script(a, k, &mut f);
             match a.right.as_deref().map(|r| (r, k.rights.get(r))) {
                 None => f.error(
                     format!("“{}” does not say which right it needs.", a.title),
@@ -830,13 +938,57 @@ pub async fn version(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<V
     .ok_or_else(|| AppError::NotFound(format!("there is no version {v}")))
 }
 
-/// Freezes the stored draft as version `v`. Needs write on the workflow.
+/// What freezing adds to a definition.
+const COPIES: [&str; 2] = ["scripts", "forms"];
+
+/// A published definition as the draft has it, without the copies of the
+/// scripts and forms: who sees a run need not be allowed to read those.
+pub fn without_copies(mut v: Value) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        COPIES.iter().for_each(|k| {
+            o.remove(*k);
+        });
+    }
+    v
+}
+
+/// The definition to publish: the draft with copies of the scripts and the
+/// action forms that were checked. Copies a draft claims to have are dropped.
+fn freeze(draft: &Value, d: &Definition, k: &Known) -> Value {
+    let mut frozen = without_copies(draft.clone());
+    let scripts: serde_json::Map<String, Value> = d
+        .actions
+        .iter()
+        .filter_map(|a| a.script)
+        .filter_map(|id| k.scripts.get(&id).map(|s| (id, s)))
+        .map(|(id, s)| {
+            let copy = serde_json::json!({ "name": s.name, "source": s.source });
+            (id.to_string(), copy)
+        })
+        .collect();
+    let forms: serde_json::Map<String, Value> = d
+        .actions
+        .iter()
+        .filter_map(|a| a.form)
+        .filter_map(|id| k.asks.get(&id).map(|f| (id.to_string(), f.clone())))
+        .collect();
+    if let Some(o) = frozen.as_object_mut() {
+        o.remove("based_on");
+        o.insert("scripts".into(), scripts.into());
+        o.insert("forms".into(), forms.into());
+    }
+    frozen
+}
+
+/// Freezes the stored draft as version `v`, with its scripts and action
+/// forms. Needs the right to publish on the workflow and read on those.
 pub async fn publish(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<()> {
     let v: Version = v.parse()?;
     let (_, draft, rights) = load(db, who, id).await?;
-    need(&rights, WRITE, "publish this workflow")?;
+    need(&rights, PUBLISH, "publish this workflow")?;
     let d = parse(&draft)?;
-    let found = check(&d, &known(db, who, &d).await?);
+    let k = known(db, who, &d).await?;
+    let found = check(&d, &k);
     if !found.errors.is_empty() {
         let all: Vec<_> = found.errors.into_iter().map(|p| p.message).collect();
         return Err(AppError::BadRequest(format!(
@@ -844,10 +996,7 @@ pub async fn publish(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<(
             all.join(" ")
         )));
     }
-    let mut frozen = draft.clone();
-    if let Some(o) = frozen.as_object_mut() {
-        o.remove("based_on");
-    }
+    let frozen = freeze(&draft, &d, &k);
     let by = who.signature(db).await?;
 
     let mut tx = db.begin().await?;
@@ -915,6 +1064,7 @@ mod tests {
     const FORM: Uuid = Uuid::from_u128(0xf1);
     const ASK: Uuid = Uuid::from_u128(0xf2);
     const GROUP: Uuid = Uuid::from_u128(0xf3);
+    const SCRIPT: Uuid = Uuid::from_u128(0xf4);
 
     fn all_known() -> Known {
         Known {
@@ -925,6 +1075,25 @@ mod tests {
             .into(),
             principals: [(GROUP, "group".to_string())].into(),
             rights: [("write".to_string(), true), ("approve".to_string(), true)].into(),
+            scripts: [(SCRIPT, script_with(&[]))].into(),
+            ..Default::default()
+        }
+    }
+
+    fn script_with(problems: &[&str]) -> KnownScript {
+        let problem = |m: &&str| script::Problem {
+            line: Some(3),
+            column: None,
+            message: m.to_string(),
+        };
+        KnownScript {
+            name: "Limit".into(),
+            source: String::new(),
+            checked: script::Checked {
+                problems: problems.iter().map(problem).collect(),
+                offered: false,
+                result: true,
+            },
         }
     }
 
@@ -941,7 +1110,7 @@ mod tests {
                 {"key": "submit", "title": "Submit", "right": "write", "states": ["draft"],
                  "results": [{"key": "ok", "title": "OK"}]},
                 {"key": "approve", "title": "Approve", "right": "approve", "form": ASK,
-                 "states": ["waiting"],
+                 "script": SCRIPT, "states": ["waiting"],
                  "results": [{"key": "ok", "title": "OK"}, {"key": "more", "title": "Needs more"}]}
             ],
             "transitions": [
@@ -953,8 +1122,15 @@ mod tests {
     }
 
     fn found(v: &Value) -> (Vec<String>, Vec<String>) {
-        let f = check(&parse(v).unwrap(), &all_known());
-        let text = |p: Vec<Problem>| p.into_iter().map(|p| p.message).collect();
+        found_with(v, &all_known())
+    }
+
+    fn found_with(v: &Value, k: &Known) -> (Vec<String>, Vec<String>) {
+        let f = check(&parse(v).unwrap(), k);
+        let text = |p: Vec<Problem>| -> Vec<String> {
+            let all = p.into_iter().map(|p| p.message);
+            all.filter(|m| !m.ends_with("do not run yet.")).collect()
+        };
         (text(f.errors), text(f.warnings))
     }
 
@@ -979,6 +1155,25 @@ mod tests {
     #[test]
     fn a_complete_workflow_has_no_problems() {
         assert_eq!(found(&sample()), (vec![], vec![]));
+    }
+
+    #[test]
+    fn scripts_are_checked_with_the_workflow() {
+        let mut k = all_known();
+        k.scripts.insert(SCRIPT, script_with(&["bad"]));
+        let (errors, _) = found_with(&sample(), &k);
+        assert_eq!(errors, ["“Approve”, script “Limit” line 3: bad."]);
+        k.scripts.clear();
+        assert!(found_with(&sample(), &k).0[0].contains("does not exist"));
+
+        let mut v = sample();
+        v["actions"][1]["script"] = Value::Null;
+        assert!(found(&v).1[0].contains("no script to choose one"));
+
+        let mut v = sample();
+        retire(&mut v, "old", "draft");
+        v["actions"][2]["script"] = json!(SCRIPT);
+        assert!(found(&v).0[0].contains("cannot have a script"));
     }
 
     #[test]

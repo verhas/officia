@@ -118,7 +118,7 @@ published version. `x` and `y` place a state in the diagram.
 
 The editor is `/workflow-designer/?object=<id>` (`&view=1` to only look). The
 checks and the version rules are in `src/workflow.rs`; the server applies them
-when publishing, whatever the editor shows. Publishing needs write on the
+when publishing, whatever the editor shows. Publishing needs the right *Publish* on the
 workflow.
 
 Deleting a published state in the editor offers to **retire** it instead: what
@@ -188,13 +188,12 @@ A step that hands over needs hand-over on the run and its main form, unless
 the chosen person owns both already. The offers end when the run leaves the
 state. The person may act without taking over, if the policy lets them.
 
-A finished run takes no steps and no attachments. Its main form follows its
-own policy, as everything does, so someone with write can still change it
-outside the run's screen.
+A finished run takes no steps and no attachments, and its main form does not
+change any more, inside or outside the run's screen.
 
-The form of an action is not versioned: a run asks for it as it is now. Each
-step keeps a copy of the form beside the answers, so the history stays
-readable when the form changes.
+A run asks for the action forms copied into its version, see *Scripts*. Each
+step keeps a copy of the form beside the answers as well, so the history stays
+readable. The form definition behind the main form is not copied.
 
 The screen is `/workflow-run/?object=<id>`. The main form and the action forms
 are the form designer's page in a frame (`&embed=1`, `&ask=1`). A step saves
@@ -229,7 +228,9 @@ with the step number and the time.
 
 ## Scripts
 
-Agreed on 2026-12-16, not built yet.
+Built: the script objects, their editor and checks, the copies made by
+publishing, the right to publish, and the lock on the main form. **Scripts do
+not run yet**: every action is offered, and a step takes the first result.
 
 A script is an object of type `workflow-script`, written in Starlark. Like any
 object it has folders, an access policy, an owner and a history. An action of
@@ -257,6 +258,14 @@ When a run finishes, its **main form locks**: neither scripts nor people
 change it.
 
 Scripts do not load other scripts for now.
+
+An action names its script in the draft as `"script": "<id>"`. A published
+version holds the copies: `"scripts": {id: {name, source}}` and
+`"forms": {id: schema}`. They are left out of what a run's screen gets, as not
+everyone who sees a run may read the scripts. `src/script.rs` checks a script
+without running any of it: its syntax, names that do not exist, and the two
+functions. A script can be at most 64 KiB. The editor is
+`/script-editor/?object=<id>`.
 
 How scripts and the other definitions come from and go to files is drafted in
 `docs/import-export.md`.

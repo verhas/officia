@@ -145,6 +145,7 @@ function drawAtts(){
 function link(a){
   const id=a.object_id,t=a.object_type;
   if(t==='workflow-instance'&&a.form_schema)return`/workflow-run/?object=${id}`;
+  if(t==='workflow-script')return`/script-editor/?object=${id}&view=1`;
   if(t==='workflow-definition')return`/workflow-designer/?object=${id}&view=1`;
   if(t==='form-definition'||t==='workflow-action-form')return`/form-designer/?object=${id}&tab=try&readonly=1`;
   if(t==='form-data'&&a.form_schema)return`/form-designer/?data=${id}&mode=${a.rights.includes('write')?'edit':'view'}`;
@@ -172,7 +173,7 @@ function drawHist(){
 
 /* ---------- dialogs ---------- */
 const dlg=$('#dlg');
-function open(html,ok){
+function openDialog(html,ok){
   dlg.innerHTML=`${html}<p class="derr" id="derr" role="alert"></p><div class="acts"><button class="btn" data-close>${ok?'Cancel':'Close'}</button>${ok?`<button class="btn pri" id="dok">${esc(ok)}</button>`:''}</div>`;
   if(!dlg.open)dlg.showModal();
 }
@@ -199,7 +200,7 @@ async function doStep(key){
     try{await send()}catch(e){await load();return toast(e.message)}
     return after();
   }
-  open(`<h2>${esc(a.title)}</h2><p class="hint">Leads to “${esc(st(a.to))}”.</p><div id="ask"></div>${a.group?(a.candidates.length?a.to_all?`<p class="hint">It is then offered to everyone in ${esc(a.group)}.</p>`:`<label class="f">Who in ${esc(a.group)} gets it next<select id="who"><option value="">Choose a person…</option>${a.candidates.map(c=>`<option value="${c.id}">${esc(c.name)}${c.owner?' (has it already)':''}</option>`).join('')}</select></label>`:`<p class="derr">${a.may_hand_over?`Nobody in ${esc(a.group)} may take over this run and its form`:'This step hands the run and its form over, and you may not do that; its owner can'}, so you cannot do this step.</p>`):''}`,a.title);
+  openDialog(`<h2>${esc(a.title)}</h2><p class="hint">Leads to “${esc(st(a.to))}”.</p><div id="ask"></div>${a.group?(a.candidates.length?a.to_all?`<p class="hint">It is then offered to everyone in ${esc(a.group)}.</p>`:`<label class="f">Who in ${esc(a.group)} gets it next<select id="who"><option value="">Choose a person…</option>${a.candidates.map(c=>`<option value="${c.id}">${esc(c.name)}${c.owner?' (has it already)':''}</option>`).join('')}</select></label>`:`<p class="derr">${a.may_hand_over?`Nobody in ${esc(a.group)} may take over this run and its form`:'This step hands the run and its form over, and you may not do that; its owner can'}, so you cannot do this step.</p>`):''}`,a.title);
   if(a.group&&!a.candidates.length)$('#dok').disabled=true;
   let F=null;
   const go=async()=>{
@@ -214,7 +215,7 @@ async function doStep(key){
 }
 /* Pick something to attach by walking the folders. */
 async function attach(){
-  open('<h2>Attach</h2><p class="hint">The object stays where it is; the run refers to it.</p><nav class="crumbs" id="crumbs" aria-label="Folder"></nav><div class="browse" id="br"></div>','Attach');
+  openDialog('<h2>Attach</h2><p class="hint">The object stays where it is; the run refers to it.</p><nav class="crumbs" id="crumbs" aria-label="Folder"></nav><div class="browse" id="br"></div>','Attach');
   $('#dok').disabled=true;let sel=null;
   const taken=new Set([ID,V.main_form,...V.attachments.map(a=>a.object_id)]);
   const show=async node=>{
@@ -234,7 +235,7 @@ async function attach(){
 document.addEventListener('click',async e=>{
   const s=e.target.closest('[data-step]');if(s)return doStep(s.dataset.step);
   const d=e.target.closest('[data-det]');if(d){try{await api('DELETE',`/objects/${ID}/run/attachments/${d.dataset.det}`)}catch(x){toast(x.message)}return load()}
-  const i=e.target.closest('[data-input]');if(i){const x=V.steps.find(v=>v.step===+i.dataset.input);open(`<h2>${esc(ac(x.action)?.title||x.action)}</h2><p class="hint">Filled in by ${esc(x.by_name)}, ${when(x.at)}.</p><div id="ask"></div>`);return askFrame($('#ask'),x.input_form,x.input,false).catch(x=>{$('#derr').textContent=x.message})}
+  const i=e.target.closest('[data-input]');if(i){const x=V.steps.find(v=>v.step===+i.dataset.input);openDialog(`<h2>${esc(ac(x.action)?.title||x.action)}</h2><p class="hint">Filled in by ${esc(x.by_name)}, ${when(x.at)}.</p><div id="ask"></div>`);return askFrame($('#ask'),x.input_form,x.input,false).catch(x=>{$('#derr').textContent=x.message})}
   const a=e.target.closest('[data-act]')?.dataset.act;
   if(a==='attach')return attach();
   if(a==='take'){

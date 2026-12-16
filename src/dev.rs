@@ -160,7 +160,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         group("Approver").await?,
     );
     const OWN: &[&str] = &["read", "write", "delete", "hand-over"];
-    const ALL: &[&str] = &["read", "write", "delete", "change-policy"];
+    const ALL: &[&str] = &["read", "write", "delete", "change-policy", "publish"];
     // A custom action: nothing in the core checks it; workflow scripts do.
     sqlx::query(
         "insert into actions (name, title, description) values ('approve', 'Approve', \

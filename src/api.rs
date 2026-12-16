@@ -20,7 +20,7 @@ use crate::{
     AppState,
     access::{self, Ace, ActionIn, Actor, Target},
     error::{AppError, AppResult},
-    groups, owners, runs,
+    groups, owners, runs, script,
     tree::{self, Content},
     types, users, workflow,
 };
@@ -78,6 +78,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/users/{id}/password", axum::routing::put(set_password))
         .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
         .route("/api/inbox/{id}/move", post(move_from_inbox))
+        .route("/api/scripts/check", post(check_script))
+        .route("/api/objects/{id}/locked", get(form_locked))
         .route("/api/workflows", get(startable_workflows))
         .route("/api/nodes/{id}/runs", post(start_run))
         .route("/api/objects/{id}/run", get(get_run))
@@ -964,6 +966,25 @@ async fn object_version(
     Path((id, hid)): Path<(Uuid, i64)>,
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(crate::audit::version(&s.db, &who, id, hid).await?))
+}
+
+#[derive(Deserialize)]
+struct ScriptText {
+    source: String,
+}
+
+/// Checks the text of a script, which need not be saved. Nothing runs.
+async fn check_script(_: Actor, Json(b): Json<ScriptText>) -> AppResult<impl IntoResponse> {
+    Ok(Json(script::check(b.source).await?))
+}
+
+/// Whether a filled form is the main form of a finished run.
+async fn form_locked(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(runs::form_locked(&s.db, &who, id).await?))
 }
 
 /// The published workflows the user can start.

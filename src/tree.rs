@@ -866,7 +866,7 @@ fn refuse_bare_run(ty: &str) -> AppResult<()> {
 /// content except policies and principals.
 fn kinds_for(ty: &str) -> &'static [&'static str] {
     match ty {
-        "note" | "markdown-note" => &["text"],
+        "note" | "markdown-note" | "workflow-script" => &["text"],
         "file" => &["file", "blob"],
         "form-definition"
         | "form-data"
@@ -1073,7 +1073,10 @@ pub async fn set_content(
             )));
         }
     };
-    q.execute(db).await?;
+    let mut tx = db.begin().await?;
+    crate::runs::lock_open_form(&mut tx, id).await?;
+    q.execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1261,11 +1264,14 @@ pub async fn set_field_visible(
     at.as_object_mut()
         .ok_or_else(no)?
         .insert(vis, Value::Bool(visible));
+    let mut tx = db.begin().await?;
+    crate::runs::lock_open_form(&mut tx, id).await?;
     sqlx::query("update objects set form_data = $2, updated_at = now() where id = $1")
         .bind(id)
         .bind(data)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -2834,6 +2840,132 @@ mod tests {
         assert!(owners::cancel(&db, &saul, l.object_id).await.is_err());
         owners::cancel(&db, &sophie, l.object_id).await.unwrap();
         assert!(owners::take_over(&db, &saul, l.object_id).await.is_err());
+    }
+
+    #[sqlx::test]
+    async fn publishing_freezes_scripts_and_forms(db: PgPool) {
+        use crate::{runs, workflow};
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sally = as_user(&db, "sally").await;
+        let smaug = as_user(&db, "smaug").await;
+        let wf = runs::startable(&db, &admin).await.unwrap()[0].id;
+        let folder = placements(&db, &admin, wf).await.unwrap()[0].node_id;
+        let good = "def offered(run):\n    return True\n";
+        let add = async |text: &str| {
+            add_object(
+                &db,
+                &admin,
+                folder,
+                "workflow-script",
+                "Limit",
+                Content::Text(text.into()),
+            )
+            .await
+            .unwrap()
+            .object_id
+        };
+        let script = add("def offered(run):\n    return oops\n").await;
+        let mut d = workflow::version(&db, &admin, wf, "1.0.0").await.unwrap();
+        let ask: Uuid = d["actions"][2]["form"].as_str().unwrap().parse().unwrap();
+        assert_eq!(d["forms"][ask.to_string()]["title"], "Reason");
+        d["actions"][1]["script"] = json!(script);
+        // A draft cannot bring its own copies.
+        d["scripts"] = json!({ script.to_string(): { "name": "x", "source": "evil" } });
+        set_content(&db, &admin, wf, d.clone()).await.unwrap();
+
+        // A script that does not compile stops it, and says where.
+        match workflow::publish(&db, &admin, wf, "1.1.0").await {
+            Err(AppError::BadRequest(m)) => assert!(m.contains("“Limit” line 2"), "{m}"),
+            r => panic!("{r:?}"),
+        }
+        set_content(&db, &admin, script, json!(good)).await.unwrap();
+
+        // Write is not enough to publish; the right to publish is, without it.
+        let acl: Uuid = sqlx::query_scalar("select acl_id from objects where id = $1")
+            .bind(wf)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let grant = "insert into aces (acl_id, position, principal_id, rights) \
+                     values ($1, $2, $3, $4)";
+        for (n, u, rights) in [
+            (90, &sally, vec!["read", "write"]),
+            (91, &smaug, vec!["publish"]),
+        ] {
+            sqlx::query(grant)
+                .bind(acl)
+                .bind(n)
+                .bind(u.user_id)
+                .bind(rights)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            workflow::publish(&db, &sally, wf, "1.1.0").await,
+            Err(AppError::Forbidden(_))
+        ));
+        let (run, form) = purchase(&db).await;
+        workflow::publish(&db, &smaug, wf, "1.1.0").await.unwrap();
+
+        // The version keeps its copies when the originals change.
+        set_content(
+            &db,
+            &admin,
+            script,
+            json!("def offered(run):\n    return False\n"),
+        )
+        .await
+        .unwrap();
+        set_content(
+            &db,
+            &admin,
+            ask,
+            json!({ "title": "Why", "type": "object", "properties": {} }),
+        )
+        .await
+        .unwrap();
+        let v = workflow::version(&db, &admin, wf, "1.1.0").await.unwrap();
+        assert_eq!(v["scripts"][script.to_string()]["source"], good);
+        runs::step(&db, &sally, run, "submit", None, smaug.user_id)
+            .await
+            .unwrap();
+        let r = runs::view(&db, &smaug, run).await.unwrap();
+        assert_eq!(r.version, "1.1.0");
+        assert_eq!(r.actions[1].form.as_ref().unwrap()["title"], "Reason");
+        // Who sees the run does not get the scripts with it.
+        assert!(r.definition.get("scripts").is_none() && r.definition.get("forms").is_none());
+
+        // Publishing again copies them anew, though the draft is the same.
+        workflow::publish(&db, &admin, wf, "1.1.1").await.unwrap();
+        let v = workflow::version(&db, &admin, wf, "1.1.1").await.unwrap();
+        assert_ne!(v["scripts"][script.to_string()]["source"], good);
+        assert_eq!(v["forms"][ask.to_string()]["title"], "Why");
+        assert!(workflow::publish(&db, &admin, wf, "1.1.2").await.is_err());
+
+        // The main form locks with the run, for administrators too.
+        set_content(&db, &sally, form, json!({ "amount": 5 }))
+            .await
+            .unwrap();
+        assert!(!runs::form_locked(&db, &sally, form).await.unwrap());
+        runs::step(&db, &smaug, run, "approve", None, None)
+            .await
+            .unwrap();
+        assert!(runs::form_locked(&db, &sally, form).await.unwrap());
+        for who in [&sally, &admin] {
+            assert!(matches!(
+                set_content(&db, who, form, json!({ "amount": 6 })).await,
+                Err(AppError::Conflict(_))
+            ));
+        }
+        // The right to publish cannot be deleted from the actions.
+        assert!(
+            sqlx::query("delete from actions where name = 'publish'")
+                .execute(&db)
+                .await
+                .is_err()
+        );
     }
 
     #[sqlx::test]

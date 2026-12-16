@@ -326,21 +326,53 @@ async fn group_name(db: &PgPool, id: Uuid) -> AppResult<String> {
     Ok(n.unwrap_or_else(|| "a deleted group".into()))
 }
 
-/// The form an action asks for, as it is now. Who may act may see it.
-async fn action_form(db: &PgPool, a: &Action) -> AppResult<Option<Value>> {
+/// The form an action asks for, as published. Who may act may see it.
+fn action_form(run: &Run, a: &Action) -> AppResult<Option<Value>> {
     let Some(id) = a.form else { return Ok(None) };
-    let v: Option<Value> = sqlx::query_scalar(
-        "select form_data from objects where id = $1 and type = 'workflow-action-form'",
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await?;
-    v.map(Some).ok_or_else(|| {
+    let form = run.def.forms.get(&id).cloned();
+    form.map(Some).ok_or_else(|| {
         AppError::Conflict(format!(
-            "the form of “{}” is no longer an action form",
-            a.title
+            "version {} of the workflow has no copy of the form of “{}”; publish it again",
+            run.version, a.title
         ))
     })
+}
+
+/// Refuses to change the main form of a finished run. Holds the run until the
+/// end of the transaction, so a step cannot finish it meanwhile.
+pub async fn lock_open_form(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    form: Uuid,
+) -> AppResult<()> {
+    let run: Option<(Uuid, i32, String)> = sqlx::query_as(
+        "select workflow_id, major, state from workflow_runs where main_form = $1 for update",
+    )
+    .bind(form)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((workflow, major, state)) = run else {
+        return Ok(());
+    };
+    let Some((_, def)) = workflow::newest(&mut **tx, workflow, Some(major)).await? else {
+        return Ok(());
+    };
+    if workflow::parse(&def)?.actions_in(&state).next().is_none() {
+        return Err(AppError::Conflict(
+            "its workflow run is finished, so this form does not change any more".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether an object is the main form of a finished run. Needs read.
+pub async fn form_locked(db: &PgPool, who: &Actor, form: Uuid) -> AppResult<bool> {
+    object_rights(db, who, form).await?;
+    let mut tx = db.begin().await?;
+    match lock_open_form(&mut tx, form).await {
+        Ok(()) => Ok(false),
+        Err(AppError::Conflict(_)) => Ok(true),
+        Err(e) => Err(e),
+    }
 }
 
 /// Checks what was filled in for a step: the fields of the form, and nothing
@@ -404,7 +436,7 @@ pub async fn step(
             a.right.as_deref().unwrap_or(WRITE),
             &format!("do “{}”", a.title),
         )?;
-        let form = action_form(db, a).await?;
+        let form = action_form(&run, a)?;
         let input = match &form {
             Some(f) => Some(clean_input(f, input.clone(), &by)?),
             None if input.as_ref().is_some_and(|i| !i.is_null()) => {
@@ -694,11 +726,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
             title: a.title.clone(),
             allowed,
             right,
-            form: if allowed {
-                action_form(db, a).await?
-            } else {
-                None
-            },
+            form: if allowed { action_form(&run, a)? } else { None },
             candidates: match group {
                 Some(g) => {
                     let mut c = candidates(db, &run, g).await?;
@@ -768,7 +796,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
         main_form: run.main_form,
         state: run.state,
         step: run.step,
-        definition: run.frozen,
+        definition: workflow::without_copies(run.frozen),
         actions,
         attachments,
         steps,
