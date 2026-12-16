@@ -1010,11 +1010,10 @@ fn guard_level(
         match (sub.get("type").and_then(Value::as_str), new.get_mut(base)) {
             (Some("object"), Some(v)) => guard_level(sub, old_sub, v, signature),
             (Some("array"), Some(Value::Array(rows))) => {
-                if let Some(items) = sub.get("items") {
-                    for (i, row) in rows.iter_mut().enumerate() {
-                        let old_row = old_sub.and_then(|o| o.get(i));
-                        guard_level(items, old_row, row, signature);
-                    }
+                if let Some(items) = sub.get("items")
+                    && items.get("type").and_then(Value::as_str) == Some("object")
+                {
+                    guard_rows(items, old_sub, rows, signature);
                 }
             }
             _ => {}
@@ -1022,8 +1021,41 @@ fn guard_level(
     }
 }
 
+/// The rows of a table or repeating section. Each row carries `_id`; a row is
+/// matched with the stored row of the same id, wherever it moved. A row
+/// without an id, or repeating an id already used in this save, is new and
+/// gets a fresh id. Rows stored before ids existed are matched by position.
+fn guard_rows(
+    items: &serde_json::Value,
+    old: Option<&serde_json::Value>,
+    rows: &mut [serde_json::Value],
+    signature: &str,
+) {
+    use serde_json::Value;
+    let old_rows: &[Value] = old.and_then(Value::as_array).map_or(&[], Vec::as_slice);
+    let id_of = |r: &Value| r.get("_id").and_then(Value::as_str).map(str::to_string);
+    let mut seen = std::collections::HashSet::new();
+    for (i, row) in rows.iter_mut().enumerate() {
+        let Value::Object(obj) = row else { continue };
+        let id = id_of(&Value::Object(obj.clone())).filter(|id| seen.insert(id.clone()));
+        let old_row = match &id {
+            Some(id) => old_rows.iter().find(|r| id_of(r).as_deref() == Some(id)),
+            // Stored before rows had ids: the row in the same place.
+            None => old_rows.get(i).filter(|r| id_of(r).is_none()),
+        };
+        let id = id.unwrap_or_else(|| {
+            let id = Uuid::new_v4().to_string();
+            seen.insert(id.clone());
+            id
+        });
+        obj.insert("_id".into(), Value::String(id));
+        guard_level(items, old_row, row, signature);
+    }
+}
+
 /// Shows or hides a field of a filled form: sets its `X_visible`. `field` is
-/// a dotted path: `approved`, `supplier.vat`, or `items.0.price` for a row.
+/// a dotted path: `approved`, `supplier.vat`, or `items.0.price` for a row,
+/// which may also be named by its id: `items.<_id>.price`.
 /// Workflows will do this; until they exist, administrators can.
 pub async fn set_field_visible(
     db: &PgPool,
@@ -1060,6 +1092,16 @@ pub async fn set_field_visible(
         if let Ok(i) = p.parse::<usize>() {
             sch = sch.get("items").ok_or_else(no)?;
             at = at.get_mut(i).ok_or_else(no)?;
+        } else if sch.get("type").and_then(Value::as_str) == Some("array") {
+            // A row by its id.
+            sch = sch.get("items").ok_or_else(no)?;
+            at = at
+                .as_array_mut()
+                .and_then(|rows| {
+                    rows.iter_mut()
+                        .find(|r| r.get("_id").and_then(Value::as_str) == Some(*p))
+                })
+                .ok_or_else(no)?;
         } else {
             sch = sch
                 .get("properties")
@@ -2218,7 +2260,18 @@ mod tests {
         set_field_visible(&db, &admin, d2.object_id, "items.1.price", true)
             .await
             .unwrap();
-        set_content(&db, &admin, d2.object_id, rows).await.unwrap();
+        // Saved again as the page does: the rows come back with their ids.
+        let mut stored: serde_json::Value =
+            sqlx::query_scalar("select form_data from objects where id = $1")
+                .bind(d2.object_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        stored["items"][0]["price"] = json!(1);
+        stored["items"][1]["price"] = json!(2);
+        set_content(&db, &admin, d2.object_id, stored)
+            .await
+            .unwrap();
         let v: serde_json::Value =
             sqlx::query_scalar("select form_data from objects where id = $1")
                 .bind(d2.object_id)

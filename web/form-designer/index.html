@@ -370,6 +370,7 @@ function problems(f){
    it is true; workflows set it) and KEY_filled_by (who last changed it; the
    server writes it). Neither is shown or edited in the form. */
 const TECH=/^(.+)_(visible|filled_by)$/;
+function rowSchema(fields){const o=objSchema(fields);o.properties._id={type:'string',title:'Row id','x-technical':true};return o}
 function objSchema(fields,top){
   const o={type:'object',properties:{}};const req=[];
   for(const f of fields){o.properties[f.key]=fieldSchema(f);if(f.required)req.push(f.key)
@@ -401,8 +402,8 @@ function fieldSchema(f){
     case 'person':s.type='string';s.format='x-user-ref';s['x-group']=f.group;ui.widget='person';break;
     case 'people':s.type='array';s.items={type:'string',format:'x-user-ref'};s.uniqueItems=true;s['x-group']=f.group;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='people';break;
     case 'attachment':s.type='string';s.format='x-object-ref';s['x-object-types']=[...f.objTypes];ui.widget='attachment';break;
-    case 'group':if(f.repeat){s.type='array';s.items=objSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems))}else Object.assign(s,objSchema(f.children));ui.widget='section';break;
-    case 'table':s.type='array';s.items=objSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='table';break;
+    case 'group':if(f.repeat){s.type='array';s.items=rowSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems))}else Object.assign(s,objSchema(f.children));ui.widget='section';break;
+    case 'table':s.type='array';s.items=rowSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='table';break;
   }
   if(f.def!==undefined&&f.def!==''){if(f.kind==='boolean')s.default=!!f.def;else if(['integer','number','money'].includes(f.kind)){if(num(f.def)!==undefined)s.default=+f.def}else if(!['multi'].includes(f.kind)&&!PK(f.kind))s.default=f.def}
   if(f.placeholder)ui.placeholder=f.placeholder;
@@ -414,7 +415,7 @@ function toSchema(){const s={'$schema':'https://json-schema.org/draft/2020-12/sc
 /* ---------- schema in ---------- */
 function fieldsFrom(o){const req=o.required||[],ord=o['x-order']||[],at=k=>{const i=ord.indexOf(k);return i<0?1e9:i},P=o.properties||{};
   const tech=k=>{const m=TECH.exec(k);return m&&P[m[1]]?m:null};
-  return Object.entries(P).filter(([k])=>!tech(k)).sort((a,b)=>at(a[0])-at(b[0])).map(([k,p])=>{const f=fieldFrom(k,p||{},req.includes(k));if(P[k+'_visible'])f.hidden=true;if(P[k+'_filled_by'])f.track=true;return f})}
+  return Object.entries(P).filter(([k])=>!tech(k)&&k!=='_id').sort((a,b)=>at(a[0])-at(b[0])).map(([k,p])=>{const f=fieldFrom(k,p||{},req.includes(k));if(P[k+'_visible'])f.hidden=true;if(P[k+'_filled_by'])f.track=true;return f})}
 function fieldFrom(key,p,req){
   const ui=p['x-ui']||{},w=ui.widget,it=p.items||{};let kind;
   if(w==='textarea'||w==='money'||w==='phone'||w==='attachment')kind=w;
@@ -644,7 +645,11 @@ $('#paper').addEventListener('drop',e=>{const s=slotAt(e);if(!drag||!s)return;e.
 /* ---------- try it ---------- */
 const getAt=(o,p)=>p.split('/').reduce((a,k)=>a==null?undefined:a[k],o);
 function setAt(o,p,v){const ks=p.split('/');let a=o;for(let i=0;i<ks.length-1;i++){if(a[ks[i]]==null)a[ks[i]]=/^\d+$/.test(ks[i+1])?[]:{};a=a[ks[i]]}const l=ks[ks.length-1];if(v===undefined)delete a[l];else a[l]=v}
-function seed(fields,o){for(const f of fields){if(f.kind==='group'&&!f.repeat){o[f.key]=seed(f.children,{})}else if(f.kind==='table'||f.kind==='group'){o[f.key]=Array.from({length:Math.max(1,num(f.minItems)||0)},()=>seed(f.children,{}))}else if(f.kind==='boolean')o[f.key]=!!f.def;else if(f.def!==undefined&&f.def!==''&&f.kind!=='multi')o[f.key]=['integer','number','money'].includes(f.kind)?+f.def:f.def}return o}
+/* Each row of a table or repeating section carries a hidden _id, so the
+   server matches it with its stored version even when rows are removed or
+   moved. */
+const rowId=()=>crypto.randomUUID?crypto.randomUUID():'r'+Date.now().toString(36)+Math.random().toString(36).slice(2);
+function seed(fields,o){for(const f of fields){if(f.kind==='group'&&!f.repeat){o[f.key]=seed(f.children,{})}else if(f.kind==='table'||f.kind==='group'){o[f.key]=Array.from({length:Math.max(1,num(f.minItems)||0)},()=>seed(f.children,{_id:rowId()}))}else if(f.kind==='boolean')o[f.key]=!!f.def;else if(f.def!==undefined&&f.def!==''&&f.kind!=='multi')o[f.key]=['integer','number','money'].includes(f.kind)?+f.def:f.def}return o}
 const pid=p=>'pv_'+p.replace(/\W/g,'_');
 const tz=v=>{const d=new Date(v);if(!v||isNaN(d))return v;const o=-d.getTimezoneOffset(),a=Math.abs(o);return v+(v.length===16?':00':'')+(o<0?'-':'+')+String(a/60|0).padStart(2,'0')+':'+String(a%60).padStart(2,'0')};
 /* A field at path p, or nothing while it is hidden: its KEY_visible, next to
@@ -741,7 +746,7 @@ pv.addEventListener('input',e=>{
   setAt(pvData,p,v);showData();if(pvChecked)runCheck();
 });
 pv.addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(!a)return;const p=a.dataset.p;
-  if(a.dataset.act==='addrow'){const f=fieldByPath(p);const arr=getAt(pvData,p)||[];arr.push(seed(f.children,{}));setAt(pvData,p,arr);renderTry(true)}
+  if(a.dataset.act==='addrow'){const f=fieldByPath(p);const arr=getAt(pvData,p)||[];arr.push(seed(f.children,{_id:rowId()}));setAt(pvData,p,arr);renderTry(true)}
   if(a.dataset.act==='delrow'){getAt(pvData,p).splice(+a.dataset.i,1);renderTry(true)}
   if(a.dataset.act==='reset')renderTry(false);
 });

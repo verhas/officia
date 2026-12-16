@@ -318,8 +318,15 @@ who last changed it*:
   acts in the user's name.
 
 Saving a filled form never changes either of them, nor the value of a hidden
-field, whatever the request sends: they are taken from the stored version (rows are
-matched by position).
+field, whatever the request sends: they are taken from the stored version.
+
+Each row of a table or repeating section carries a hidden `_id` (the page
+gives new rows one; the server gives one to a row without). A row is matched
+with the stored row of the same id wherever it moved; a row repeating an id
+already used in the same save is new and gets a fresh id, so copying a row
+cannot copy its signatures. Rows stored before ids existed are matched by
+position once. A row can be named by its id when showing a field:
+`items.<_id>.price`.
 So a tracked approval was made by the user it names, even if a policy lets
 others write the form.
 
