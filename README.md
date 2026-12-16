@@ -259,6 +259,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `POST /api/objects/{id}/workflow/check` | The problems of the draft in the body; saves nothing |
 | `POST /api/objects/{id}/workflow/publish` | Freeze the stored draft as a version: `{"version": "1.0.1"}`; needs write |
 | `GET /api/objects/{id}/workflow/versions/{version}` | A published definition |
+| `PUT /api/nodes/{id}/types` | The types a folder offers, in order: `{"types": [...], "only": true, "recursive": false}`; needs change-policy |
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Remove an entry from your inbox; the object stays |
 | `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; it takes that folder's policy |

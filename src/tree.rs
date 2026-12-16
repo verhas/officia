@@ -29,7 +29,7 @@ macro_rules! node_sql {
     ($p:literal) => {
         concat!(
             "select n.id, n.tree_id, n.parent_id, n.name, n.created_at, \
-             n.acl_id, na.name as acl_name, ",
+             n.acl_id, na.name as acl_name, n.types, n.types_only, ",
             rights!("n.acl_id", $p),
             " as rights, \
              (select count(*) from nodes c where c.parent_id = n.id and ",
@@ -115,6 +115,10 @@ pub struct Node {
     pub created_at: OffsetDateTime,
     pub acl_id: Uuid,
     pub acl_name: String,
+    /// The object types offered first for new items, in order.
+    pub types: Vec<String>,
+    /// Whether objects of other types are refused.
+    pub types_only: bool,
     /// What the user may do: read lists it, write adds and removes children.
     pub rights: Vec<String>,
     /// Children the user may read.
@@ -437,7 +441,8 @@ pub async fn create_node(db: &PgPool, who: &Actor, parent_id: Uuid, name: &str) 
     let parent = node(db, who, parent_id).await?;
     need(&parent.rights, WRITE, "add folders here")?;
     let id: Uuid = sqlx::query_scalar(
-        "insert into nodes (tree_id, parent_id, name, acl_id) values ($1, $2, $3, $4) returning id",
+        "insert into nodes (tree_id, parent_id, name, acl_id, types, types_only) \
+         select $1, $2, $3, $4, types, types_only from nodes where id = $2 returning id",
     )
     .bind(parent.tree_id)
     .bind(parent_id)
@@ -446,6 +451,68 @@ pub async fn create_node(db: &PgPool, who: &Actor, parent_id: Uuid, name: &str) 
     .fetch_one(db)
     .await?;
     node(db, who, id).await
+}
+
+/// Sets which object types a folder offers, in order, and whether it takes
+/// only those. Needs change-policy on the folder; with `recursive`, on every
+/// folder inside as well. What is in the folders already stays.
+pub async fn set_types(
+    db: &PgPool,
+    who: &Actor,
+    id: Uuid,
+    types: &[String],
+    only: bool,
+    recursive: bool,
+) -> AppResult<()> {
+    let what = "change which types this folder takes";
+    need(
+        &node(db, who, id).await?.rights,
+        access::CHANGE_POLICY,
+        what,
+    )?;
+    for (i, t) in types.iter().enumerate() {
+        crate::types::need_type(db, t).await?;
+        if types[..i].contains(t) {
+            return Err(AppError::BadRequest(format!(
+                "the type `{t}` is listed twice"
+            )));
+        }
+    }
+    let mut tx = db.begin().await?;
+    if recursive {
+        let blocked: i64 = sqlx::query_scalar(concat!(
+            "with recursive sub as ( \
+                 select id, acl_id from nodes where id = $1 \
+                 union all \
+                 select n.id, n.acl_id from nodes n join sub on n.parent_id = sub.id \
+             ) select count(*) from sub i where not ",
+            can!("i.acl_id", "change-policy", "$2")
+        ))
+        .bind(id)
+        .bind(who.p())
+        .fetch_one(&mut *tx)
+        .await?;
+        if blocked > 0 {
+            return Err(AppError::Forbidden(format!(
+                "you may not change {blocked} of the folders inside"
+            )));
+        }
+    }
+    sqlx::query(
+        "with recursive sub as ( \
+             select id from nodes where id = $1 \
+             union all \
+             select n.id from nodes n join sub on n.parent_id = sub.id where $4 \
+         ) update nodes set types = $2, types_only = $3 where id in (select id from sub)",
+    )
+    .bind(id)
+    .bind(types)
+    .bind(only)
+    .bind(recursive)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Renames a node; renaming a root renames its tree. Needs write on the node.
@@ -748,7 +815,7 @@ pub async fn duplicate(db: &PgPool, who: &Actor, leaf_id: Uuid) -> AppResult<Lea
 /// content except policies and principals.
 fn kinds_for(ty: &str) -> &'static [&'static str] {
     match ty {
-        "note" => &["text"],
+        "note" | "markdown-note" => &["text"],
         "file" => &["file", "blob"],
         "form-definition"
         | "form-data"
@@ -2322,6 +2389,86 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn folders_limit_types(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sally = as_user(&db, "sally").await;
+        let root = tree_root(&db, &admin, "Company").await;
+        let sales: Uuid =
+            sqlx::query_scalar("select id from nodes where name = 'Sales' and parent_id = $1")
+                .bind(root)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let only = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // sally may write in Sales, but not change its policy.
+        assert!(matches!(
+            set_types(&db, &sally, sales, &only(&["note"]), true, false).await,
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(
+            set_types(&db, &admin, sales, &only(&["nope"]), true, false)
+                .await
+                .is_err()
+        );
+        let text = || Content::Text("x".into());
+        let old = add_object(&db, &sally, sales, "note", "Old", text())
+            .await
+            .unwrap();
+        set_types(
+            &db,
+            &admin,
+            sales,
+            &only(&["markdown-note", "file"]),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        let n = node(&db, &sally, sales).await.unwrap();
+        assert_eq!((n.types.len(), n.types_only), (2, true));
+
+        // Making, linking, copying, moving and retyping all obey the list.
+        let refused = |r: AppResult<Leaf>| match r {
+            Err(AppError::Conflict(m)) => assert!(m.contains("Markdown note, File"), "{m}"),
+            r => panic!("{:?}", r.map(|l| l.name)),
+        };
+        refused(add_object(&db, &sally, sales, "note", "New", text()).await);
+        refused(duplicate(&db, &sally, old.id).await);
+        let other = note(&db, root, "Other").await;
+        refused(link_object(&db, &admin, sales, other.object_id, None).await);
+        assert!(
+            move_items(&db, &admin, sales, &[], &[other.id])
+                .await
+                .is_err()
+        );
+        let md = add_object(&db, &sally, sales, "markdown-note", "M", text())
+            .await
+            .unwrap();
+        assert!(matches!(
+            set_type(&db, &sally, md.object_id, "note").await,
+            Err(AppError::Conflict(_))
+        ));
+        // The old note stays, and may become what the folder takes.
+        set_type(&db, &sally, old.object_id, "markdown-note")
+            .await
+            .unwrap();
+
+        // A new folder inside starts the same; other folders are not affected.
+        let sub = create_node(&db, &sally, sales, "Sub").await.unwrap();
+        assert!(sub.types_only);
+        assert!(!node(&db, &admin, root).await.unwrap().types_only);
+        // An order alone limits nothing.
+        set_types(&db, &admin, sales, &only(&["file"]), false, true)
+            .await
+            .unwrap();
+        assert!(!node(&db, &admin, sub.id).await.unwrap().types_only);
+        add_object(&db, &sally, sales, "note", "New", text())
+            .await
+            .unwrap();
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -126,6 +126,18 @@ dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-s
 .aces select{padding:5px 6px}
 .aces .pc{min-width:220px}
 .aces td.pc select{width:100%}
+dialog.xwide{width:min(1200px,calc(100vw - 32px))}
+.mdsplit{display:grid;grid-template-columns:1fr 1fr;gap:12px;height:60vh}
+.mdsplit textarea,.mdsplit .md{height:100%;min-height:0;margin:0;resize:none}
+.md{overflow:auto;max-height:65vh;border:1px solid var(--line);border-radius:8px;padding:6px 16px;overflow-wrap:anywhere}
+.md h1{font-size:24px}.md h2{font-size:20px}.md h3{font-size:17px}.md h1,.md h2,.md h3,.md h4{margin:16px 0 6px}
+.md p,.md ul,.md ol{margin:8px 0}.md ul,.md ol{padding-left:24px}.md li.task{list-style:none;margin-left:-20px}.md li.task input{width:auto}
+.md code{font:13px ui-monospace,Menlo,monospace;background:#eef1f8;border-radius:4px;padding:1px 4px}.md pre{background:#eef1f8;border-radius:8px;padding:10px;overflow:auto}.md pre code{padding:0}
+.md blockquote{margin:8px 0;padding-left:12px;border-left:3px solid var(--line);color:var(--muted)}
+.md table{border-collapse:collapse}.md th,.md td{border:1px solid var(--line);padding:4px 8px}.md img{max-width:100%}
+.tylist{list-style:none;margin:6px 0;padding:0;border:1px solid var(--line);border-radius:8px;max-height:40vh;overflow:auto}
+.tylist li{display:flex;align-items:center;gap:4px;padding:4px 8px;border-bottom:1px solid var(--line)}.tylist li:last-child{border:0}.tylist span{flex:1}
+@media (max-width:720px){.mdsplit{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
 dialog.wide{width:min(820px,calc(100vw - 32px))}
 .warn{background:#fff4d6;border:1px solid #e8c45a;color:#5a4300;border-radius:8px;padding:8px 10px;font-size:14px;margin:10px 0}
 textarea.code{font:13px/1.5 ui-monospace,Menlo,monospace;min-height:340px;width:100%}
@@ -195,6 +207,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <symbol id="i-tree" viewBox="0 0 24 24"><path d="M4 3.5h6v5H4zM14 15.5h6v5h-6zM14 9.5h6v4h-6zM7 8.5v9.5h7M7 11.5h7"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5"/></symbol>
+  <symbol id="i-markdown-note" viewBox="0 0 24 24"><path d="M3 5.5h18v13H3zM6.5 15V9l2.5 3 2.5-3v6M16.5 9v6M14 12.8l2.5 2.4 2.5-2.4"/></symbol>
   <symbol id="i-form-definition" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 7.5h3v3H8zM13.5 9h3M8 13.5h3v3H8zM13.5 15h3"/></symbol>
   <symbol id="i-form-data" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8.5 9.5l2 2 4-4.5M8.5 15.5h7"/></symbol>
   <symbol id="i-group" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 19.5a5.5 5.5 0 0 1 11 0zM16 11a2.5 2.5 0 1 0 0-5M17 14a4.5 4.5 0 0 1 4 5.5h-4"/></symbol>
@@ -207,12 +220,13 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <symbol id="i-other" viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 8h6M9 12h6"/></symbol>
 </svg>
 
+<script src="/common/markdown.js"></script>
 <script>
 {
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
-const TYPES={note:'Note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',group:'Group',role:'Role',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run','workflow-action-form':'Workflow action form'};
+const TYPES={note:'Note','markdown-note':'Markdown note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',group:'Group',role:'Role',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run','workflow-action-form':'Workflow action form'};
 const tlabel=t=>t?(S.types||[]).find(x=>x.name===t)?.title||TYPES[t]||t:'Hidden';
 const can=(it,r)=>!!it?.rights?.includes(r);
 const BUILTIN={read:1,write:1,delete:1,'change-policy':1,'hand-over':1,'accept-ownership':1};
@@ -363,6 +377,7 @@ function renderButtons(){
   $('#up').disabled=!S.listing||S.listing.path.length<2;
   const w=can(S.listing?.node,'write'),dels=any&&s.items.every(i=>can(i,'delete'));
   for(const id of ['mkdir','mkitem','upbtn'])$('#'+id).disabled=!has||!w;
+  if(has&&w&&S.listing.node.types_only&&!S.listing.node.types.includes('file')){$('#upbtn').disabled=true;$('#upbtn').title='This folder does not take files'}else $('#upbtn').title='';
   $('#rename').disabled=any!==1||!can(s.items[0],'write');$('#moveto').disabled=!dels||!w;$('#del').disabled=!dels||!w;$('#linkto').disabled=!s.leaves.length||!!s.nodes.length;$('#dup').disabled=!dupable(s)||!w;
   $('#newtree').disabled=!S.me?.forest_rights?.includes('write');
   $('#deep').checked=S.deep;
@@ -379,13 +394,13 @@ async function renderInfo(){
   if(s.items.length>1){el.innerHTML=`<h2>${s.items.length} selected</h2><p class="hint">${s.nodes.length} folder${s.nodes.length===1?'':'s'}, ${s.leaves.length} item${s.leaves.length===1?'':'s'}. Drag them onto a folder to move them; hold Alt (Option) while dropping to place items there too.</p>`;return}
   if(!s.items.length){
     const n=L.node,root=!n.parent_id;
-    el.innerHTML=`<svg class="ic big"><use href="#i-${root?'tree':'folder'}"/></svg><h2>${esc(n.name)}</h2><dl><dt>${root?'Tree':'Folder'}</dt><dd>${esc(L.path.map(c=>c.name).join(' / '))}</dd><dt>Contains</dt><dd>${n.child_count} folder${n.child_count===1?'':'s'}, ${n.leaf_count} item${n.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd>${accessRow(n,'node')}<dt>You may</dt><dd>${mayText(n,true)}</dd></dl>
+    el.innerHTML=`<svg class="ic big"><use href="#i-${root?'tree':'folder'}"/></svg><h2>${esc(n.name)}</h2><dl><dt>${root?'Tree':'Folder'}</dt><dd>${esc(L.path.map(c=>c.name).join(' / '))}</dd><dt>Contains</dt><dd>${n.child_count} folder${n.child_count===1?'':'s'}, ${n.leaf_count} item${n.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd>${accessRow(n,'node')}${typesRow(n)}<dt>You may</dt><dd>${mayText(n,true)}</dd></dl>
     <div class="acts">${can(n,'write')?`<button class="btn" data-act="rencur">Rename ${root?'tree':'folder'}</button>`:''}${root&&can(n,'delete')&&S.me?.forest_rights?.includes('write')?'<button class="btn" data-act="deltree">Delete tree</button>':''}</div>
     <p class="hint">Double-click a folder to open it. Drag items onto folders here, in the path above or in the trees on the left. Hold Alt (Option) while dropping to place an item in a second folder instead of moving it.</p>`;
     return;
   }
   const it=s.items[0];
-  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
+  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}${typesRow(it)}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:''}</dl>${ownerButtons(it)}
   ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
@@ -400,6 +415,7 @@ $('#info').addEventListener('click',e=>{
   const g=e.target.closest('[data-goto]');if(g){e.preventDefault();S.pendingSel='l:'+g.dataset.leaf;navigate(g.dataset.goto);return}
   const a=e.target.closest('[data-act]');if(!a)return;
   if(a.dataset.act==='acl')return changeAcl(a.dataset.target,a.dataset.id,a.dataset.cur);
+  if(a.dataset.act==='ftypes'){const n=[S.listing?.node,...(S.listing?.nodes||[])].find(x=>x?.id===a.dataset.id);return n&&folderTypes(n)}
   if(a.dataset.act==='opn'){const it=selected().items[0];if(it)openItem(it,+a.dataset.i);return}
   ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree,chtype:()=>changeType(selected().items[0]),handover:()=>handOver(selected().items[0]),cancelho:()=>cancelHandOver(selected().items[0]),takeover:()=>takeOver(selected().items[0]),setowner:()=>setOwner(selected().items[0])})[a.dataset.act]?.();
 });
@@ -561,7 +577,7 @@ async function manageUsers(){
   });
 }
 $('#usrbtn').addEventListener('click',manageUsers);
-const TEXTY=['note','workflow-definition','workflow-action-form','form-definition','form-data','workflow-instance'];
+const TEXTY=['note','markdown-note','workflow-definition','workflow-action-form','form-definition','form-data','workflow-instance'];
 /* Text and form data convert into each other, so a note made by mistake can become a filled form. */
 const KIND_TYPES={text:TEXTY,form:TEXTY,file:['file'],blob:['file']};
 const BUILTIN_ONLY=['acl','group','role'];
@@ -599,6 +615,8 @@ const HANDLERS={
   // Filled forms open in the form they fill in; without one, these do not fit.
   'form-fill':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>formPage(it,'edit')},
   'form-view':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>formPage(it,'view')},
+  'markdown-editor':{kinds:['text'],run:it=>editMarkdown(it,true)},
+  'markdown-view':{kinds:['text'],run:it=>editMarkdown(it,false)},
   'text-editor':{kinds:['text'],run:it=>editText(it,true)},
   'text-view':{kinds:['text'],run:it=>editText(it,false)},
   'data-editor':{kinds:['form'],run:it=>editData(it)},
@@ -661,6 +679,23 @@ async function editText(it,w){
   const v=await p;if(v===null||!w||v===t)return;
   await act(()=>api('PUT',contentUrl(it).slice(4),v),'Saved.');
 }
+/* Markdown: the source on the left, what it looks like on the right. */
+async function editMarkdown(it,w){
+  w=w&&can({rights:it.object_rights},'write');
+  let t;try{t=await rawContent(it)}catch(e){return fail(e)}
+  const p=openDialog(`<h2>${esc(it.name)}</h2>${w?`<p class="hint">Markdown: <code># Heading</code>, <code>**bold**</code>, <code>*italic*</code>, <code>- list</code>, <code>- [ ] task</code>, <code>[text](https://…)</code></p><div class="mdsplit"><textarea name="t" class="code" spellcheck="true" aria-label="Markdown">${esc(t)}</textarea><div class="md" id="mdv" aria-label="Preview"></div></div>`:`<div class="md" id="mdv"></div>`}`,f=>w?f.elements.t.value:null);
+  dlg.classList.add('wide');if(w)dlg.classList.add('xwide');$('#dok').textContent=w?'Save':'Close';
+  const v=$('#mdv'),draw=x=>{v.innerHTML=markdown(x)};draw(t);
+  if(w){
+    const ta=dlg.querySelector('textarea');let tm;ta.focus();
+    ta.addEventListener('input',()=>{clearTimeout(tm);tm=setTimeout(()=>draw(ta.value),120)});
+    ta.addEventListener('scroll',()=>{const m=ta.scrollHeight-ta.clientHeight;if(m>0)v.scrollTop=ta.scrollTop/m*(v.scrollHeight-v.clientHeight)});
+    // Escape must not throw away what was written.
+    dlg.addEventListener('cancel',e=>{if(dlg.contains(ta)&&ta.value!==t&&!confirm('Discard your changes to this note?'))e.preventDefault()});
+  }
+  const n=await p;if(n===null||!w||n===t)return;
+  await act(()=>api('PUT',contentUrl(it).slice(4),n),'Saved.');
+}
 async function editData(it){
   let t;try{t=await rawContent(it)}catch(e){return fail(e)}
   const p=openDialog(`<h2>${esc(it.name)}</h2><p class="hint">${esc(tlabel(it.object_type))} · JSON data</p><textarea name="t" class="code" spellcheck="false">${esc(t)}</textarea>`,f=>{try{return{v:JSON.parse(f.elements.t.value)}}catch(x){throw new Error('This is not valid JSON: '+x.message)}});
@@ -706,7 +741,7 @@ const goUp=()=>{const P=S.listing?.path;if(P&&P.length>1)navigate(P[P.length-2].
 /* ---------- dialogs ---------- */
 const dlg=$('#dlg');
 function openDialog(html,onSubmit){
-  dlg.classList.remove('wide');
+  dlg.classList.remove('wide','xwide');
   dlg.innerHTML=`<form method="dialog">${html}<p class="derr" id="derr"></p><div class="dacts"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok" id="dok">OK</button></div></form>`;
   return new Promise(res=>{
     const f=dlg.querySelector('form');
@@ -803,7 +838,7 @@ async function manageActions(){
   },'Actions saved.');
 }
 $('#actbtn').addEventListener('click',manageActions);
-const HANDLER_INFO={'form-designer':'Form designer','workflow-designer':'Workflow designer','workflow-view':'Workflow viewer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
+const HANDLER_INFO={'form-designer':'Form designer','workflow-designer':'Workflow designer','workflow-view':'Workflow viewer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','markdown-editor':'Markdown editor','markdown-view':'Markdown viewer','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
 async function manageTypes(){
   try{[S.types,S.actions]=await Promise.all([api('GET','/types'),api('GET','/actions')])}catch(e){return fail(e)}
   const w=S.me?.actions_rights?.includes('write');
@@ -852,6 +887,28 @@ async function editType(t){
   manageTypes();
 }
 $('#typbtn').addEventListener('click',manageTypes);
+function typesRow(n){
+  const t=n.types.map(x=>esc(tlabel(x))).join(', ');
+  return`<dt>New items</dt><dd>${n.types_only?(t?`only ${t}`:'none: folders only'):t?`first ${t}`:'any type'}${can(n,'change-policy')?` <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="ftypes" data-id="${n.id}">Change…</button>`:''}</dd>`;
+}
+/* Which types a folder offers for new items, in order, and whether it takes
+   only those. */
+async function folderTypes(n){
+  try{S.types=await api('GET','/types')}catch(e){return fail(e)}
+  let list=n.types.slice();
+  const p=openDialog(`<h2>Types in “${esc(n.name)}”</h2><p class="hint">New items are offered in this order; the first one is chosen already.</p><ul class="tylist" id="tyl"></ul><label>Add a type<select id="tya"></select></label>
+    <label class="row"><input type="checkbox" name="only"${n.types_only?' checked':''}> Only these types may be put into this folder</label><p class="hint">This also goes for uploading, moving and placing items here. What is here already stays.</p>
+    <label class="row"><input type="checkbox" name="recursive"> Also for every folder inside</label><p class="hint">New folders inside start with the same settings anyway.</p>`,f=>({types:list,only:f.elements.only.checked,recursive:f.elements.recursive.checked}));
+  $('#dok').textContent='Save';
+  const draw=()=>{
+    $('#tyl').innerHTML=list.map((t,i)=>`<li><span>${i+1}. ${esc(tlabel(t))}</span><button type="button" class="rm" data-mv="-1" data-i="${i}" aria-label="Move ${esc(tlabel(t))} up"${i?'':' disabled'}>↑</button><button type="button" class="rm" data-mv="1" data-i="${i}" aria-label="Move ${esc(tlabel(t))} down"${i<list.length-1?'':' disabled'}>↓</button><button type="button" class="rm" data-mv="0" data-i="${i}" aria-label="Remove ${esc(tlabel(t))}">×</button></li>`).join('')||'<li class="hint">None listed</li>';
+    $('#tya').innerHTML='<option value="">Choose…</option>'+typeOrder().filter(t=>!list.includes(t)).map(t=>`<option value="${esc(t)}">${esc(tlabel(t))}</option>`).join('');
+  };draw();
+  $('#tya').addEventListener('change',e=>{if(e.target.value){list.push(e.target.value);draw()}});
+  $('#tyl').addEventListener('click',e=>{const b=e.target.closest('[data-mv]');if(!b)return;const i=+b.dataset.i,m=+b.dataset.mv;if(!m)list.splice(i,1);else[list[i],list[i+m]]=[list[i+m],list[i]];draw()});
+  const v=await p;if(!v)return;
+  await act(()=>api('PUT',`/nodes/${n.id}/types`,v),'Saved.');
+}
 async function changeAcl(target,id,cur){
   let acls;try{acls=await api('GET','/acls')}catch(e){return fail(e)}
   if(!acls.length)return toast('You may not read any access policy, so there is none you can choose.',true);
@@ -905,7 +962,7 @@ async function newFolder(){
   let n;try{n=await api('POST','/nodes',{parent_id:S.cur,name:'New folder'})}catch(e){return fail(e)}
   S.kids.delete(S.cur);await refresh();S.sel=new Set(['n:'+n.id]);S.anchor='n:'+n.id;render();startRename('n:'+n.id);
 }
-const TEMPLATES={note:'','workflow-definition':'','workflow-action-form':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','form-data':'{}',acl:'',group:'',role:'','workflow-instance':'{}'};
+const TEMPLATES={'form-data':'{}','workflow-instance':'{}','markdown-note':'','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-definition':'','workflow-action-form':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}',acl:'',group:'',role:'',note:''};
 /* A form-definition picker that stays usable with many forms: grouped by
    folder, with a search box that narrows the list as you type. */
 function formOptions(defs,cur,none,q=''){
@@ -919,11 +976,16 @@ function formSearch(defs,cur,none){return `<input type="search" class="fsrch" pl
 function wireFormSearch(box,sel,defs,cur,none,onChange){
   box.addEventListener('input',()=>{const keep=sel.value;sel.innerHTML=formOptions(defs,keep||cur,none,box.value);if(box.value&&!sel.value){const f=sel.querySelector('option[value]:not([value=""])');if(f)f.selected=true}onChange?.()});
 }
+/* All types, the often used ones first and the plain note last. */
+const typeOrder=()=>{const last=['acl','group','role','note'],all=[...new Set([...Object.keys(TEMPLATES),...(S.types||[]).map(t=>t.name)])];return[...all.filter(t=>!last.includes(t)),...last]};
 async function newItem(){
-  const names=[...new Set([...Object.keys(TEMPLATES),...(S.types||[]).map(t=>t.name).filter(t=>t!=='file')])].filter(t=>t!=='role'||S.me?.admin);
+  const F=S.listing?.node;if(!F)return;
+  // The folder's own types first, in its order; nothing else if it is limited.
+  const names=[...new Set([...F.types,...(F.types_only?[]:typeOrder())])].filter(t=>t!=='file'&&(t!=='role'||S.me?.admin));
+  if(!names.length)return toast(F.types.includes('file')?'This folder takes only files. Use Upload.':'This folder takes only folders.',true);
   const opts=names.map(t=>`<option value="${esc(t)}">${esc(tlabel(t))}</option>`).join('');
   const p=openDialog(`<h2>New item</h2><label>Type<select name="type" id="nt">${opts}</select></label><label>Name<input name="name" required maxlength="255" autocomplete="off"></label><label id="nfl" hidden>Form definition<span id="nfs"></span><select name="form" id="nf"></select><span class="hint" style="font-weight:400">The form used to fill in and view this data.</span></label><label>Content<textarea name="content" id="nc" spellcheck="false"></textarea></label><p class="hint" id="nh"></p>`,f=>{
-    const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note';
+    const F=f.elements,type=F.type.value,name=F.name.value.trim(),text=type==='note'||type==='markdown-note';
     if(!name)throw new Error('A name cannot be empty.');
     if(type==='acl')return{type,name,kind:'acl',content:[]};
     if(type==='group'||type==='role')return{type,name,kind:'group',content:[]};
@@ -933,7 +995,7 @@ async function newItem(){
     return{type,name,kind:text?'text':'form',content};
   });
   $('#dok').textContent='Create';
-  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='workflow-definition'?'An empty workflow. It opens in the workflow designer next.':t==='note'?'Stored as text.':'Stored as JSON form data.'};
+  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='workflow-definition'?'An empty workflow. It opens in the workflow designer next.':t==='note'?'Stored as text.':t==='markdown-note'?'Text with headings, lists, links and tables. It opens in its editor next.':'Stored as JSON form data.'};
   // Filled forms pick the form definition they fill in; with none, raw JSON.
   let defs=null;
   const syncForm=async()=>{
@@ -951,7 +1013,7 @@ async function newItem(){
   S.pendingSel='l:'+l.id;await refresh();
   if(v.kind==='acl')editAcl(l.object_id);
   if(v.kind==='group')editGroup(l.object_id);
-  if(v.form_schema||v.type==='workflow-definition')openItem(l);
+  if(v.form_schema||v.type==='workflow-definition'||v.type==='markdown-note')openItem(l);
 }
 async function upload(target,files){
   if(!files.length)return;

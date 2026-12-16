@@ -48,6 +48,7 @@ fn action(method: &Method, route: &str) -> String {
         ("PUT", "/api/objects/{id}/type") => "change type",
         ("PUT", "/api/objects/{id}/form") => "link form",
         ("PUT", "/api/objects/{id}/acl") => "change policy",
+        ("PUT", "/api/nodes/{id}/types") => "change folder types",
         ("PUT", "/api/nodes/{id}/acl") => "change policy",
         ("PUT", "/api/leaves/{id}/acl") => "change policy",
         ("PUT", "/api/acls/{id}") => "edit policy",

@@ -358,6 +358,26 @@ mode away. It is not available while acting as a user who is not an
 administrator. The page turns red while it is on, and the activity log marks what
 was done in god mode.
 
+### Types in a folder
+
+A folder may list object types (`nodes.types`). New items are offered in that
+order, the first one chosen already; without a list, the browser offers the
+often used types first. With `nodes.types_only`, the folder takes only those
+types: triggers refuse placing any other object there, however it is done
+(making, uploading, moving, linking, duplicating, filing from the inbox), and
+refuse changing the type of an object in it to another. What is in the folder
+when the limit is set stays. The limit is a rule of the folder, not a right,
+so it holds for administrators too, in god mode as well; they can change it.
+
+Changing the list needs change-policy on the folder. A new folder starts with
+the settings of its parent.
+
+### Markdown notes
+
+The type `markdown-note` is text shown formatted. `web/common/markdown.js`
+renders it in the browser. HTML in a note shows as text, and links lead only
+to web pages, mail addresses and this site.
+
 ### Activity log
 
 Every request through the data API that changes something writes a row to

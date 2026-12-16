@@ -108,6 +108,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/acls", get(list_acls))
         .route("/api/acls/{id}", get(get_acl).put(put_acl))
         .route("/api/nodes/{id}/acl", axum::routing::put(set_node_acl))
+        .route("/api/nodes/{id}/types", axum::routing::put(set_node_types))
         .route("/api/leaves/{id}/acl", axum::routing::put(set_leaf_acl))
         .route("/api/objects/{id}/acl", axum::routing::put(set_object_acl))
 }
@@ -529,6 +530,26 @@ async fn set_node_acl(
     Json(b): Json<SetAcl>,
 ) -> AppResult<StatusCode> {
     set_acl(&s, &who, Target::Node, id, b).await
+}
+
+#[derive(Deserialize)]
+struct FolderTypes {
+    types: Vec<String>,
+    #[serde(default)]
+    only: bool,
+    #[serde(default)]
+    recursive: bool,
+}
+
+/// Which object types a folder offers, and whether it takes only those.
+async fn set_node_types(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<FolderTypes>,
+) -> AppResult<StatusCode> {
+    tree::set_types(&s.db, &who, id, &b.types, b.only, b.recursive).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn set_leaf_acl(
