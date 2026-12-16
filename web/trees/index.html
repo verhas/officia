@@ -88,6 +88,7 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 .info .acts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
 .info h3{font-size:14px;margin:14px 0 6px}
 .icw{position:relative;display:inline-flex;flex:none}
+.what .ho{color:var(--mag,#c2185b);font-weight:700}
 .icw .ho{position:absolute;right:-7px;bottom:-6px;font-size:12px;line-height:15px;min-width:15px;text-align:center;border-radius:50%;background:var(--mag,#c2185b);color:#fff;font-weight:700;box-shadow:0 0 0 2px var(--panel,#fff)}
 .grid tr.lchg>td{background:var(--paper);padding:8px 14px 14px}
 .grid.chg{margin:4px 0 8px;width:auto}.grid.chg td{vertical-align:top;max-width:420px;overflow-wrap:anywhere}
@@ -344,7 +345,7 @@ function renderList(){
   el.innerHTML=`<table class="grid"><thead><tr>${th('name','Name')}${th('type','Type')}${th('size','Size','num hide-s')}${th('date','Modified','hide-s')}${th('acl','Access policy','hide-s')}</tr></thead><tbody>`+
     R.map(r=>{const it=r.it,cls=(S.sel.has(r.k)?'sel ':'')+(cut.has(r.k)?'cut':'');
       if(r.f)return`<tr data-k="${r.k}" class="${cls}" draggable="true" data-drop="${it.id}"><td><div class="nmc"><svg class="ic f"><use href="#i-folder"/></svg><span class="nm">${esc(it.name)}</span></div></td><td>Folder</td><td class="num hide-s">${it.child_count+it.leaf_count} item${it.child_count+it.leaf_count===1?'':'s'}</td><td class="hide-s">${when(it.created_at)}</td><td class="hide-s acl">${esc(it.acl_name||'')}</td></tr>`;
-      return`<tr data-k="${r.k}" class="${cls}" draggable="true"><td><div class="nmc"><span class="icw"><svg class="ic"><use href="#i-${icon(it.object_type)}"/></svg>${it.proposed_owner?`<span class="ho" title="Being handed over to ${esc(it.proposed_owner_name||'')}">⇄</span>`:''}</span><span class="nm">${esc(it.name)}</span>${it.link_count>1?`<span class="multi" title="Appears in ${it.link_count} places">${it.link_count}</span>`:''}${it.folder?`<small>in ${esc(it.folder)}</small>`:''}</div></td><td${it.object_readable?'':' class="lock" title="You may see this entry but not open what it points to"'}>${esc(tlabel(it.object_type))}</td><td class="num hide-s">${size(it.size)}</td><td class="hide-s">${when(it.updated_at)}</td><td class="hide-s acl"${it.object_readable?'':' title="The entry\'s policy; you may not see the document\'s"'}>${esc(it.object_acl_name||it.acl_name||'')}</td></tr>`;
+      return`<tr data-k="${r.k}" class="${cls}" draggable="true"><td><div class="nmc"><span class="icw"><svg class="ic"><use href="#i-${icon(it.object_type)}"/></svg>${it.proposed_owner?`<span class="ho" title="Being handed over to ${esc(it.proposed_owner_name||'')}">⇄</span>`:it.proposed_group_name?`<span class="ho" title="Offered to everyone in ${esc(it.proposed_group_name)}: the first to take it over gets it">⇉</span>`:''}</span><span class="nm">${esc(it.name)}</span>${it.link_count>1?`<span class="multi" title="Appears in ${it.link_count} places">${it.link_count}</span>`:''}${it.folder?`<small>in ${esc(it.folder)}</small>`:''}</div></td><td${it.object_readable?'':' class="lock" title="You may see this entry but not open what it points to"'}>${esc(tlabel(it.object_type))}</td><td class="num hide-s">${size(it.size)}</td><td class="hide-s">${when(it.updated_at)}</td><td class="hide-s acl"${it.object_readable?'':' title="The entry\'s policy; you may not see the document\'s"'}>${esc(it.object_acl_name||it.acl_name||'')}</td></tr>`;
     }).join('')+'</tbody></table>'+(R.length?'':S.filter?`<div class="empty">Nothing here has “${esc(S.filter)}” in its name.</div>`:'<div class="empty">This folder is empty.<br>Drop files here, or use New folder and New item.</div>');
 }
 /* Selection changes repaint rows in place, so a double-click lands on the same row. */
@@ -402,7 +403,7 @@ async function renderInfo(){
   const it=s.items[0];
   if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}${typesRow(it)}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
-  el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:''}</dl>${ownerButtons(it)}
+  el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:it.proposed_group_name?`<dt>Offered to</dt><dd>everyone in ${esc(it.proposed_group_name)}</dd>`:''}</dl>${ownerButtons(it)}
   ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
   if(it.kind==='principal')api('GET',`/groups/${it.object_id}`).then(g=>{if(token===S.infoToken)$('#grpv').outerHTML=membersList(g)},e=>{if(token===S.infoToken)$('#grpv').textContent=e.message});
   if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces,aclColumns(a.aces,a.object_types))},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
@@ -421,18 +422,20 @@ $('#info').addEventListener('click',e=>{
 });
 /* ---------- owners, hand over, inbox ---------- */
 function ownerButtons(it){
-  const r=it.object_rights||[],me=S.me?.id,b=[];
+  const r=it.object_rights||[],me=S.me?.id,b=[],grp=!!it.proposed_group_name;
+  if(grp&&it.offered_to_my_group&&it.owner_id!==me&&r.includes('accept-ownership'))b.push('<button class="btn pri" data-act="takeover">Take over</button>');
+  if(grp&&r.includes('hand-over'))b.push('<button class="btn" data-act="cancelho">Cancel hand over</button>');
   if(it.proposed_owner&&it.proposed_owner===me)b.push(`<button class="btn pri" data-act="takeover"${r.includes('accept-ownership')?'':' disabled title="You no longer have the right to accept ownership"'}>Take over</button>`);
   if(it.proposed_owner&&(r.includes('hand-over')||it.proposed_owner===me))b.push(`<button class="btn" data-act="cancelho">${it.proposed_owner===me?'Decline':'Cancel hand over'}</button>`);
-  if(!it.proposed_owner&&r.includes('hand-over'))b.push('<button class="btn" data-act="handover">Hand over…</button>');
+  if(!it.proposed_owner&&!grp&&r.includes('hand-over'))b.push('<button class="btn" data-act="handover">Hand over…</button>');
   return b.length?`<div class="acts">${b.join('')}</div>`:'';
 }
 async function handOver(it){
-  if(!it)return;let users;try{users=await api('GET',`/objects/${it.object_id}/handover`)}catch(e){return fail(e)}
-  if(!users.length)return toast('Nobody else may accept ownership of this. An access policy entry must give someone the right “Accept ownership”.',true);
-  const v=await openDialog(`<h2>Hand over</h2><label>New owner of “${esc(it.name)}”<select name="u">${users.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label><p class="hint">Only users who may accept ownership of it are listed. It goes into their inbox; they become the owner when they take it over.</p>`,f=>f.elements.u.value);
-  if(!v)return;$('#dok');
-  await act(()=>api('POST',`/objects/${it.object_id}/handover`,{user_id:v}),'Handed over: waiting for them to take it over.');
+  if(!it)return;let R;try{R=await api('GET',`/objects/${it.object_id}/handover`)}catch(e){return fail(e)}
+  if(!R.users.length)return toast('Nobody else may accept ownership of this. An access policy entry must give someone the right “Accept ownership”.',true);
+  const v=await openDialog(`<h2>Hand over</h2><label>New owner of “${esc(it.name)}”<select name="u"><optgroup label="A person">${R.users.map(u=>`<option value="user_id:${u.id}">${esc(u.name)}</option>`).join('')}</optgroup>${R.groups.length?`<optgroup label="Whoever takes it first in">${R.groups.map(u=>`<option value="group_id:${u.id}">${esc(u.name)}</option>`).join('')}</optgroup>`:''}</select></label><p class="hint">Only people who may accept ownership of it are listed, and groups with such people. It goes into their inbox; whoever takes it over becomes the owner.</p>`,f=>f.elements.u.value.split(':'));
+  if(!v)return;
+  await act(()=>api('POST',`/objects/${it.object_id}/handover`,{[v[0]]:v[1]}),'Handed over: waiting for someone to take it over.');
 }
 async function cancelHandOver(it){if(it)await act(()=>api('DELETE',`/objects/${it.object_id}/handover`),it.proposed_owner===S.me?.id?'Declined.':'Hand over cancelled.');loadInbox()}
 async function takeOver(it){if(it)await act(()=>api('POST',`/objects/${it.object_id}/takeover`),'You are now the owner.');loadInbox()}
@@ -451,9 +454,10 @@ function inboxHTML(){
   const li=i=>{
     const by=esc(i.by_name||'Someone'),own=i.owner_name?esc(i.owner_name):'nobody';
     const what=i.task==='owner-set'?(i.is_owner?`${by} made you the owner`:`${by} made you the owner; the owner is now ${own}`)
+      :i.task==='group-handover'?`<span class="ho" aria-hidden="true">⇉</span> ${by} offers it to everyone in ${esc(i.group_name)}: the first to take it over gets it`
       :i.pending?`${by} hands it over to you`:i.is_owner?`${by} handed it over; you own it`:`${by} wanted to hand it over; the owner is ${own}`;
     const b=[];
-    if(i.pending){b.push(`<button type="button" class="btn" data-decl="${i.object_id}">Decline</button>`,`<button type="button" class="btn pri" data-take="${i.object_id}"${i.can_take?'':' disabled title="You no longer have the right to accept ownership"'}>Take over</button>`)}
+    if(i.pending){if(i.task!=='group-handover')b.push(`<button type="button" class="btn" data-decl="${i.object_id}">Decline</button>`);b.push(`<button type="button" class="btn pri" data-take="${i.object_id}"${i.can_take?'':' disabled title="You no longer have the right to accept ownership"'}>Take over</button>`)}
     if(i.is_owner)b.push(`<button type="button" class="btn${i.pending?'':' pri'}" data-mv="${i.notice_id}" title="Put it into one of your folders; it leaves its other folders and takes the new folder's access policy">Move to folder…</button>`);
     if(i.leaf_id)b.push(`<button type="button" class="btn" data-go="${i.node_id}" data-leaf="${i.leaf_id}">Show</button>`);
     b.push(`<button type="button" class="btn" data-dism="${i.notice_id}" title="Only takes it out of your inbox; the object itself stays">Remove from inbox</button>`);

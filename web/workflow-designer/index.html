@@ -197,7 +197,7 @@ function border(s,h,x,y){const cx=s.x+BW/2,cy=s.y+h/2,dx=x-cx,dy=y-cy,k=Math.min
 function drawBoard(){
   const bad=new Set((shown?[]:report?.errors||[]).map(p=>p.state).filter(Boolean)),B=$('#board');
   const nodes=W.states.map(s=>{const end=!offers(s.key).length;const g=s.handover&&R.groups.find(x=>x.id===s.handover);
-    return`<div class="st${end?' end':''}${s.key===W.start?' start':''}${eps(s.key)?' old':''}${isSel('state',s.key)?' sel':''}${bad.has(s.key)?' bad':''}" tabindex="0" role="button" data-k="${esc(s.key)}" style="left:${s.x}px;top:${s.y}px">${esc(s.title||s.key)}${s.handover?`<small>hands over to ${esc(g?.name||'an unknown group')}</small>`:''}</div>`}).join('');
+    return`<div class="st${end?' end':''}${s.key===W.start?' start':''}${eps(s.key)?' old':''}${isSel('state',s.key)?' sel':''}${bad.has(s.key)?' bad':''}" tabindex="0" role="button" data-k="${esc(s.key)}" style="left:${s.x}px;top:${s.y}px">${esc(s.title||s.key)}${s.handover?`<small>${s.handover_all?'⇉ offered to':'hands over to someone in'} ${esc(g?.name||'an unknown group')}</small>`:''}</div>`}).join('');
   B.innerHTML=(W.states.length?'':`<div class="empty"><p>${locked()?'This workflow has no states.':'Add the first state: where a new run starts.'}</p></div>`)+'<svg><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="context-stroke"/></marker></defs></svg>'+nodes;
   const H={};for(const n of B.querySelectorAll('.st'))H[n.dataset.k]=n.offsetHeight||BH;
   // One arrow per pair of states, with everything that leads that way on it.
@@ -244,8 +244,9 @@ function drawSpec(){
     h=`<h2>State</h2>${field('Title','title',s.title)}${field('Key','key',s.key,'class="mono"')}
     ${inVersion(s.key)?`<p class="hint">Version ${esc(base().version)} has this state. Changing its key, or deleting it, makes a new major version; changing the title does not.</p>`:''}
     <label class="c"><input type="checkbox" data-p="start"${W.start===s.key?' checked disabled':''}> New runs start here</label>
-    ${pick('Hand over to someone in','handover',R.groups,s.handover,'Nobody: the owner stays')}
-    <p class="hint">A step into this state asks for a person of the group and offers the run to them.</p>
+    ${pick('Hand over to','handover',R.groups,s.handover,'Nobody: the owner stays')}
+    ${s.handover?`<label class="f">Who in the group<select data-p="handover_all"><option value="">A person chosen at the step</option><option value="1"${s.handover_all?' selected':''}>The whole group: the first to take it gets it</option></select></label>`:''}
+    <p class="hint">${s.handover&&s.handover_all?'A step into this state puts the run into the inbox of everyone in the group who may take it over.':'A step into this state asks for a person of the group and offers the run to them.'}</p>
     ${area('Description','description',s.description)}
     <h3>Actions offered here</h3>
     ${mine.map(a=>`<div class="wire"><div class="row"><button class="link" data-sel="action" data-k="${esc(a.key)}">${esc(a.title||a.key)}</button>${a.epsilon?'<span class="tag">automatic</span>':''}<button class="btn sm" data-detach="${esc(a.key)}" title="Stop offering it here">Remove</button></div>${wires(s.key,a)}</div>`).join('')||'<p class="hint">None, so this is an end state: a run that gets here is finished.</p>'}
@@ -308,7 +309,9 @@ $('#spec').addEventListener('change',e=>{
   }
   else if(d.p==='start')edit(()=>{W.start=sel.k});
   else if(d.p==='startpick')edit(()=>{W.start=v||null});
-  else if(d.p==='handover'||d.p==='form'||d.p==='right')edit(()=>{item()[d.p]=v||null});
+  else if(d.p==='handover_all')edit(()=>{if(v)item().handover_all=true;else delete item().handover_all});
+  else if(d.p==='handover')edit(()=>{item().handover=v||null;if(!v)delete item().handover_all});
+  else if(d.p==='form'||d.p==='right')edit(()=>{item()[d.p]=v||null});
   else if(d.p==='epsilon')edit(()=>{const a=item();a.epsilon=on;if(on){a.right=null;a.form=null;a.results.splice(1)}});
   else if(d.w!==undefined)edit(()=>wire(d.w,d.wa,d.wr,v));
   else if(d.at!==undefined)edit(()=>{const a=item();a.states=on?[...a.states,d.at]:a.states.filter(s=>s!==d.at)});

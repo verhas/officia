@@ -68,6 +68,12 @@ macro_rules! leaf_sql {
              case when v.ok then (select u.username from users u where u.id = o.owner_id) end as owner_name, \
              o.proposed_owner, \
              (select u.username from users u where u.id = o.proposed_owner) as proposed_owner_name, \
+             (select g.name from group_offers f join principals g on g.id = f.group_id \
+              where f.object_id = o.id) as proposed_group_name, \
+             (o.proposed_owner is null and exists (select 1 from group_offers f \
+              where f.object_id = o.id and f.group_id = any(",
+            $p,
+            "))) as offered_to_my_group, \
              (select count(*) from leaves x where x.object_id = l.object_id and ",
             can!("x.acl_id", "read", $p),
             ") as link_count \
@@ -156,6 +162,9 @@ pub struct Leaf {
     /// During a hand over: who is to take the object over.
     pub proposed_owner: Option<Uuid>,
     pub proposed_owner_name: Option<String>,
+    /// During a hand over to a group: the group, and whether the user is in it.
+    pub proposed_group_name: Option<String>,
+    pub offered_to_my_group: bool,
     /// How many leaves the user can see, in any tree, point at the same object.
     pub link_count: i64,
     /// Path of the leaf's folder below the listed node, in deep listings.
@@ -2654,6 +2663,177 @@ mod tests {
             .execute(&db)
             .await;
         assert!(e.is_err());
+    }
+
+    #[sqlx::test]
+    async fn a_group_is_offered_a_run(db: PgPool) {
+        use crate::{owners, runs, workflow};
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sally = as_user(&db, "sally").await;
+        let smaug = as_user(&db, "smaug").await;
+        let fmungo = as_user(&db, "fmungo").await;
+        let peter = as_user(&db, "peter").await;
+        let managers: Uuid =
+            sqlx::query_scalar("select id from principals where name = 'Managers'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let wf = runs::startable(&db, &admin).await.unwrap()[0].id;
+        let mut d = workflow::version(&db, &admin, wf, "1.0.0").await.unwrap();
+        d["states"][1]["handover_all"] = json!(true);
+        set_content(&db, &admin, wf, d).await.unwrap();
+        workflow::publish(&db, &admin, wf, "1.1.0").await.unwrap();
+        let (run, form) = purchase(&db).await;
+
+        // Nobody is picked; everyone who may take it has it in the inbox.
+        let v = runs::view(&db, &sally, run).await.unwrap();
+        assert!(v.actions[0].to_all && !v.actions[0].candidates.is_empty());
+        assert!(
+            runs::step(&db, &sally, run, "submit", None, smaug.user_id)
+                .await
+                .is_err()
+        );
+        runs::step(&db, &sally, run, "submit", None, None)
+            .await
+            .unwrap();
+        let v = runs::view(&db, &smaug, run).await.unwrap();
+        assert_eq!(
+            (v.proposed_group.as_deref(), v.offered_to_me),
+            (Some("Managers"), true)
+        );
+        assert_eq!(v.steps[1].handed_to.as_deref(), Some("Managers"));
+        for (who, n) in [(&smaug, 2), (&fmungo, 2), (&peter, 0), (&sally, 0)] {
+            assert_eq!(owners::inbox(&db, who).await.unwrap().len(), n);
+        }
+        let i = owners::inbox(&db, &smaug).await.unwrap().remove(0);
+        assert!(i.task == "group-handover" && i.pending && i.can_take);
+
+        // Whoever joins the group sees it; whoever leaves does not.
+        let member = "insert into memberships (group_id, member_id) values ($1, $2)";
+        sqlx::query(member)
+            .bind(managers)
+            .bind(peter.user_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(owners::inbox(&db, &peter).await.unwrap().len(), 2);
+        sqlx::query("delete from memberships where member_id = $1 and group_id = $2")
+            .bind(peter.user_id)
+            .bind(managers)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(owners::take_over(&db, &peter, run).await.is_err());
+
+        // Removing it from one inbox leaves the others.
+        owners::dismiss(&db, &fmungo, i.notice_id).await.unwrap();
+        assert_eq!(owners::inbox(&db, &fmungo).await.unwrap().len(), 1);
+        assert_eq!(owners::inbox(&db, &smaug).await.unwrap().len(), 2);
+
+        // Two at once: one gets both the run and its form, the other nothing.
+        let (a, b) = tokio::join!(
+            owners::take_over(&db, &smaug, run),
+            owners::take_over(&db, &fmungo, form)
+        );
+        assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+        let (won, lost) = if a.is_ok() {
+            (&smaug, &fmungo)
+        } else {
+            (&fmungo, &smaug)
+        };
+        let owned: i64 =
+            sqlx::query_scalar("select count(*) from objects where id = any($1) and owner_id = $2")
+                .bind([run, form])
+                .bind(won.user_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(owned, 2);
+        let mine = owners::inbox(&db, won).await.unwrap();
+        assert!(mine.len() == 2 && mine.iter().all(|i| i.is_owner && !i.pending));
+        assert!(owners::inbox(&db, lost).await.unwrap().is_empty());
+
+        // An offer ends when the run moves on.
+        let (run, _) = purchase(&db).await;
+        runs::step(&db, &sally, run, "submit", None, None)
+            .await
+            .unwrap();
+        runs::step(&db, lost, run, "approve", None, None)
+            .await
+            .unwrap();
+        assert!(owners::inbox(&db, lost).await.unwrap().is_empty());
+        assert!(owners::take_over(&db, lost, run).await.is_err());
+    }
+
+    #[sqlx::test]
+    async fn anything_can_be_offered_to_a_group(db: PgPool) {
+        use crate::owners;
+        seeded(&db).await;
+        let sophie = as_user(&db, "sophie").await;
+        let saul = as_user(&db, "saul").await;
+        let root = tree_root(&db, &sophie, "Company").await;
+        let sales = children(&db, &sophie, root)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == "Sales")
+            .unwrap();
+        let l = add_object(
+            &db,
+            &sophie,
+            sales.id,
+            "note",
+            "Deal",
+            Content::Text("x".into()),
+        )
+        .await
+        .unwrap();
+        let r = owners::recipients(&db, &sophie, l.object_id).await.unwrap();
+        let group = |n: &str| r.groups.iter().find(|g| g.name == n).map(|g| g.id);
+        // fmungo is in Finance and may accept it as a manager; frank may not.
+        owners::hand_to_group(&db, &sophie, l.object_id, group("Finance").unwrap())
+            .await
+            .unwrap();
+        let frank = as_user(&db, "frank").await;
+        let fmungo = as_user(&db, "fmungo").await;
+        assert!(owners::inbox(&db, &frank).await.unwrap().is_empty());
+        assert!(owners::take_over(&db, &frank, l.object_id).await.is_err());
+        assert_eq!(owners::inbox(&db, &fmungo).await.unwrap().len(), 1);
+        let to = group("Sales").unwrap();
+        owners::hand_to_group(&db, &sophie, l.object_id, to)
+            .await
+            .unwrap();
+        let seen = leaf(&db, &saul, l.id).await.unwrap();
+        assert_eq!(seen.proposed_group_name.as_deref(), Some("Sales"));
+        assert!(seen.offered_to_my_group);
+        // sophie is in Sales too, but has it already.
+        assert!(owners::take_over(&db, &sophie, l.object_id).await.is_err());
+        // Handing it to a person ends the offer to the group, and back.
+        owners::hand_over(&db, &sophie, l.object_id, saul.user_id.unwrap())
+            .await
+            .unwrap();
+        assert!(
+            leaf(&db, &saul, l.id)
+                .await
+                .unwrap()
+                .proposed_group_name
+                .is_none()
+        );
+        owners::hand_to_group(&db, &sophie, l.object_id, to)
+            .await
+            .unwrap();
+        assert!(
+            leaf(&db, &saul, l.id)
+                .await
+                .unwrap()
+                .proposed_owner
+                .is_none()
+        );
+        // A member does not cancel it for the others; who may hand over does.
+        assert!(owners::cancel(&db, &saul, l.object_id).await.is_err());
+        owners::cancel(&db, &sophie, l.object_id).await.unwrap();
+        assert!(owners::take_over(&db, &saul, l.object_id).await.is_err());
     }
 
     #[sqlx::test]

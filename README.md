@@ -72,7 +72,7 @@ docker context use rancher-desktop
 | Objects | Everything stored is an object with a type: **file**, **binary object (BLOB)**, **text** or **form data** (arbitrary JSON). |
 | Forms | Form definitions are JSON Schema documents. Form data objects are validated against them. |
 | Inbox | Each user has an inbox of objects waiting for them. |
-| Hand-over | A user can hand an object to another user, and it lands in that user's inbox. |
+| Hand-over | A user can hand an object to another user, or to a group where the first to take it gets it. It lands in their inbox. |
 | Trees | Objects are placed in trees of folders that users navigate; one object can appear in many places. |
 
 ## Trees
@@ -244,7 +244,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT /api/objects/{id}/content` | Replace a text or form object's content; needs write |
 | `GET /api/objects?type=form-definition` | The objects of a type you may read, with a folder each is in |
 | `POST /api/leaves/{id}/duplicate` | Copy the item's object into the same folder as “Name Copy”, “Name Copy 1”, …; needs read on it and write on the folder |
-| `GET`, `POST`, `DELETE /api/objects/{id}/handover` | Who may accept it; propose `{user_id}` as owner; cancel or decline |
+| `GET`, `POST`, `DELETE /api/objects/{id}/handover` | Who may accept it; offer it to `{user_id}` or `{group_id}`; cancel or decline |
 | `POST /api/objects/{id}/takeover` | The proposed owner becomes the owner, if they may still accept ownership |
 | `PUT /api/objects/{id}/owner` | Administrators set the owner `{user_id}` |
 | `GET`, `POST /api/users` | Administrators: list users; add one `{username, password}` |

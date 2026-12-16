@@ -274,6 +274,21 @@ pub struct Candidate {
     pub owner: bool,
 }
 
+/// What a step does with the ownership of the run and its main form.
+enum Next {
+    Stays,
+    Person(Candidate),
+    Group(Uuid, String),
+}
+
+async fn need_hand_over(db: &PgPool, who: &Actor, run: &Run) -> AppResult<()> {
+    for object in [run.id, run.main_form] {
+        let r = object_rights(db, who, object).await?;
+        need(&r, owners::HAND_OVER, "hand this run and its form over")?;
+    }
+    Ok(())
+}
+
 async fn owns(db: &PgPool, run: &Run, user: Uuid) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
         "select bool_and(owner_id is not distinct from $1) from objects where id = any($2)",
@@ -404,10 +419,28 @@ pub async fn step(
             .next(&run.state, &a.key, result)
             .ok_or_else(|| AppError::Conflict("this step leads nowhere".into()))?;
 
-        let mut next_owner = None;
+        let mut next = Next::Stays;
         match (run.def.handover(to), hand_to) {
-            (Some(group), Some(user)) => {
-                let c = candidates(db, &run, group).await?;
+            // A step that stays in its state leaves the offer, or the owner
+            // who has taken it, as they are.
+            (Some(h), None) if h.all => {
+                if to != run.state {
+                    if !candidates(db, &run, h.group)
+                        .await?
+                        .iter()
+                        .any(|c| !c.owner)
+                    {
+                        return Err(AppError::Conflict(format!(
+                            "nobody else in {} may take over this run and its form",
+                            group_name(db, h.group).await?
+                        )));
+                    }
+                    need_hand_over(db, who, &run).await?;
+                    next = Next::Group(h.group, group_name(db, h.group).await?);
+                }
+            }
+            (Some(h), Some(user)) if !h.all => {
+                let c = candidates(db, &run, h.group).await?;
                 let c = c.into_iter().find(|c| c.id == user).ok_or_else(|| {
                     AppError::BadRequest(
                         "that person is not in the group, or may not own this run and its form"
@@ -415,22 +448,19 @@ pub async fn step(
                     )
                 })?;
                 if !c.owner {
-                    for object in [run.id, run.main_form] {
-                        let r = object_rights(db, who, object).await?;
-                        need(&r, owners::HAND_OVER, "hand this run and its form over")?;
-                    }
-                    next_owner = Some(c);
+                    need_hand_over(db, who, &run).await?;
+                    next = Next::Person(c);
                 }
             }
-            (Some(group), None) => {
+            (Some(h), None) => {
                 return Err(AppError::BadRequest(format!(
                     "choose who in {} gets this next",
-                    group_name(db, group).await?
+                    group_name(db, h.group).await?
                 )));
             }
-            (None, Some(_)) => {
+            (_, Some(_)) => {
                 return Err(AppError::BadRequest(
-                    "this step does not hand the run over".into(),
+                    "this step does not hand the run over to a person".into(),
                 ));
             }
             (None, None) => {}
@@ -444,18 +474,23 @@ pub async fn step(
             input: input.as_ref(),
             input_form: form.as_ref(),
             automatic: false,
-            handed_to: next_owner.as_ref().map(|c| c.name.as_str()),
+            handed_to: match &next {
+                Next::Stays => None,
+                Next::Person(c) => Some(&c.name),
+                Next::Group(_, name) => Some(name),
+            },
         };
         if !advance(&mut tx, who, &by, &run, new).await? {
             tx.rollback().await?;
             continue;
         }
         for object in [run.id, run.main_form] {
-            match &next_owner {
-                Some(c) => owners::propose(&mut tx, who, object, c.id).await?,
+            match &next {
+                Next::Person(c) => owners::propose(&mut tx, who, object, c.id).await?,
+                Next::Group(g, _) => owners::propose_group(&mut tx, who, object, *g).await?,
                 // An offer made for the state the run has left is over.
-                None if to != run.state => owners::withdraw(&mut tx, object).await?,
-                None => {}
+                Next::Stays if to != run.state => owners::withdraw(&mut tx, object).await?,
+                Next::Stays => {}
             }
         }
         tx.commit().await?;
@@ -528,6 +563,8 @@ pub struct Offer {
     pub to: String,
     /// When the step hands the run over: to whom it can.
     pub group: Option<String>,
+    /// It goes to the whole group, so nobody is picked.
+    pub to_all: bool,
     pub candidates: Vec<Candidate>,
     /// Whether the user may hand the run and its form over; without that the
     /// step can only leave them with someone who owns them already.
@@ -585,7 +622,8 @@ pub struct View {
     pub rights: Vec<String>,
     pub owner: Option<String>,
     pub proposed_owner: Option<String>,
-    /// Whether the run is offered to the user.
+    pub proposed_group: Option<String>,
+    /// Whether the run is offered to the user, alone or in a group.
     pub offered_to_me: bool,
     pub workflow: Value,
     pub version: String,
@@ -611,13 +649,27 @@ async fn rights_or_none(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<Str
 pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
     let rights = object_rights(db, who, id).await?;
     let run = settled(db, who, id).await?;
-    let (name, owner, proposed_owner, offered_to_me): (String, _, _, bool) = sqlx::query_as(
+    let groups = match who.user_id {
+        Some(me) => Actor::user(db, me).await?.p(),
+        None => None,
+    };
+    let (name, owner, proposed_owner, proposed_group, offered_to_me): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) = sqlx::query_as(
         "select o.name, (select username from users where id = o.owner_id), \
                 (select username from users where id = o.proposed_owner), \
-                coalesce(o.proposed_owner = $2, false) from objects o where o.id = $1",
+                (select p.name from principals p where p.id = g.group_id), \
+                coalesce(o.proposed_owner = $2, false) or coalesce(g.group_id = any($3) \
+                    and o.owner_id is distinct from $2, false) \
+         from objects o left join group_offers g on g.object_id = o.id where o.id = $1",
     )
     .bind(id)
     .bind(who.user_id)
+    .bind(groups)
     .fetch_one(db)
     .await?;
     let form_rights = rights_or_none(db, who, run.main_form).await?;
@@ -631,7 +683,12 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
             .next(&run.state, &a.key, a.first_result())
             .unwrap_or_default()
             .to_string();
-        let group = run.def.handover(&to).filter(|_| allowed);
+        // See `step`: staying in a state does not offer the run anew.
+        let handover = run
+            .def
+            .handover(&to)
+            .filter(|h| allowed && !(h.all && to == run.state));
+        let (group, to_all) = (handover.map(|h| h.group), handover.is_some_and(|h| h.all));
         actions.push(Offer {
             key: a.key.clone(),
             title: a.title.clone(),
@@ -645,7 +702,13 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
             candidates: match group {
                 Some(g) => {
                     let mut c = candidates(db, &run, g).await?;
-                    c.retain(|c| may_hand_over || c.owner);
+                    c.retain(|c| {
+                        if to_all {
+                            may_hand_over && !c.owner
+                        } else {
+                            may_hand_over || c.owner
+                        }
+                    });
                     c
                 }
                 None => Vec::new(),
@@ -655,6 +718,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
                 None => None,
             },
             to,
+            to_all,
             may_hand_over,
         });
     }
@@ -695,6 +759,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
         rights,
         owner,
         proposed_owner,
+        proposed_group,
         offered_to_me,
         workflow: json!({ "id": run.workflow, "readable": readable }),
         version: run.version.to_string(),

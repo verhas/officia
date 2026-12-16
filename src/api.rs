@@ -764,22 +764,37 @@ struct UserPick {
     user_id: Uuid,
 }
 
-/// The users a hand over can propose.
+/// Whom to hand over to: a user, or a group whose first taker gets it.
+#[derive(Deserialize)]
+struct Recipient {
+    user_id: Option<Uuid>,
+    group_id: Option<Uuid>,
+}
+
+/// The users and groups a hand over can propose.
 async fn handover_candidates(
     State(s): State<AppState>,
     who: Actor,
     Path(id): Path<Uuid>,
 ) -> AppResult<impl IntoResponse> {
-    Ok(Json(owners::candidates(&s.db, &who, id).await?))
+    Ok(Json(owners::recipients(&s.db, &who, id).await?))
 }
 
 async fn start_handover(
     State(s): State<AppState>,
     who: Actor,
     Path(id): Path<Uuid>,
-    Json(b): Json<UserPick>,
+    Json(b): Json<Recipient>,
 ) -> AppResult<StatusCode> {
-    owners::hand_over(&s.db, &who, id, b.user_id).await?;
+    match (b.user_id, b.group_id) {
+        (Some(user), None) => owners::hand_over(&s.db, &who, id, user).await?,
+        (None, Some(group)) => owners::hand_to_group(&s.db, &who, id, group).await?,
+        _ => {
+            return Err(AppError::BadRequest(
+                "hand over to either a user or a group".into(),
+            ));
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

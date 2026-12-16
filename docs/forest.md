@@ -419,6 +419,17 @@ system's own objects have none. Ownership passes in two steps:
    The right is checked again at that moment, so someone who lost it since
    cannot. The owner changes and the proposal is cleared.
 
+An object can also be offered **to a group** (`{group_id}` instead of
+`{user_id}`; table `group_offers`). It is in the inbox of every member, other
+than the owner, who may accept it. The first to take it over owns it, and it
+leaves the others' inboxes. The offer belongs to the group: someone who joins
+sees it, someone who leaves does not. Removing it from the inbox hides it from
+that member only; members do not decline for the group. An object is offered to
+one user or to one group, never both: a new offer replaces the old one.
+
+A workflow run and its main form that are offered to the same user or group
+are taken over together.
+
 `DELETE /api/objects/{id}/handover` cancels (whoever may hand over) or
 declines (the proposed owner). Administrators set the owner directly with
 `PUT /api/objects/{id}/owner` `{user_id}`. The new owner gets a notice in their

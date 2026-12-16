@@ -1,7 +1,8 @@
 # Workflows
 
 The design agreed on 2026-12-16. Built so far: definitions, the editor, checks
-and versions, runs and their screen (steps 1 to 3 of the order of work).
+and versions, runs and their screen,
+hand-over to a group (steps 1 to 4 of the order of work).
 
 A **workflow** (type `workflow-definition`) is an object, like a form
 definition. A **workflow run** (type `workflow-instance`) is an instance of it,
@@ -53,10 +54,11 @@ An action has:
 
 A state may name **a hand-over**: a group. When a step leads to that state,
 the user picks someone from the group, and the run and its main form are
-offered to that person, as with any hand-over. (Later: handing over to the
-whole group, where every member gets it in the inbox and the first to take it
-gets it; it then disappears from the others' inboxes, with an icon showing an
-optional, group hand-over.)
+offered to that person, as with any hand-over. With `"handover_all": true` the
+step offers them to **the whole group** instead and nobody is picked: every
+member who may accept them has them in the inbox, and the first to take one
+gets both. A step that stays in its state does not offer them to the group
+anew.
 
 A state with no actions is an **end state**. A run that reaches one is
 finished and read only.
@@ -229,7 +231,6 @@ with the step number and the time.
 
 - Starlark filter and result scripts, in a sandbox: a time limit, no network,
   only the run's own objects, with the acting user's rights.
-- Hand-over to a whole group.
 - Timers and escalation (steps performed by the system).
 - Picking an existing filled form as a run's main form.
 

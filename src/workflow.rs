@@ -45,6 +45,10 @@ struct State {
     /// A step into this state offers the run to someone of this group.
     #[serde(default)]
     handover: Option<Uuid>,
+    /// The run is offered to the whole group: the first to take it gets it.
+    /// Otherwise the user who does the step picks a person from it.
+    #[serde(default)]
+    handover_all: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,6 +94,14 @@ impl Action {
     }
 }
 
+/// Whom a step into a state hands the run over to.
+#[derive(Clone, Copy, Debug)]
+pub struct Handover {
+    pub group: Uuid,
+    /// To the whole group, rather than to a person picked from it.
+    pub all: bool,
+}
+
 impl Definition {
     /// The actions offered in a state.
     pub fn actions_in(&self, state: &str) -> impl Iterator<Item = &Action> {
@@ -115,8 +127,12 @@ impl Definition {
     }
 
     /// The group a step into this state hands the run over to.
-    pub fn handover(&self, state: &str) -> Option<Uuid> {
-        self.state(state)?.handover
+    pub fn handover(&self, state: &str) -> Option<Handover> {
+        let s = self.state(state)?;
+        s.handover.map(|group| Handover {
+            group,
+            all: s.handover_all,
+        })
     }
 }
 

@@ -126,8 +126,8 @@ function drawNow(){
   const rights=[...new Set(acts.map(a=>RIGHTS[a.right]||a.right))].map(r=>`“${esc(r)}”`).join(' or ');
   $('#now').innerHTML=`<div class="state"><b>${esc(st(V.state))}</b>${V.finished?'<span class="end">Finished</span>':''}</div>
    ${V.finished?'<p class="hint">Nothing more happens in this run. It is read only.</p>':''}
-   ${V.offered_to_me?'<div class="offer"><span>This run is being handed over to you. You can act on it without taking it over.</span><button class="btn" data-act="take">Take over</button></div>':V.proposed_owner?`<p class="hint">Handed to ${esc(V.proposed_owner)}, who has not taken it over yet.</p>`:''}
-   ${acts.length?`<div class="acts">${acts.map((a,i)=>`<button class="btn${i===0&&a.allowed?' pri':''}" data-step="${esc(a.key)}"${a.allowed?'':` disabled title="You need the right “${esc(RIGHTS[a.right]||a.right)}” on this run"`}>${esc(a.title)}${a.form||a.group?'…':''}</button>`).join('')}</div>`:''}
+   ${V.offered_to_me?`<div class="offer"><span>This run is being handed over to ${V.proposed_group?`everyone in ${esc(V.proposed_group)}: the first to take it over gets it`:'you'}. You can act on it without taking it over.</span><button class="btn" data-act="take">Take over</button></div>`:V.proposed_group?`<p class="hint">Offered to everyone in ${esc(V.proposed_group)}; nobody has taken it over yet.</p>`:V.proposed_owner?`<p class="hint">Handed to ${esc(V.proposed_owner)}, who has not taken it over yet.</p>`:''}
+   ${acts.length?`<div class="acts">${acts.map((a,i)=>`<button class="btn${i===0&&a.allowed?' pri':''}" data-step="${esc(a.key)}"${a.allowed?'':` disabled title="You need the right “${esc(RIGHTS[a.right]||a.right)}” on this run"`}>${esc(a.title)}${a.form||asks(a)?'…':''}</button>`).join('')}</div>`:''}
    ${none?`<p class="hint">You may look, but these steps need the right ${rights}.</p>`:''}`;
 }
 /* The frame stays while nothing about it changes, so what is being typed into
@@ -185,6 +185,8 @@ async function askFrame(box,form,data,edit){
   const F=f.contentWindow?.officiaForm;if(!F)throw new Error('The form could not be loaded.');
   F.onescape=()=>dlg.close();F.open(form,data,edit);return F;
 }
+/* Whether the step asks for a person, or has to say why it cannot be done. */
+const asks=a=>!!a.group&&(!a.to_all||!a.candidates.length);
 async function doStep(key){
   const a=V.actions.find(x=>x.key===key);if(!a)return;
   // What is typed into the main form belongs to the step.
@@ -192,17 +194,17 @@ async function doStep(key){
   catch(e){return toast('The main form was not saved, so nothing was done: '+e.message)}
   const send=async(input,hand_to)=>{await api('POST',`/objects/${ID}/run/step`,{action:key,input,hand_to})};
   const after=async()=>{await load();toast(`${a.title}: now “${st(V.state)}”.`)};
-  if(!a.form&&!a.group){
+  if(!a.form&&!asks(a)){
     $('#now').querySelectorAll('button').forEach(b=>b.disabled=true);
     try{await send()}catch(e){await load();return toast(e.message)}
     return after();
   }
-  open(`<h2>${esc(a.title)}</h2><p class="hint">Leads to “${esc(st(a.to))}”.</p><div id="ask"></div>${a.group?(a.candidates.length?`<label class="f">Who in ${esc(a.group)} gets it next<select id="who"><option value="">Choose a person…</option>${a.candidates.map(c=>`<option value="${c.id}">${esc(c.name)}${c.owner?' (has it already)':''}</option>`).join('')}</select></label>`:`<p class="derr">${a.may_hand_over?`Nobody in ${esc(a.group)} may take over this run and its form`:'This step hands the run and its form over, and you may not do that; its owner can'}, so you cannot do this step.</p>`):''}`,a.title);
+  open(`<h2>${esc(a.title)}</h2><p class="hint">Leads to “${esc(st(a.to))}”.</p><div id="ask"></div>${a.group?(a.candidates.length?a.to_all?`<p class="hint">It is then offered to everyone in ${esc(a.group)}.</p>`:`<label class="f">Who in ${esc(a.group)} gets it next<select id="who"><option value="">Choose a person…</option>${a.candidates.map(c=>`<option value="${c.id}">${esc(c.name)}${c.owner?' (has it already)':''}</option>`).join('')}</select></label>`:`<p class="derr">${a.may_hand_over?`Nobody in ${esc(a.group)} may take over this run and its form`:'This step hands the run and its form over, and you may not do that; its owner can'}, so you cannot do this step.</p>`):''}`,a.title);
   if(a.group&&!a.candidates.length)$('#dok').disabled=true;
   let F=null;
   const go=async()=>{
     const input=F?F.read():undefined;if(input===null)return;
-    const who=a.group?$('#who').value:undefined;if(a.group&&!who){$('#derr').textContent='Choose who gets it next.';return}
+    const ask=asks(a),who=ask?$('#who').value:undefined;if(ask&&!who){$('#derr').textContent='Choose who gets it next.';return}
     $('#dok').disabled=true;
     try{await send(input,who)}catch(e){$('#derr').textContent=e.message;$('#dok').disabled=false;load();return}
     dlg.close();await after();
@@ -236,8 +238,8 @@ document.addEventListener('click',async e=>{
   const a=e.target.closest('[data-act]')?.dataset.act;
   if(a==='attach')return attach();
   if(a==='take'){
-    // The form was handed over with the run; someone may have taken one of them.
-    try{await api('POST',`/objects/${ID}/takeover`);await api('POST',`/objects/${V.main_form}/takeover`).catch(()=>{});toast('You are now the owner of the run and its form.')}catch(x){toast(x.message)}
+    // The server hands over the main form with it.
+    try{await api('POST',`/objects/${ID}/takeover`);toast('You are now the owner of the run and its form.')}catch(x){toast(x.message)}
     load();
   }
 });
