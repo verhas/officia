@@ -1922,6 +1922,20 @@ mod tests {
         use crate::types::{self, TypeIn};
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
+        let named = |name: &str| access::ActionIn {
+            name: Some(name.into()),
+            title: "Submit".into(),
+            description: String::new(),
+        };
+        let a = access::create_action(&db, &admin, &named("submit_vacation_request"))
+            .await
+            .unwrap();
+        assert_eq!(a.name, "submit_vacation_request");
+        assert!(
+            access::create_action(&db, &admin, &named("_x"))
+                .await
+                .is_err()
+        );
         let sophie = as_user(&db, "sophie").await;
         let t = types::object_type(&db, "form-data").await.unwrap();
         assert!(t.builtin);

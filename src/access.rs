@@ -707,17 +707,17 @@ pub async fn actions(db: &PgPool) -> AppResult<Vec<Action>> {
 }
 
 /// Managing actions needs write on the actions ACL of the forest row.
-/// Checks a fixed machine name: a letter, then a-z, 0-9 and -.
+/// Checks a fixed machine name: a letter, then a-z, 0-9, _ and -.
 pub fn slug<'a>(name: &'a str, what: &str) -> AppResult<&'a str> {
     let name = name.trim();
     if name.len() > 63
         || !name.starts_with(|c: char| c.is_ascii_lowercase())
         || !name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
     {
         return Err(AppError::BadRequest(format!(
-            "{what} name starts with a letter and holds only a-z, 0-9 and -, at most 63"
+            "{what} name starts with a letter and holds only a-z, 0-9, _ and -, at most 63 characters"
         )));
     }
     Ok(name)

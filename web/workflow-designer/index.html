@@ -404,13 +404,18 @@ function dialog(html,buttons,check){
 }
 async function newRight(){
   const at=sel.k;
-  const v=await dialog(`<h2>Add a right</h2><p class="hint">A new action for the access policies, shared by all workflows. Afterwards, grant it in the policies of the runs.</p><label class="f">Title<input name="title" required maxlength="255" placeholder="Sign off"></label><label class="f">Name<input name="name" class="mono" required placeholder="sign-off" pattern="[a-z][a-z0-9-]*" title="Lower-case letters, digits and -"></label>`,
+  const shownDialog=dialog(`<h2>Add a right</h2><p class="hint">A new action for the access policies, shared by all workflows. Afterwards, grant it in the policies of the runs.</p><label class="f">Title<input name="title" required maxlength="255" placeholder="Sign off"></label><label class="f">Name<input name="name" class="mono" required placeholder="sign-off" maxlength="63" pattern="[a-z][a-z0-9_\\-]*" title="Start with a lower-case letter; then a-z, 0-9, _ and -"></label>`,
     [['cancel','Cancel'],['add','Add','pri']],async v=>{
       await api('POST','/actions',{name:v.name,title:v.title,description:''});
       // So that the policy editor offers it for workflow runs.
       const t=await api('GET','/types/workflow-instance');await api('PUT','/types/workflow-instance',{actions:[...t.actions,v.name]});
       R.rights=await api('GET','/actions');
     });
+  // The name follows the title until it is typed by hand.
+  const t=$('#dlg [name=title]'),n=$('#dlg [name=name]');let own=false;
+  n.addEventListener('input',()=>{own=!!n.value});
+  t.addEventListener('input',()=>{if(!own)n.value=t.value.trim()?slug(t.value,''):''});
+  const v=await shownDialog;
   if(v&&v.button==='add'&&action(at)){edit(()=>{action(at).right=v.name});drawSpec()}
 }
 

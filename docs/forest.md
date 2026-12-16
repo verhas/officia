@@ -95,7 +95,7 @@ access policies and so on.
 |---|---|---|
 | `id` | uuid | Primary key |
 | `kind` | enum `object_kind` | How the content is stored: `file`, `blob`, `text`, `form`, `acl` or `principal` |
-| `type` | text | What the object is for the business: `form-definition`, `form-data`, `file`, `note`, `workflow-instance`, `acl`… Free text matching `^[a-z][a-z0-9-]*$`, so scripts can add types |
+| `type` | text | What the object is for the business: `form-definition`, `form-data`, `file`, `note`, `workflow-instance`, `acl`… Free text matching `^[a-z][a-z0-9_-]*$`, so scripts can add types |
 | `name` | text | The object's own name, used as the default name of new leaves |
 | `owner_id` | uuid, null | The user who made it; null for objects the system made |
 | `content_type` | text, null | MIME type |
@@ -180,7 +180,7 @@ The `actions` table lists what an entry can grant:
 
 | Column | Meaning |
 |---|---|
-| `name` | The key stored in `aces.rights` and checked by code and scripts: `^[a-z][a-z0-9-]*$`, at most 63 characters. Fixed once made |
+| `name` | The key stored in `aces.rights` and checked by code and scripts: `^[a-z][a-z0-9_-]*$`, at most 63 characters. Fixed once made |
 | `title`, `description` | Shown to people, in the policy editor |
 | `builtin` | True for `read`, `write`, `delete` and `change-policy` |
 
