@@ -1,0 +1,181 @@
+# Workflows
+
+The design agreed on 2026-12-16, to build from. Nothing here is built yet.
+
+A **workflow** (type `workflow-definition`) is an object, like a form
+definition. A **workflow run** (type `workflow-instance`) is an instance of it,
+as a filled form is an instance of a form definition.
+
+## Principles
+
+- **The workflow has no authority of its own; the user has.** Every step is
+  done by a user with that user's rights, scripts included. A workflow helps
+  the flow and automates on top of the access policies; it never gets around
+  them. Changing a form inside a run or outside it is the same thing to the
+  policies. An installation that wants a form changed only through its
+  workflow sets the form's policy so.
+- **Anyone with the right may act**, not only the run's owner: when the owner
+  is on holiday, someone else may stand in.
+- **Every step is one transaction**, and the database checks that it is a
+  valid step. A step is never undone; a workflow may offer a step that goes
+  back.
+- **Administrators can do anything.**
+
+## The definition
+
+A workflow is a set of named **states**, one of them the **start state**.
+
+Each state offers **actions**. An action is defined once and attached to any
+number of states. In a run, an action is a button.
+
+An action has one or more **results**. Without scripts there is one, `ok`.
+For every `(state, action, result)` there is a **next state**, which may be
+the same state (a reflexive step).
+
+An action has:
+
+- **a policy action**, the right a user needs on the run to perform it. These
+  are actions of the access-policy system (`approve`, `submit`, …), shared by
+  workflows that mean the same thing by them. The editor offers the existing
+  ones; administrators add new ones.
+- optionally **an action form**, a form definition of type
+  `workflow-action-form`. It collects the input of the step. Users cannot
+  create instances of it elsewhere.
+- later, **a filter script** (Starlark): whether the action is offered now,
+  for example depending on the attached objects.
+- later, **a result script** (Starlark). It reads the step's data (the run,
+  its main form, its attachments, the action form's input), may change the
+  main form and the other attached objects, with the acting user's rights,
+  and returns the result, which selects the next state. Example: a finance
+  manager approves, the script sees the amount is above a limit and returns
+  `needs-more-approval`, leading to a state that asks for another approval.
+
+A state may name **a hand-over**: a group. When a step leads to that state,
+the user picks someone from the group, and the run and its main form are
+offered to that person, as with any hand-over. (Later: handing over to the
+whole group, where every member gets it in the inbox and the first to take it
+gets it; it then disappears from the others' inboxes, with an icon showing an
+optional, group hand-over.)
+
+A state with no actions is an **end state**. A run that reaches one is
+finished and read only.
+
+### Epsilon actions
+
+An **epsilon action** has one result, changes nothing but the state, and is
+performed automatically. It is how a newer minor version retires a state:
+the state stays, nothing leads to it any more, and an epsilon action takes
+runs still in it to a new state. It is a lazy, delayed conversion of a run
+between versions.
+
+- It runs in its own transaction, whenever the system does anything with the
+  run (opening it, a step, a script), before that.
+- Its target state must not be the source state of another epsilon action,
+  so there are no chains.
+- It is recorded as a step, marked automatic, by the user whose operation
+  triggered it.
+
+### Checks
+
+The editor refuses to publish a definition with:
+
+- no start state, or more than one;
+- a `(state, action, result)` with no next state;
+- an action attached to no state;
+- an epsilon action leading to a state with an epsilon action;
+- in a minor or patch version, a state of an earlier version of the same
+  major missing.
+
+It warns about states nothing leads to (except retired ones with an epsilon
+action).
+
+## Versions
+
+Workflows are versioned `M.m.p` (semver). Published versions are frozen; edits
+go to a draft, and publishing freezes it as a new version.
+
+- A **patch or minor** version (fix, small change) applies to runs already
+  going: a run uses the newest version of its major.
+- A **major** version applies only to runs started from it; older runs keep
+  the newest version of their own major.
+
+When publishing, the editor suggests `M.m.(p+1)`, or `(M+1).0.0` when a state
+of the previous version is missing. Within one major, every state of an
+earlier version still exists (retired ones lead on by an epsilon action), so a
+run is never in a state its version does not know.
+
+## Runs
+
+A run is created in a folder, like any object, and starts at once: step 0, in
+the start state. Its **main form**, a filled form of the workflow's form
+definition, is created with it in the same folder (picking an existing filled
+form may come later). The main form holds the run's data, besides its state.
+
+Other objects are **attached** to the run: filled forms, files, other runs.
+From the run's screen the user opens them, possibly editing them in other
+tabs. An object the user cannot read is shown as attached but cannot be
+opened.
+
+The step number is 0 at the start and grows by one with every step, a
+reflexive or automatic step too.
+
+### A step
+
+1. Perform due epsilon actions (each in its own transaction).
+2. In one transaction: lock the run (`select … for update`); check that the
+   action is offered in the run's **current** state, in the version the run
+   uses, and that the user has its policy action on the run; run the result
+   script (later); write the changes; move the run to the next state; raise the
+   step number; record the step; do the hand-over.
+
+Two users pressing at once is not a special case: one transaction wins, and
+the other is checked against the state the first one left. If that state does
+not offer the action, the step fails. If it does (a reflexive step), it is
+performed: this is how several approvals are collected. Sally approves and
+the run stays in *Waiting for approval*; frank approves, and the result script
+sees two approvals and leads on to *Approved*. So a script trusts only the
+stored data, never what the user saw.
+
+### Parallel work
+
+Parallel branches are not in the model. Run them as separate workflows: for
+example a legal approval form and a financial approval form, related to the
+main form, each with its own workflow. The approval runs are attached to the
+main run, and a step waits until both are finished.
+
+### Hidden fields
+
+A script sets `X_visible` of the main form with the acting user's rights: the
+show/hide call needs write on the filled form (today it is for administrators
+only). Saving a form still never changes `X_visible`: showing a field is a
+deliberate act, not part of filling in.
+
+## Tables
+
+| Table | What it holds |
+|---|---|
+| `objects`, type `workflow-definition` | The workflow and its draft definition (JSON) |
+| `workflow_versions` | Each published version: workflow, `major`, `minor`, `patch`, the frozen definition, when, by whom; unique per workflow and version |
+| `objects`, type `workflow-instance` | The run: name, owner, policy, hand-over, like any object |
+| `workflow_runs` | Run, workflow, major version, current state, step number, main form, finished |
+| `workflow_attachments` | Run, object, attached at step, by whom |
+| `workflow_steps` | Immutable, one per step: run, step number, when, login and acting user, version used, from state, action, result, to state, the action form's input (JSON, if any), automatic or not; unique per run and step. Step 0 records the start |
+
+The action form's input lives in its step row: immutable, related to the run,
+with the step number and the time.
+
+## Later
+
+- Starlark filter and result scripts, in a sandbox: a time limit, no network,
+  only the run's own objects, with the acting user's rights.
+- Hand-over to a whole group.
+- Timers and escalation (steps performed by the system).
+- Picking an existing filled form as a run's main form.
+
+## Order of work
+
+1. Definitions, the editor, checks and versions.
+2. Runs and steps, without scripts.
+3. The run screen: state, actions, attachments, history.
+4. Hand-over to a group.
+5. Starlark.
