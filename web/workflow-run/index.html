@@ -30,6 +30,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:12px;padding:0 1
 .btn:hover{border-color:var(--mag)}
 .btn:disabled{opacity:.45;cursor:default;border-color:var(--line)}
 .btn.pri{background:var(--mag);border-color:transparent;color:#fff}
+.btn.failed:disabled{opacity:1;border:2px solid #c62828;color:#c62828;background:light-dark(#fdecea,#3a1414)}
+.fail{color:light-dark(#b3261e,#ff8a80);font-size:14px;margin:6px 0 0}
 .btn.sm{min-height:28px;padding:2px 9px;font-size:13px}
 :focus-visible{outline:3px solid var(--mag);outline-offset:2px}
 .state{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
@@ -127,8 +129,9 @@ function drawNow(){
   $('#now').innerHTML=`<div class="state"><b>${esc(st(V.state))}</b>${V.finished?'<span class="end">Finished</span>':''}</div>
    ${V.finished?'<p class="hint">Nothing more happens in this run. It is read only.</p>':''}
    ${V.offered_to_me?`<div class="offer"><span>This run is being handed over to ${V.proposed_group?`everyone in ${esc(V.proposed_group)}: the first to take it over gets it`:'you'}. You can act on it without taking it over.</span><button class="btn" data-act="take">Take over</button></div>`:V.proposed_group?`<p class="hint">Offered to everyone in ${esc(V.proposed_group)}; nobody has taken it over yet.</p>`:V.proposed_owner?`<p class="hint">Handed to ${esc(V.proposed_owner)}, who has not taken it over yet.</p>`:''}
-   ${acts.length?`<div class="acts">${acts.map((a,i)=>`<button class="btn${i===0&&a.allowed?' pri':''}" data-step="${esc(a.key)}"${a.allowed?'':` disabled title="You need the right “${esc(RIGHTS[a.right]||a.right)}” on this run"`}>${esc(a.title)}${a.form||asks(a)?'…':''}</button>`).join('')}</div>`:''}
-   ${none?`<p class="hint">You may look, but these steps need the right ${rights}.</p>`:''}`;
+   ${acts.length?`<div class="acts">${acts.map((a,i)=>`<button class="btn${i===0&&a.allowed?' pri':''}${a.error?' failed':''}" data-step="${esc(a.key)}"${a.allowed?'':` disabled title="${a.error?esc(a.error):`You need the right “${esc(RIGHTS[a.right]||a.right)}” on this run`}"`}>${esc(a.title)}${a.form||asks(a)?'…':''}</button>`).join('')}</div>`:''}
+   ${acts.filter(a=>a.error).map(a=>`<p class="fail">“${esc(a.title)}” cannot be done: ${esc(a.error.replace(/^the script of “[^”]*” failed, /,'its script failed, '))}. Whoever maintains the workflow can fix the script and publish it again.</p>`).join('')}
+   ${none&&!acts.some(a=>a.error)?`<p class="hint">You may look, but these steps need the right ${rights}.</p>`:''}`;
 }
 /* The frame stays while nothing about it changes, so what is being typed into
    the form is not lost when a step or an attachment reloads the page. */
@@ -200,7 +203,7 @@ async function doStep(key){
     try{await send()}catch(e){await load();return toast(e.message)}
     return after();
   }
-  openDialog(`<h2>${esc(a.title)}</h2><p class="hint">Leads to “${esc(st(a.to))}”.</p><div id="ask"></div>${a.group?(a.candidates.length?a.to_all?`<p class="hint">It is then offered to everyone in ${esc(a.group)}.</p>`:`<label class="f">Who in ${esc(a.group)} gets it next<select id="who"><option value="">Choose a person…</option>${a.candidates.map(c=>`<option value="${c.id}">${esc(c.name)}${c.owner?' (has it already)':''}</option>`).join('')}</select></label>`:`<p class="derr">${a.may_hand_over?`Nobody in ${esc(a.group)} may take over this run and its form`:'This step hands the run and its form over, and you may not do that; its owner can'}, so you cannot do this step.</p>`):''}`,a.title);
+  openDialog(`<h2>${esc(a.title)}</h2><p class="hint">${a.targets.length>1?`Leads to ${a.targets.map(t=>`“${esc(st(t))}”`).join(' or ')}, as its script decides.`:`Leads to “${esc(st(a.to))}”.`}</p><div id="ask"></div>${a.group?(a.candidates.length?a.to_all?`<p class="hint">It is then offered to everyone in ${esc(a.group)}.</p>`:`<label class="f">Who in ${esc(a.group)} gets it next${a.targets.length>1?` if it goes to “${esc(st(a.to))}”`:''}<select id="who"><option value="">Choose a person…</option>${a.candidates.map(c=>`<option value="${c.id}">${esc(c.name)}${c.owner?' (has it already)':''}</option>`).join('')}</select></label>`:`<p class="derr">${a.may_hand_over?`Nobody in ${esc(a.group)} may take over this run and its form`:'This step hands the run and its form over, and you may not do that; its owner can'}, so you cannot do this step.</p>`):''}`,a.title);
   if(a.group&&!a.candidates.length)$('#dok').disabled=true;
   let F=null;
   const go=async()=>{

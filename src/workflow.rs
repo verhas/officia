@@ -42,6 +42,15 @@ pub struct Definition {
     /// Only in a published version: its action forms, as they were then.
     #[serde(default)]
     pub forms: HashMap<Uuid, Value>,
+    /// Only in a published version: its scripts, as they were then.
+    #[serde(default)]
+    pub scripts: HashMap<Uuid, FrozenScript>,
+}
+
+/// A script as a version holds it; its name is there for people.
+#[derive(Debug, Deserialize)]
+pub struct FrozenScript {
+    pub source: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,7 +83,7 @@ pub struct Action {
     pub form: Option<Uuid>,
     /// The script that decides when it is offered and what its result is.
     #[serde(default)]
-    script: Option<Uuid>,
+    pub script: Option<Uuid>,
     /// The states that offer this action.
     #[serde(default)]
     states: Vec<String>,
@@ -101,6 +110,19 @@ impl Action {
     /// The result of a step while there are no scripts to choose one.
     pub fn first_result(&self) -> &str {
         self.results.first().map_or("ok", |r| r.key.as_str())
+    }
+
+    /// Whether `key` is one of its results.
+    pub fn has_result(&self, key: &str) -> bool {
+        self.results.iter().any(|r| r.key == key)
+    }
+
+    /// The keys of its results, the first being the default.
+    pub fn result_keys(&self) -> Vec<&str> {
+        match self.results.as_slice() {
+            [] => vec!["ok"],
+            all => all.iter().map(|r| r.key.as_str()).collect(),
+        }
     }
 }
 
@@ -134,6 +156,20 @@ impl Definition {
 
     pub fn state_title(&self, key: &str) -> String {
         self.state(key).map_or(key, |s| &s.title).to_string()
+    }
+
+    /// The states a step of `action` from `state` can lead to, in the order
+    /// of its results, each once.
+    pub fn targets(&self, state: &str, a: &Action) -> Vec<&str> {
+        let mut out = Vec::new();
+        for r in a.result_keys() {
+            if let Some(to) = self.next(state, &a.key, r)
+                && !out.contains(&to)
+            {
+                out.push(to);
+            }
+        }
+        out
     }
 
     /// The group a step into this state hands the run over to.
@@ -407,15 +443,35 @@ fn check_script(a: &Action, k: &Known, f: &mut Findings) {
             act,
         );
     }
-    // Goes when scripts run.
-    f.warn(
-        format!(
-            "The script of “{}” is stored, but scripts do not run yet.",
-            a.title
-        ),
-        None,
-        act,
-    );
+}
+
+/// The person who gets the run next is chosen before the step, when its
+/// result is not known yet, so one step can hand over to a chosen person in
+/// one way only.
+fn check_person_handover(d: &Definition, a: &Action, f: &mut Findings) {
+    for state in &a.states {
+        let picks: Vec<&str> = d
+            .targets(state, a)
+            .into_iter()
+            .filter(|to| d.handover(to).is_some_and(|h| !h.all))
+            .collect();
+        if picks.len() > 1 {
+            let names: Vec<String> = picks
+                .iter()
+                .map(|s| format!("“{}”", d.state_title(s)))
+                .collect();
+            f.error(
+                format!(
+                    "“{}” in “{}” can lead to {}, which each hand the run over to a person chosen in the step; only one of its results may do that.",
+                    a.title,
+                    d.state_title(state),
+                    names.join(" and ")
+                ),
+                None,
+                Some(a.key.as_str()),
+            );
+        }
+    }
 }
 
 /// The rules of `docs/workflow.md`, except those about versions.
@@ -518,6 +574,7 @@ fn check(d: &Definition, k: &Known) -> Findings {
             }
         } else {
             check_script(a, k, &mut f);
+            check_person_handover(d, a, &mut f);
             match a.right.as_deref().map(|r| (r, k.rights.get(r))) {
                 None => f.error(
                     format!("“{}” does not say which right it needs.", a.title),
@@ -1129,7 +1186,7 @@ mod tests {
         let f = check(&parse(v).unwrap(), k);
         let text = |p: Vec<Problem>| -> Vec<String> {
             let all = p.into_iter().map(|p| p.message);
-            all.filter(|m| !m.ends_with("do not run yet.")).collect()
+            all.collect()
         };
         (text(f.errors), text(f.warnings))
     }

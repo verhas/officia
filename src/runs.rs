@@ -14,6 +14,7 @@ use crate::{
     access::{self, Actor, READ, WRITE, has, need},
     error::{AppError, AppResult},
     owners,
+    script::{self, Function},
     tree::{self, object_rights},
     workflow::{self, Action, Definition, Version},
 };
@@ -375,6 +376,186 @@ pub async fn form_locked(db: &PgPool, who: &Actor, form: Uuid) -> AppResult<bool
     }
 }
 
+/// What a script sees as `run`: the run as the user may see it. Its main
+/// form is `None` when the user may not read it, and only the attachments
+/// the user may read are there.
+async fn script_view(db: &PgPool, who: &Actor, run: &Run) -> AppResult<Value> {
+    let name: String = sqlx::query_scalar("select name from objects where id = $1")
+        .bind(run.id)
+        .fetch_one(db)
+        .await?;
+    let form: Option<Value> = if has(&rights_or_none(db, who, run.main_form).await?, READ) {
+        sqlx::query_scalar("select form_data from objects where id = $1")
+            .bind(run.main_form)
+            .fetch_one(db)
+            .await?
+    } else {
+        None
+    };
+    let history: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('step', step, 'at', to_char(at at time zone 'UTC',          'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), 'by', by_name, 'from_state', from_state,          'action', action, 'result', result, 'to_state', to_state, 'input', input,          'automatic', automatic) from workflow_steps where run_id = $1 order by step",
+    )
+    .bind(run.id)
+    .fetch_all(db)
+    .await?;
+    type Row = (Uuid, String, String, Option<Value>, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "select o.id, o.name, o.type, o.form_data, o.text_content from workflow_attachments a \
+         join objects o on o.id = a.object_id where a.run_id = $1 order by a.at",
+    )
+    .bind(run.id)
+    .fetch_all(db)
+    .await?;
+    let mut attachments = Vec::new();
+    for (id, name, ty, data, text) in rows {
+        if has(&rights_or_none(db, who, id).await?, READ) {
+            let data = data.or(text.map(Value::String));
+            attachments.push(json!({"id": id, "name": name, "type": ty, "data": data}));
+        }
+    }
+    let user: Option<String> = match who.user_id {
+        Some(id) => {
+            sqlx::query_scalar("select username from users where id = $1")
+                .bind(id)
+                .fetch_optional(db)
+                .await?
+        }
+        None => None,
+    };
+    let groups: Vec<String> = sqlx::query_scalar(
+        "select name from principals where id = any($1) and kind <> 'user' order by name",
+    )
+    .bind(who.p().unwrap_or_default())
+    .fetch_all(db)
+    .await?;
+    Ok(json!({
+        "id": run.id,
+        "name": name,
+        "state": run.state,
+        "step": run.step,
+        "version": run.version.to_string(),
+        "form": form,
+        "history": history,
+        "attachments": attachments,
+        "user": {"name": user.unwrap_or_else(|| "system".into()), "groups": groups},
+    }))
+}
+
+/// Calls a function of the script of an action, as its version holds it;
+/// `None` when the action has no script.
+async fn call_script(
+    run: &Run,
+    a: &Action,
+    f: Function,
+    view: &Value,
+    input: Option<Value>,
+) -> AppResult<Option<Result<script::Called, String>>> {
+    let Some(id) = a.script else { return Ok(None) };
+    let s = run.def.scripts.get(&id).ok_or_else(|| {
+        AppError::Conflict(format!(
+            "version {} of the workflow has no copy of the script of “{}”; publish it again",
+            run.version, a.title
+        ))
+    })?;
+    let called = script::call(s.source.clone(), f, view.clone(), input).await?;
+    Ok(Some(called.map_err(|e| {
+        format!("the script of “{}” failed, {e}", a.title)
+    })))
+}
+
+/// Whether the script of an action offers it now: `Err` says why it
+/// cannot tell.
+async fn script_offers(run: &Run, a: &Action, view: &Value) -> AppResult<Result<bool, String>> {
+    Ok(
+        match call_script(run, a, Function::Offered, view, None).await? {
+            None => Ok(true),
+            Some(Ok(c)) => Ok(c.returned.and_then(|v| v.as_bool()).unwrap_or(true)),
+            Some(Err(e)) => Err(e),
+        },
+    )
+}
+
+/// The changes a script made to the main form, field by field: a field set
+/// to `None` was removed. Fields the main form does not have are refused.
+fn form_changes(
+    a: &Action,
+    schema: Option<&Value>,
+    before: &Value,
+    after: &Value,
+) -> AppResult<Vec<(String, Option<Value>)>> {
+    let empty = serde_json::Map::new();
+    let (old, new) = (
+        before.as_object().unwrap_or(&empty),
+        after.as_object().unwrap_or(&empty),
+    );
+    let mut out = Vec::new();
+    for (k, v) in new {
+        if old.get(k) != Some(v) {
+            out.push((k.clone(), Some(v.clone())));
+        }
+    }
+    for k in old.keys().filter(|k| !new.contains_key(*k)) {
+        out.push((k.clone(), None));
+    }
+    if let Some(props) = schema.and_then(|s| s["properties"].as_object())
+        && let Some((k, _)) = out.iter().find(|(k, _)| !props.contains_key(k))
+    {
+        return Err(AppError::Conflict(format!(
+            "the script of “{}” sets “{k}”, which the main form does not have",
+            a.title
+        )));
+    }
+    Ok(out)
+}
+
+/// Writes what a script changed into the main form, onto the form as it is
+/// now. Changed fields that track who filled them are signed.
+async fn apply_form_changes(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    form: Uuid,
+    schema: Option<&Value>,
+    changes: Vec<(String, Option<Value>)>,
+    signature: &str,
+) -> AppResult<()> {
+    let now: Option<Value> =
+        sqlx::query_scalar("select form_data from objects where id = $1 for update")
+            .bind(form)
+            .fetch_one(&mut **tx)
+            .await?;
+    let mut data = match now {
+        Some(Value::Object(o)) => o,
+        _ => serde_json::Map::new(),
+    };
+    let props = schema.and_then(|s| s["properties"].as_object());
+    for (k, v) in changes {
+        let by = format!("{k}_filled_by");
+        if props.is_some_and(|p| p.contains_key(&by)) && !k.ends_with("_visible") {
+            data.insert(by, Value::String(signature.to_string()));
+        }
+        match v {
+            Some(v) => data.insert(k, v),
+            None => data.remove(&k),
+        };
+    }
+    sqlx::query("update objects set form_data = $2, updated_at = now() where id = $1")
+        .bind(form)
+        .bind(Value::Object(data))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn main_form_schema(db: &PgPool, form: Uuid) -> AppResult<Option<Value>> {
+    Ok(sqlx::query_scalar(
+        "select d.form_data from objects o join objects d on d.id = o.form_schema \
+         where o.id = $1",
+    )
+    .bind(form)
+    .fetch_optional(db)
+    .await?
+    .flatten())
+}
+
 /// Checks what was filled in for a step: the fields of the form, and nothing
 /// missing that the form requires. Signs tracked fields.
 fn clean_input(form: &Value, input: Option<Value>, signature: &str) -> AppResult<Value> {
@@ -444,12 +625,54 @@ pub async fn step(
             }
             None => None,
         };
-        // Scripts will choose the result.
-        let result = a.first_result();
+        // The script says whether the action is offered, and its result.
+        let mut result = a.first_result().to_string();
+        let mut changes = Vec::new();
+        let schema = main_form_schema(db, run.main_form).await?;
+        if a.script.is_some() {
+            let view = script_view(db, who, &run).await?;
+            match script_offers(&run, a, &view).await? {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(AppError::Conflict(format!(
+                        "“{}” is not offered now",
+                        a.title
+                    )));
+                }
+                Err(e) => return Err(AppError::Conflict(e)),
+            }
+            let called = call_script(&run, a, Function::Result, &view, input.clone())
+                .await?
+                .unwrap_or_else(|| Err("it is missing".into()))
+                .map_err(AppError::Conflict)?;
+            if let Some(Value::String(r)) = called.returned {
+                if !a.has_result(&r) {
+                    return Err(AppError::Conflict(format!(
+                        "the script of “{}” chose the result “{r}”, which the action does not have",
+                        a.title
+                    )));
+                }
+                result = r;
+            }
+            changes = form_changes(a, schema.as_ref(), &view["form"], &called.form)?;
+            if !changes.is_empty() {
+                let r = rights_or_none(db, who, run.main_form).await?;
+                need(
+                    &r,
+                    WRITE,
+                    &format!("change the main form, as “{}” does", a.title),
+                )?;
+            }
+        }
+        let result = result.as_str();
         let to = run
             .def
             .next(&run.state, &a.key, result)
             .ok_or_else(|| AppError::Conflict("this step leads nowhere".into()))?;
+        // The person was chosen before the result was known: it counts only
+        // when the result leads where a person is chosen.
+        let several = run.def.targets(&run.state, a).len() > 1;
+        let hand_to = hand_to.filter(|_| !several || run.def.handover(to).is_some_and(|h| !h.all));
 
         let mut next = Next::Stays;
         match (run.def.handover(to), hand_to) {
@@ -515,6 +738,9 @@ pub async fn step(
         if !advance(&mut tx, who, &by, &run, new).await? {
             tx.rollback().await?;
             continue;
+        }
+        if !changes.is_empty() {
+            apply_form_changes(&mut tx, run.main_form, schema.as_ref(), changes, &by).await?;
         }
         for object in [run.id, run.main_form] {
             match &next {
@@ -592,7 +818,12 @@ pub struct Offer {
     pub allowed: bool,
     /// The form to fill in for it.
     pub form: Option<Value>,
+    /// Why it cannot be done: its script failed.
+    pub error: Option<String>,
+    /// Where it leads; when it hands over to a chosen person, that state.
     pub to: String,
+    /// Every state it can lead to, as its script chooses.
+    pub targets: Vec<String>,
     /// When the step hands the run over: to whom it can.
     pub group: Option<String>,
     /// It goes to the whole group, so nobody is picked.
@@ -707,14 +938,33 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
     let form_rights = rights_or_none(db, who, run.main_form).await?;
     let may_hand_over = has(&rights, owners::HAND_OVER) && has(&form_rights, owners::HAND_OVER);
     let mut actions = Vec::new();
+    let mut seen = None;
     for a in run.offered().filter(|a| !a.epsilon) {
         let right = a.right.clone().unwrap_or_else(|| WRITE.into());
-        let allowed = has(&rights, &right);
-        let to = run
+        let mut error = None;
+        if a.script.is_some() {
+            if seen.is_none() {
+                seen = Some(script_view(db, who, &run).await?);
+            }
+            match script_offers(&run, a, seen.as_ref().unwrap_or(&Value::Null)).await? {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => error = Some(e),
+            }
+        }
+        let allowed = has(&rights, &right) && error.is_none();
+        let targets: Vec<String> = run
             .def
-            .next(&run.state, &a.key, a.first_result())
-            .unwrap_or_default()
-            .to_string();
+            .targets(&run.state, a)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let to = targets
+            .iter()
+            .find(|t| run.def.handover(t).is_some_and(|h| !h.all))
+            .or(targets.first())
+            .cloned()
+            .unwrap_or_default();
         // See `step`: staying in a state does not offer the run anew.
         let handover = run
             .def
@@ -727,6 +977,8 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
             allowed,
             right,
             form: if allowed { action_form(&run, a)? } else { None },
+            error,
+            targets,
             candidates: match group {
                 Some(g) => {
                     let mut c = candidates(db, &run, g).await?;

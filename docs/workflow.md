@@ -228,9 +228,8 @@ with the step number and the time.
 
 ## Scripts
 
-Built: the script objects, their editor and checks, the copies made by
-publishing, the right to publish, and the lock on the main form. **Scripts do
-not run yet**: every action is offered, and a step takes the first result.
+Built. Import and export from files, and a directory linked to a folder, come
+next; see `docs/import-export.md`.
 
 A script is an object of type `workflow-script`, written in Starlark. Like any
 object it has folders, an access policy, an owner and a history. An action of
@@ -259,6 +258,44 @@ change it.
 
 Scripts do not load other scripts for now.
 
+### Running
+
+A script **runs as the user** who looks at the run or does the step, so it
+sees what that user may see. Its `run` has:
+
+| Attribute | What it is |
+|---|---|
+| `id`, `name`, `state`, `step`, `version` | The run |
+| `form` | The main form as a dictionary; `None` when the user may not read it |
+| `history` | The steps, each with `step`, `at`, `by`, `from_state`, `action`, `result`, `to_state`, `input`, `automatic` |
+| `attachments` | Those the user may read: `id`, `name`, `type`, `data` (a filled form, or a text) |
+| `user` | `name` and `groups` (the groups and roles of the user) |
+
+`input` is what was filled in for the step, `None` without an action form.
+
+- **`offered`** runs whenever the run's screen is shown and before a step. When
+  it returns false the action is not shown, and a step of it is refused. When
+  it fails the action is shown, disabled and red, with the error as the
+  reason. Without `offered` the action is always offered. Its changes to
+  `run.form` are dropped.
+- **`result`** runs when the step is done, after the action form was checked.
+  It returns the key of a result; without `result` the step takes the first.
+  It may change `run.form`: the changes are written into the main form in the
+  step's transaction, onto the form as it is then, and they need write on the
+  main form. A field the main form does not have is refused; a changed field
+  with `X_filled_by` is signed by the user. Setting `X_visible` shows or hides
+  a field. If it fails, or returns a result the action does not have, the step
+  fails and nothing changes.
+- **Limits** of one call: 3 seconds, a million loop rounds and calls, 64 MiB of
+  Starlark memory and 200 nested calls. Each call runs on a thread of its own.
+  These stop mistakes, not an attacker: whoever may publish a workflow is
+  trusted not to write a script that eats the server's memory.
+
+Who gets the run next is chosen before the step, when the result is not known
+yet. So the states one action leads to, from one state, may include at most
+one that hands the run over to a chosen person; the check refuses more. The
+chosen person counts only when the result leads to that state.
+
 An action names its script in the draft as `"script": "<id>"`. A published
 version holds the copies: `"scripts": {id: {name, source}}` and
 `"forms": {id: schema}`. They are left out of what a run's screen gets, as not
@@ -272,8 +309,8 @@ How scripts and the other definitions come from and go to files is drafted in
 
 ## Later
 
-- Starlark filter and result scripts, in a sandbox: a time limit, no network,
-  only the run's own objects, with the acting user's rights.
+- Scripts that change attached objects, not only the main form.
+- Shared script libraries through `load`.
 - Timers and escalation (steps performed by the system).
 - Picking an existing filled form as a run's main form.
 
@@ -283,4 +320,4 @@ How scripts and the other definitions come from and go to files is drafted in
 2. Runs and steps, without scripts.
 3. The run screen: state, actions, attachments, history.
 4. Hand-over to a group.
-5. Starlark.
+5. Starlark scripts: stored and frozen, then running.

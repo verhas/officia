@@ -2949,9 +2949,55 @@ mod tests {
             .await
             .unwrap();
         assert!(!runs::form_locked(&db, &sally, form).await.unwrap());
+
+        // The version the run follows now does not offer approving.
+        let offers = async |who| {
+            let r = runs::view(&db, who, run).await.unwrap();
+            r.actions.into_iter().find(|a| a.key == "approve")
+        };
+        assert!(offers(&smaug).await.is_none());
+        match runs::step(&db, &smaug, run, "approve", None, None).await {
+            Err(AppError::Conflict(m)) => assert!(m.contains("not offered"), "{m}"),
+            r => panic!("{r:?}"),
+        }
+        let publish = async |text: &str, v: &str| {
+            set_content(&db, &admin, script, json!(text)).await.unwrap();
+            workflow::publish(&db, &admin, wf, v).await.unwrap();
+        };
+        // A script that fails shows the action, which cannot be done.
+        publish("def offered(run):\n    return run.form['nope']\n", "1.2.0").await;
+        let a = offers(&smaug).await.unwrap();
+        assert!(
+            !a.allowed && a.error.as_ref().unwrap().contains("line 2"),
+            "{a:?}"
+        );
+        assert!(
+            runs::step(&db, &smaug, run, "approve", None, None)
+                .await
+                .is_err()
+        );
+        // One that offers it to smaug only, chooses a result that does not
+        // exist, and then one that does and changes the main form.
+        let s = "def offered(run):\n    return run.user.name == 'smaug'\n\n\
+                 def result(run, input):\n    run.form['amount'] = run.form['amount'] * 2\n    \
+                 return 'RESULT'\n";
+        publish(&s.replace("RESULT", "nope"), "1.3.0").await;
+        assert!(offers(&sally).await.is_none() && offers(&smaug).await.unwrap().allowed);
+        match runs::step(&db, &smaug, run, "approve", None, None).await {
+            Err(AppError::Conflict(m)) => assert!(m.contains("“nope”"), "{m}"),
+            r => panic!("{r:?}"),
+        }
+        publish(&s.replace("RESULT", "ok"), "1.4.0").await;
         runs::step(&db, &smaug, run, "approve", None, None)
             .await
             .unwrap();
+        let amount: serde_json::Value =
+            sqlx::query_scalar("select form_data->'amount' from objects where id = $1")
+                .bind(form)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(amount, json!(10));
         assert!(runs::form_locked(&db, &sally, form).await.unwrap());
         for who in [&sally, &admin] {
             assert!(matches!(

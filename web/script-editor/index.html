@@ -61,7 +61,8 @@ code{font:13px "Red Hat Mono",monospace;background:var(--sunk);border-radius:4px
       <p><code>offered(run)</code> returns whether the action is offered now.</p>
       <p><code>result(run, input)</code> returns the key of the result of the step. <code>input</code> is what was filled in for it.</p>
       <p class="hint">Write one or both. The language is <a href="https://github.com/bazelbuild/starlark/blob/master/spec.md" target="_blank" rel="noopener" style="color:var(--mag)">Starlark</a>, which looks like Python.</p>
-      <p class="hint">Scripts are stored and checked, but they do not run yet.</p>
+      <p><code>run</code> has <code>state</code>, <code>step</code>, <code>name</code>, <code>version</code>, <code>form</code> (the main form as a dictionary; <code>result</code> may change it), <code>history</code> (the steps, each with <code>action</code>, <code>result</code>, <code>by</code>, <code>at</code>, <code>input</code>…), <code>attachments</code> (those the user may read: <code>name</code>, <code>type</code>, <code>data</code>) and <code>user</code> (<code>name</code>, <code>groups</code>).</p>
+      <p class="hint">A script runs as the user who acts: it sees what they may see. It may run for 3 seconds at most.</p>
       <p class="hint">A published workflow keeps its own copy. After a change here, publish the workflow again to use it.</p>
       <p class="hint" id="keys">Tab indents; press Escape first to leave the text with Tab.</p></section>
   </aside>

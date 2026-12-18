@@ -1,8 +1,9 @@
-//! Workflow scripts: what is checked before they run.
+//! Workflow scripts: checking them, and running them.
 //!
 //! A script is Starlark code with one or both of the functions `offered(run)`
 //! and `result(run, input)`. Checking parses it and looks for names that do
-//! not exist. It never runs any of it. See `docs/workflow.md`.
+//! not exist, without running any of it. Running calls one of the functions
+//! with limits on time, steps and memory. See `docs/workflow.md`.
 
 use std::collections::HashSet;
 
@@ -10,11 +11,13 @@ use serde::Serialize;
 use starlark::{
     analysis::AstModuleLint,
     codemap::{CodeMap, FileSpan, Span},
-    environment::Globals,
+    environment::{Globals, Module},
+    eval::Evaluator,
     syntax::{
         AstModule, Dialect,
         ast::{ParameterP, StmtP},
     },
+    values::{Heap, Value as Sv, structs::AllocStruct},
 };
 
 use crate::error::{AppError, AppResult};
@@ -26,6 +29,13 @@ pub const MAX_SIZE: usize = 64 * 1024;
 /// The parser recurses into nested code. A stack this big holds the deepest
 /// nesting that fits into [`MAX_SIZE`]; memory is used only as it is touched.
 const STACK: usize = 1024 * 1024 * 1024;
+
+/// Limits of one call: loop rounds and function calls, the Starlark heap,
+/// time, and how deep calls nest.
+const MAX_TICKS: u64 = 1_000_000;
+const MAX_HEAP: usize = 64 * 1024 * 1024;
+const MAX_TIME: std::time::Duration = std::time::Duration::from_secs(3);
+const MAX_DEPTH: usize = 200;
 
 /// The language: standard Starlark with f-strings, without `load`.
 fn dialect() -> Dialect {
@@ -153,9 +163,243 @@ fn check_now(source: String) -> Checked {
     c
 }
 
+/// The two functions a script may have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Function {
+    Offered,
+    Result,
+}
+
+impl Function {
+    fn name(self) -> &'static str {
+        match self {
+            Function::Offered => "offered",
+            Function::Result => "result",
+        }
+    }
+}
+
+/// What a call left behind.
+#[derive(Debug)]
+pub struct Called {
+    /// What the function returned; `None` when the script does not have it.
+    pub returned: Option<serde_json::Value>,
+    /// `run.form` after the call, as the function may have changed it.
+    pub form: serde_json::Value,
+}
+
+/// Calls a function of a script. `run` is a JSON object: its members are
+/// attributes of `run`, and the members `history`, `attachments` and `user`
+/// are made attributes too, one level deep; everything else, the forms
+/// above all, are dictionaries. `input` is given to `result` only. An `Err`
+/// is the script's failure, said for the people using the workflow.
+pub async fn call(
+    source: String,
+    function: Function,
+    run: serde_json::Value,
+    input: Option<serde_json::Value>,
+) -> AppResult<Result<Called, String>> {
+    let failed = |e: String| AppError::Internal(anyhow::anyhow!("cannot run a script: {e}"));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("script-run".into())
+        .stack_size(STACK)
+        .spawn(move || tx.send(call_now(source, function, run, input)))
+        .map_err(|e| failed(e.to_string()))?;
+    rx.await.map_err(|e| failed(e.to_string()))
+}
+
+/// Where in the script an error happened, and what it is.
+fn describe(e: starlark::Error) -> String {
+    let at = e.span().cloned().or_else(|| {
+        let frames = &e.call_stack().frames;
+        frames.iter().rev().find_map(|f| f.location.clone())
+    });
+    let what = e.without_diagnostic().to_string();
+    let what = what.trim().trim_end_matches('.');
+    if what.contains("ticks has been exceeded") {
+        return format!("it ran too long: more than {MAX_TICKS} loop rounds and calls");
+    }
+    if what.contains("Heap memory limit") {
+        return format!("it used more than {} MiB of memory", MAX_HEAP / 1024 / 1024);
+    }
+    match at {
+        Some(at) => format!("line {}: {what}", at.resolve_span().begin.line + 1),
+        None => what.to_string(),
+    }
+}
+
+/// A JSON object as a struct, its members by name.
+fn to_struct<'v>(heap: Heap<'v>, o: &serde_json::Map<String, serde_json::Value>) -> Sv<'v> {
+    let fields: Vec<(&str, Sv<'v>)> = o.iter().map(|(k, v)| (k.as_str(), heap.alloc(v))).collect();
+    heap.alloc(AllocStruct(fields))
+}
+
+/// `run` as the script sees it, see [`call`].
+fn run_value<'v>(heap: Heap<'v>, run: &serde_json::Value) -> (Sv<'v>, Option<Sv<'v>>) {
+    use serde_json::Value;
+    let empty = serde_json::Map::new();
+    let o = run.as_object().unwrap_or(&empty);
+    let mut form = None;
+    let fields: Vec<(&str, Sv<'v>)> = o
+        .iter()
+        .map(|(k, v)| {
+            let sv = match (k.as_str(), v) {
+                ("history" | "attachments", Value::Array(all)) => {
+                    let items: Vec<Sv<'v>> = all
+                        .iter()
+                        .map(|x| match x {
+                            Value::Object(x) => to_struct(heap, x),
+                            x => heap.alloc(x),
+                        })
+                        .collect();
+                    heap.alloc(items)
+                }
+                ("user", Value::Object(u)) => to_struct(heap, u),
+                ("form", v) => {
+                    let f = heap.alloc(v);
+                    form = Some(f);
+                    f
+                }
+                (_, v) => heap.alloc(v),
+            };
+            (k.as_str(), sv)
+        })
+        .collect();
+    (heap.alloc(AllocStruct(fields)), form)
+}
+
+fn call_now(
+    source: String,
+    function: Function,
+    run: serde_json::Value,
+    input: Option<serde_json::Value>,
+) -> Result<Called, String> {
+    let ast = AstModule::parse("script", source, &dialect()).map_err(describe)?;
+    let globals = Globals::standard();
+    let started = std::time::Instant::now();
+    Module::with_temp_heap(|module| {
+        let mut eval = Evaluator::new(&module);
+        let limit = |e: anyhow::Error| e.to_string();
+        eval.set_max_tick_count(MAX_TICKS).map_err(limit)?;
+        eval.set_max_heap_size(MAX_HEAP).map_err(limit)?;
+        eval.set_max_callstack_size(MAX_DEPTH).map_err(limit)?;
+        eval.set_check_cancelled(Box::new(move || started.elapsed() > MAX_TIME));
+        // Stopped by the clock: where it was, and why.
+        let too_long = |m: String| {
+            if started.elapsed() <= MAX_TIME {
+                return m;
+            }
+            let at = m.split_once(": ").map_or("", |(at, _)| at);
+            let why = format!("it ran for more than {} seconds", MAX_TIME.as_secs());
+            if at.starts_with("line ") {
+                format!("{at}: {why}")
+            } else {
+                why
+            }
+        };
+        eval.eval_module(ast, &globals)
+            .map_err(|e| too_long(describe(e)))?;
+        let heap = module.heap();
+        let (run_v, form) = run_value(heap, &run);
+        let form_json = |f: Option<Sv>| -> Result<serde_json::Value, String> {
+            f.map_or(Ok(serde_json::Value::Null), |f| {
+                f.to_json_value()
+                    .map_err(|e| format!("run.form cannot be stored any more: {e}"))
+            })
+        };
+        let Some(f) = module.get(function.name()) else {
+            return Ok(Called {
+                returned: None,
+                form: form_json(form)?,
+            });
+        };
+        let mut args = vec![run_v];
+        if function == Function::Result {
+            args.push(heap.alloc(input.unwrap_or(serde_json::Value::Null)));
+        }
+        let out = eval
+            .eval_function(f, &args, &[])
+            .map_err(|e| too_long(describe(e)))?;
+        let returned = match function {
+            Function::Offered => out
+                .unpack_bool()
+                .map(serde_json::Value::Bool)
+                .ok_or_else(|| format!("offered returned {}, not True or False", out.get_type()))?,
+            Function::Result => out
+                .unpack_str()
+                .map(|s| serde_json::Value::String(s.into()))
+                .ok_or_else(|| {
+                    format!(
+                        "result returned {}, not the key of a result",
+                        out.get_type()
+                    )
+                })?,
+        };
+        Ok(Called {
+            returned: Some(returned),
+            form: form_json(form)?,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    async fn run(s: &str, f: Function, input: serde_json::Value) -> Result<Called, String> {
+        let r = json!({"state": "waiting", "step": 2, "form": {"amount": 1500},
+            "history": [{"action": "submit", "by": "sally"}], "user": {"name": "smaug", "groups": ["Managers"]}});
+        call(s.into(), f, r, Some(input)).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn scripts_see_the_run_and_change_its_form() {
+        let s = "def offered(run):\n    return run.user.name == 'smaug' and run.history[0].by == 'sally'\n\n\
+                 def result(run, input):\n    run.form['note'] = 'checked'\n    \
+                 return 'big' if run.form['amount'] > input['limit'] else 'ok'\n";
+        let o = run(s, Function::Offered, json!(null)).await.unwrap();
+        assert_eq!(o.returned, Some(json!(true)));
+        let r = run(s, Function::Result, json!({"limit": 1000}))
+            .await
+            .unwrap();
+        assert_eq!(r.returned, Some(json!("big")));
+        assert_eq!(r.form, json!({"amount": 1500, "note": "checked"}));
+        let r = run(
+            "def result(run, i):\n    return 'x'",
+            Function::Offered,
+            json!(null),
+        );
+        assert!(r.await.unwrap().returned.is_none());
+    }
+
+    #[tokio::test]
+    async fn failures_say_where() {
+        for (s, want) in [
+            ("def offered(run):\n    return 1", "offered returned int"),
+            (
+                "def offered(run):\n    x = run.form['nope']\n    return True",
+                "line 2: ",
+            ),
+            ("def offered(run):\n    return 1 // 0", "line 2: "),
+            (
+                "def offered(run):\n    for i in range(100000000):\n        pass\n    return True",
+                "it ran too long",
+            ),
+            (
+                "def f(n):\n    return f(n + 1)\ndef offered(run):\n    return f(0)",
+                "line 2",
+            ),
+            (
+                "def offered(run):\n    x = []\n    for i in range(9999999):\n        x.append([i, i, i, i])\n    return True",
+                "it used more",
+            ),
+        ] {
+            let e = run(s, Function::Offered, json!(null)).await.unwrap_err();
+            assert!(e.starts_with(want), "{s:?}: {e}");
+        }
+    }
 
     async fn messages(s: &str) -> Vec<String> {
         let c = check(s.into()).await.unwrap();
