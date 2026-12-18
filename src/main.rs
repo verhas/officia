@@ -7,6 +7,7 @@ mod audit;
 mod config;
 mod dev;
 mod error;
+mod exchange;
 mod groups;
 mod owners;
 mod runs;

@@ -260,6 +260,9 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `POST /api/objects/{id}/workflow/publish` | Freeze the stored draft as a version: `{"version": "1.0.1"}`, with copies of its scripts and action forms; needs publish |
 | `GET /api/objects/{id}/workflow/versions/{version}` | A published definition |
 | `PUT /api/nodes/{id}/types` | The types a folder offers, in order: `{"types": [...], "only": true, "recursive": false}`; needs change-policy |
+| `POST /api/nodes/{id}/export` | The definitions in a folder and below as a ZIP, see `docs/import-export.md` |
+| `POST /api/nodes/{id}/import/preview` | What importing a ZIP (or JSON `{"files": [{"path", "text"}]}`) would do; changes nothing |
+| `POST /api/nodes/{id}/import` | Import it; needs the right import on the folder; nothing is applied if any item has a problem |
 | `POST /api/scripts/check` | What is wrong in a script: `{"source": "..."}`; nothing is run |
 | `GET /api/objects/{id}/locked` | Whether a filled form belongs to a finished run, so it does not change |
 | `GET /api/workflows` | The published workflows the user can start |

@@ -116,7 +116,9 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
     // Checking a draft changes nothing; the editor does it while one types.
     if matches!(
         route.as_str(),
-        "/api/objects/{id}/workflow/check" | "/api/scripts/check"
+        "/api/objects/{id}/workflow/check"
+            | "/api/scripts/check"
+            | "/api/nodes/{id}/import/preview"
     ) {
         return next.run(req).await;
     }

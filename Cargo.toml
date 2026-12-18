@@ -24,6 +24,7 @@ tower-http = { version = "0.7.1", features = ["fs", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Password hashing is slow unoptimized; every start and test seeds users.
 [profile.dev.package.argon2]

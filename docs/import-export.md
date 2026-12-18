@@ -1,6 +1,7 @@
 # Import and export of definitions
 
-Agreed on 2026-12-16. Nothing of this is built.
+Agreed on 2026-12-16. Export and import are built (`src/exchange.rs`); the
+linked directory is not yet.
 
 Scripts get into Officia in three ways:
 
@@ -57,6 +58,39 @@ Workflows/
 - An object whose file is missing is reported, never deleted.
 - It changes drafts only. Publishing stays a separate act with its own right,
   so importing a file never puts code in effect.
+
+## As built
+
+- **Export**: *Export definitions* on a folder, `POST /api/nodes/{id}/export`,
+  gives a ZIP of the folder and the folders inside, with what the user may
+  read. Files end in `.star` (scripts), `.workflow.json` (the workflow's
+  draft), `.form.json` and `.action-form.json`. An object placed in several
+  of the folders is written once. Every directory has a `_folder.json` with
+  its id, name and policy.
+- **Import**: *Import definitions…* on a folder takes a ZIP or a directory
+  (the browser sends its files). It needs the right **Import** on that
+  folder, a built-in right that administrators got wherever they may change
+  the policy. `POST /api/nodes/{id}/import/preview` runs the whole import in
+  a transaction and rolls it back, so the preview is exactly what the import
+  does; `POST /api/nodes/{id}/import` commits it, unless any item has a
+  problem.
+- A directory that only wraps everything, as when a folder is zipped with its
+  name, is left out.
+- **Folders** are found by the id in `_folder.json` inside the folder imported
+  into, else by name, else made, with the named policy. An existing folder is
+  renamed to match, but keeps its place and its policy.
+- **Objects** are found by id, anywhere. Content, name and policy follow the
+  files; content and name need write, a new policy needs change-policy. An
+  object not yet in its folder is moved there from elsewhere in the imported
+  folder, or else placed there too. Folders that take only some types are
+  respected.
+- A script that does not compile is imported with a note: publishing refuses
+  it until it is fixed.
+- **Changed here**: `definition_sync` keeps a hash of each object's content as
+  it was last exported or imported. The preview marks objects whose content
+  changed since, as the files replace that change.
+- Hand-over groups are written by name; a name with no group here is dropped
+  from the state, with a note.
 
 ## A linked directory
 

@@ -140,6 +140,7 @@ dialog.xwide{width:min(1200px,calc(100vw - 32px))}
 .tylist li{display:flex;align-items:center;gap:4px;padding:4px 8px;border-bottom:1px solid var(--line)}.tylist li:last-child{border:0}.tylist span{flex:1}
 @media (max-width:720px){.mdsplit{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
 dialog.wide{width:min(820px,calc(100vw - 32px))}
+.imp td{vertical-align:top;white-space:normal;overflow-wrap:anywhere}.imp tr.bad td{color:#b3261e}.imp .tag{color:#8a5a00;font-size:12.5px;font-weight:600}
 .warn{background:#fff4d6;border:1px solid #e8c45a;color:#5a4300;border-radius:8px;padding:8px 10px;font-size:14px;margin:10px 0}
 textarea.code{font:13px/1.5 ui-monospace,Menlo,monospace;min-height:340px;width:100%}
 .jraw{font:13px/1.5 ui-monospace,Menlo,monospace;background:#f4f6fb;border-radius:8px;padding:10px;max-height:55vh;overflow:auto;white-space:pre-wrap}
@@ -398,12 +399,12 @@ async function renderInfo(){
   if(!s.items.length){
     const n=L.node,root=!n.parent_id;
     el.innerHTML=`<svg class="ic big"><use href="#i-${root?'tree':'folder'}"/></svg><h2>${esc(n.name)}</h2><dl><dt>${root?'Tree':'Folder'}</dt><dd>${esc(L.path.map(c=>c.name).join(' / '))}</dd><dt>Contains</dt><dd>${n.child_count} folder${n.child_count===1?'':'s'}, ${n.leaf_count} item${n.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd>${accessRow(n,'node')}${typesRow(n)}<dt>You may</dt><dd>${mayText(n,true)}</dd></dl>
-    <div class="acts">${can(n,'write')?`<button class="btn" data-act="rencur">Rename ${root?'tree':'folder'}</button>`:''}${root&&can(n,'delete')&&S.me?.forest_rights?.includes('write')?'<button class="btn" data-act="deltree">Delete tree</button>':''}</div>
+    <div class="acts">${can(n,'write')?`<button class="btn" data-act="rencur">Rename ${root?'tree':'folder'}</button>`:''}${root&&can(n,'delete')&&S.me?.forest_rights?.includes('write')?'<button class="btn" data-act="deltree">Delete tree</button>':''}${exchangeButtons(n)}</div>
     <p class="hint">Double-click a folder to open it. Drag items onto folders here, in the path above or in the trees on the left. Hold Alt (Option) while dropping to place an item in a second folder instead of moving it.</p>`;
     return;
   }
   const it=s.items[0];
-  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}${typesRow(it)}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button></div>`;return}
+  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}${typesRow(it)}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button>${exchangeButtons(it)}</div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:it.proposed_group_name?`<dt>Offered to</dt><dd>everyone in ${esc(it.proposed_group_name)}</dd>`:''}</dl>${ownerButtons(it)}
   ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
@@ -420,8 +421,68 @@ $('#info').addEventListener('click',e=>{
   if(a.dataset.act==='acl')return changeAcl(a.dataset.target,a.dataset.id,a.dataset.cur);
   if(a.dataset.act==='ftypes'){const n=[S.listing?.node,...(S.listing?.nodes||[])].find(x=>x?.id===a.dataset.id);return n&&folderTypes(n)}
   if(a.dataset.act==='opn'){const it=selected().items[0];if(it)openItem(it,+a.dataset.i);return}
+  if(a.dataset.act==='export')return exportFolder(a.dataset.id,a);
+  if(a.dataset.act==='import')return importInto(a.dataset.id,a.dataset.name);
   ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree,chtype:()=>changeType(selected().items[0]),handover:()=>handOver(selected().items[0]),cancelho:()=>cancelHandOver(selected().items[0]),takeover:()=>takeOver(selected().items[0]),setowner:()=>setOwner(selected().items[0])})[a.dataset.act]?.();
 });
+/* ---------- export and import of definitions ---------- */
+function exchangeButtons(n){
+  return`<button class="btn" data-act="export" data-id="${n.id}" title="Scripts, workflows and forms in it and in the folders inside, as a ZIP">Export definitions</button>${can(n,'import')?`<button class="btn" data-act="import" data-id="${n.id}" data-name="${esc(n.name)}">Import definitions…</button>`:''}`;
+}
+async function rawApi(path,body,type){
+  const headers={};if(type)headers['content-type']=type;if(S.user)headers['x-officia-user']=S.user;if(S.god)headers['x-officia-god']='1';
+  let r;try{r=await fetch('/api'+path,{method:'POST',headers,body})}catch(e){throw new Error('The server cannot be reached.')}
+  if(r.status===413)throw new Error('The files are too large for the server.');
+  if(!r.ok){const t=await r.text();let d=null;try{d=JSON.parse(t)}catch(e){}throw new Error(d?.error||t||r.statusText)}
+  return r;
+}
+async function exportFolder(id,b){
+  b.disabled=true;
+  try{
+    const r=await rawApi(`/nodes/${id}/export`),blob=await r.blob(),cd=r.headers.get('content-disposition')||'';
+    const m=/filename\*=UTF-8''([^;]+)/.exec(cd),name=m?decodeURIComponent(m[1]):'definitions.zip';
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+    toast(`Exported to ${name}.`);
+  }catch(e){fail(e)}finally{b.disabled=false}
+}
+const IMPORT_STATUS={new:'New',changed:'Changed',unchanged:'Unchanged',skipped:'Skipped',error:'Problem'};
+function importReport(r){
+  const shown=r.items.filter(i=>i.status!=='unchanged'),same=r.items.length-shown.length;
+  const row=i=>`<tr class="${i.status==='error'?'bad':''}"><td><b>${IMPORT_STATUS[i.status]||esc(i.status)}</b>${i.changed_here?'<br><span class="tag">also changed here</span>':''}</td><td>${esc(i.path)}<br><span class="hint">${esc(i.type==='folder'?'Folder':tlabel(i.type))}${i.name&&i.name!==i.path.split('/').pop()?' · '+esc(i.name):''}</span></td><td>${i.notes.map(esc).join('<br>')}</td></tr>`;
+  const here=r.items.filter(i=>i.changed_here).length;
+  return`${r.errors?`<p class="derr">${r.errors} problem${r.errors===1?'':'s'}: nothing can be imported until ${r.errors===1?'it is':'they are'} fixed in the files.</p>`:''}
+    ${here?`<p class="warn">${here} item${here===1?' was':'s were'} changed in Officia since the last export or import. The files replace those changes; they stay in the item's history.</p>`:''}
+    ${shown.length?`<div style="overflow:auto;max-height:45vh"><table class="grid imp"><thead><tr><th>What</th><th>File</th><th>Notes</th></tr></thead><tbody>${shown.map(row).join('')}</tbody></table></div>`:'<p>Nothing to change.</p>'}
+    ${same?`<p class="hint">${same} item${same===1?' is':'s are'} the same as in the files.</p>`:''}
+    ${r.missing.length?`<details><summary>${r.missing.length} item${r.missing.length===1?' is':'s are'} in Officia but in no file; they stay</summary><ul>${r.missing.map(m=>`<li>${esc(m.folder)}${esc(m.name)} <span class="hint">${esc(tlabel(m.type))}</span></li>`).join('')}</ul></details>`:''}`;
+}
+async function importInto(id,name){
+  let payload=null;
+  const p=openDialog(`<h2>Import definitions into “${esc(name)}”</h2>
+    <p class="hint">Scripts, workflows and forms from an export: a ZIP, or the folder it was unpacked to. The files win; what they replace stays in each item's history. Nothing is deleted, and workflows are not published.</p>
+    <div class="acts" style="display:flex;gap:8px;flex-wrap:wrap"><label class="btn" style="display:inline-flex;align-items:center;margin:0">Choose a ZIP…<input type="file" id="impzip" accept=".zip,application/zip" hidden></label><label class="btn" style="display:inline-flex;align-items:center;margin:0">Choose a folder…<input type="file" id="impdir" webkitdirectory hidden></label></div>
+    <div id="imprep" aria-live="polite"></div>`,()=>{if(!payload)throw new Error('Choose a ZIP or a folder first.');if(!payload.ok)throw new Error('Fix the problems in the files first.');return true});
+  dlg.classList.add('wide');$('#dok').textContent='Import';$('#dok').disabled=true;
+  const preview=async(body,type,what)=>{
+    payload=null;$('#dok').disabled=true;$('#derr').textContent='';$('#imprep').innerHTML=`<p class="hint">Reading ${esc(what)}…</p>`;
+    try{const r=await(await rawApi(`/nodes/${id}/import/preview`,body,type)).json();payload={body,type,ok:!r.errors};$('#imprep').innerHTML=`<h3>${esc(what)}</h3>`+importReport(r);$('#dok').disabled=!!r.errors}
+    catch(e){$('#imprep').innerHTML='';$('#derr').textContent=e.message}
+  };
+  $('#impzip').addEventListener('change',e=>{const f=e.target.files[0];if(f)preview(f,'application/zip',f.name)});
+  $('#impdir').addEventListener('change',async e=>{
+    const all=[...e.target.files].filter(f=>!/(^|\/)\./.test(f.webkitRelativePath));if(!all.length)return;
+    if(all.some(f=>f.size>8e6))return $('#derr').textContent='The folder has files too large to be definitions.';
+    const files=await Promise.all(all.map(async f=>({path:f.webkitRelativePath,text:await f.text()})));
+    preview(JSON.stringify({files}),'application/json',all[0].webkitRelativePath.split('/')[0]);
+  });
+  if(!await p||!payload)return;
+  try{
+    const r=await(await rawApi(`/nodes/${id}/import`,payload.body,payload.type)).json();
+    if(!r.applied){toast('Nothing was imported: the files changed meanwhile. Import again to see why.',true);return}
+    const n=k=>r.items.filter(i=>i.status===k).length;
+    toast(`Imported: ${n('new')} new, ${n('changed')} changed.`);await refresh();
+  }catch(e){fail(e)}
+}
 /* ---------- owners, hand over, inbox ---------- */
 function ownerButtons(it){
   const r=it.object_rights||[],me=S.me?.id,b=[],grp=!!it.proposed_group_name;

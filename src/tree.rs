@@ -1015,7 +1015,7 @@ pub struct ObjectRef {
 
 /// Every object has an owner, so a form cannot have a field keyed `owner`:
 /// in form data that key would claim the Owner role.
-fn check_form_definition(ty: &str, v: &serde_json::Value) -> AppResult<()> {
+pub fn check_form_definition(ty: &str, v: &serde_json::Value) -> AppResult<()> {
     if ty == "workflow-definition" {
         crate::workflow::parse(v)?;
     }
@@ -3574,5 +3574,118 @@ mod tests {
             crate::groups::update_group(&db, &sophie, sales, None, Some(&members[..1])).await,
             Err(AppError::Forbidden(_))
         ));
+    }
+
+    #[sqlx::test]
+    async fn definitions_go_out_and_come_back(db: PgPool) {
+        use crate::exchange::{export, import, unzip};
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sally = as_user(&db, "sally").await;
+        let company = tree_root(&db, &admin, "Company").await;
+        let (name, zip) = export(&db, &admin, company).await.unwrap();
+        assert_eq!(name, "Company.zip");
+        let mut files = unzip(&zip).unwrap();
+        let has = |files: &[(String, String)], p: &str| files.iter().any(|(f, _)| f == p);
+        assert!(has(&files, "Workflows/Purchase approval.workflow.json"));
+        assert!(has(
+            &files,
+            "Workflows/Purchase approval.workflow.json.meta.json"
+        ));
+        assert!(has(&files, "Forms/_folder.json"));
+        // Groups go by name.
+        let wf = files
+            .iter()
+            .find(|(f, _)| f.ends_with(".workflow.json"))
+            .unwrap();
+        assert!(wf.1.contains("\"handover\": \"Managers\""), "{}", wf.1);
+
+        // Back as it is: nothing changes.
+        let r = import(&db, &admin, company, files.clone(), false)
+            .await
+            .unwrap();
+        assert_eq!(r.errors, 0, "{:?}", r.items);
+        assert!(
+            r.items.iter().all(|i| i.status == "unchanged"),
+            "{:?}",
+            r.items
+        );
+        assert!(r.missing.is_empty());
+
+        // A changed form, a new script; one object changed in Officia too.
+        let form = files
+            .iter_mut()
+            .find(|(f, _)| f == "Forms/Purchase request.form.json")
+            .unwrap();
+        form.1 = form.1.replace("Requested by", "Asked by");
+        let form_id: Uuid = {
+            let m = &files
+                .iter()
+                .find(|(f, _)| f == "Forms/Purchase request.form.json.meta.json")
+                .unwrap()
+                .1;
+            serde_json::from_str::<serde_json::Value>(m).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let script = Uuid::new_v4();
+        files.push((
+            "Workflows/Limit.star".into(),
+            "def offered(run):\n    return True\n".into(),
+        ));
+        files.push((
+            "Workflows/Limit.star.meta.json".into(),
+            json!({"id": script, "type": "workflow-script", "name": "Limit", "policy": "Everyone reads"}).to_string(),
+        ));
+        set_content(
+            &db,
+            &admin,
+            form_id,
+            json!({"title": "Edited here", "type": "object", "properties": {}}),
+        )
+        .await
+        .unwrap();
+        // Without the right to import, nothing.
+        assert!(matches!(
+            import(&db, &sally, company, files.clone(), false).await,
+            Err(AppError::Forbidden(_))
+        ));
+        let r = import(&db, &admin, company, files.clone(), false)
+            .await
+            .unwrap();
+        let item = |p: &str| r.items.iter().find(|i| i.path == p).unwrap();
+        assert_eq!(item("Workflows/Limit.star").status, "new");
+        let f = item("Forms/Purchase request.form.json");
+        assert!(f.status == "changed" && f.changed_here, "{f:?}");
+        // A preview changes nothing.
+        assert!(object_rights(&db, &admin, script).await.is_err());
+        let r = import(&db, &admin, company, files.clone(), true)
+            .await
+            .unwrap();
+        assert!(r.applied);
+        let text: String = sqlx::query_scalar("select form_data::text from objects where id = $1")
+            .bind(form_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert!(text.contains("Asked by"));
+        assert_eq!(
+            placements(&db, &admin, script).await.unwrap()[0].path,
+            "Company / Workflows"
+        );
+
+        // A file gone is reported, never deleted; a broken file stops it all.
+        files.retain(|(f, _)| !f.starts_with("Workflows/Limit.star"));
+        files.push(("Forms/Bad.form.json".into(), "{".into()));
+        files.push((
+            "Forms/Bad.form.json.meta.json".into(),
+            json!({"id": Uuid::new_v4(), "type": "form-definition", "name": "Bad"}).to_string(),
+        ));
+        let r = import(&db, &admin, company, files, true).await.unwrap();
+        assert!(!r.applied && r.errors == 1);
+        assert_eq!(r.missing.len(), 1);
+        assert_eq!(r.missing[0].id, script);
     }
 }

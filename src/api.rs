@@ -20,7 +20,7 @@ use crate::{
     AppState,
     access::{self, Ace, ActionIn, Actor, Target},
     error::{AppError, AppResult},
-    groups, owners, runs, script,
+    exchange, groups, owners, runs, script,
     tree::{self, Content},
     types, users, workflow,
 };
@@ -79,6 +79,15 @@ pub fn router() -> Router<AppState> {
         .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
         .route("/api/inbox/{id}/move", post(move_from_inbox))
         .route("/api/scripts/check", post(check_script))
+        .route("/api/nodes/{id}/export", post(export_folder))
+        .route(
+            "/api/nodes/{id}/import/preview",
+            post(preview_import).layer(DefaultBodyLimit::max(exchange::MAX_UPLOAD)),
+        )
+        .route(
+            "/api/nodes/{id}/import",
+            post(run_import).layer(DefaultBodyLimit::max(exchange::MAX_UPLOAD)),
+        )
         .route("/api/objects/{id}/locked", get(form_locked))
         .route("/api/workflows", get(startable_workflows))
         .route("/api/nodes/{id}/runs", post(start_run))
@@ -976,6 +985,94 @@ struct ScriptText {
 /// Checks the text of a script, which need not be saved. Nothing runs.
 async fn check_script(_: Actor, Json(b): Json<ScriptText>) -> AppResult<impl IntoResponse> {
     Ok(Json(script::check(b.source).await?))
+}
+
+/// The definitions in a folder, as a ZIP.
+async fn export_folder(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
+    let (name, bytes) = exchange::export(&s.db, &who, id).await?;
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " .-_()".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let disposition = format!(
+        "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
+        name.bytes()
+            .map(|b| if b.is_ascii_alphanumeric() || b".-_".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            })
+            .collect::<String>()
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct ImportFile {
+    path: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct ImportFiles {
+    files: Vec<ImportFile>,
+}
+
+/// The files of an import: a ZIP, or JSON `{"files": [{"path", "text"}]}`
+/// as a browser sends a directory.
+fn import_files(headers: &axum::http::HeaderMap, body: &[u8]) -> AppResult<Vec<(String, String)>> {
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    if json {
+        let f: ImportFiles = serde_json::from_slice(body)
+            .map_err(|e| AppError::BadRequest(format!("the files cannot be read: {e}")))?;
+        Ok(f.files.into_iter().map(|f| (f.path, f.text)).collect())
+    } else {
+        exchange::unzip(body)
+    }
+}
+
+/// What an import would do; nothing changes.
+async fn preview_import(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> AppResult<impl IntoResponse> {
+    let files = import_files(&headers, &body)?;
+    Ok(Json(exchange::import(&s.db, &who, id, files, false).await?))
+}
+
+/// Imports, unless something fails; the report says which.
+async fn run_import(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> AppResult<impl IntoResponse> {
+    let files = import_files(&headers, &body)?;
+    Ok(Json(exchange::import(&s.db, &who, id, files, true).await?))
 }
 
 /// Whether a filled form is the main form of a finished run.
