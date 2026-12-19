@@ -304,7 +304,14 @@ folder. With `"take_policy": true` the object takes the folder's policy too;
 that needs change-policy on the object, and the page offers it as a checkbox
 only to those who have it (`can_change_policy` in the inbox). This is how what
 was handed over from Sales reaches Finance without either department making a
-shared folder.
+shared folder. On the page the owner may also drag an entry from the inbox onto
+a folder in the tree on the left; when they may change the document's policy,
+a short dialog asks whether to give it the folder's policy as well.
+
+Removing an entry is called *Dismiss* on the page: it takes only the notice
+away. An offer to a group leaves every member's inbox once someone takes it
+over; the page reloads the inbox every 20 seconds and when its window gets
+the focus again, so an offer someone else took does not linger there.
 
 ### Hidden and tracked form fields
 

@@ -60,7 +60,7 @@ fn action(method: &Method, route: &str) -> String {
         ("DELETE", "/api/objects/{id}/handover") => "cancel or decline hand over",
         ("POST", "/api/objects/{id}/takeover") => "take over",
         ("PUT", "/api/objects/{id}/owner") => "set owner",
-        ("DELETE", "/api/inbox/{id}") => "remove from inbox",
+        ("DELETE", "/api/inbox/{id}") => "dismiss inbox notice",
         ("POST", "/api/inbox/{id}/move") => "move from inbox",
         ("POST", "/api/users") => "add user",
         ("DELETE", "/api/users/{id}") => "delete user",
