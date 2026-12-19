@@ -415,6 +415,9 @@ pub struct InboxItem {
     pub created_at: OffsetDateTime,
     /// Whether the user may accept ownership now.
     pub can_take: bool,
+    /// Whether the user may change the object's policy, so may give it the
+    /// policy of the folder they move it to.
+    pub can_change_policy: bool,
     /// A place where the user can see the object, to go to it.
     pub node_id: Option<Uuid>,
     pub leaf_id: Option<Uuid>,
@@ -445,7 +448,9 @@ pub async fn inbox(db: &PgPool, who: &Actor) -> AppResult<Vec<InboxItem>> {
          (i.group_id is not null or coalesce(o.proposed_owner = $1, false)) as pending, \
          (select username from users where id = i.by_user) as by_name, i.created_at, ",
         can_obj!("o.acl_id", "accept-ownership", "$2", "o"),
-        " as can_take, pl.node_id, pl.leaf_id \
+        " as can_take, ",
+        can_obj!("o.acl_id", "change-policy", "$2", "o"),
+        " as can_change_policy, pl.node_id, pl.leaf_id \
          from i join objects o on o.id = i.object_id \
          left join lateral (select l.node_id, l.id as leaf_id from leaves l \
            join nodes n on n.id = l.node_id where l.object_id = o.id and ",
@@ -462,14 +467,17 @@ pub async fn inbox(db: &PgPool, who: &Actor) -> AppResult<Vec<InboxItem>> {
 }
 
 /// Moves an object from the inbox into a folder: the owner files what was
-/// handed to them. The object leaves its other folders and takes the policy
-/// of the new one, so it is where its owner keeps it, under that folder's
-/// rules. Needs the inbox entry, ownership, and write on the folder.
+/// handed to them. The object leaves its other folders; its entry in the new
+/// one takes the folder's policy. The object keeps its own policy: a Finance
+/// document handed to Production for review stays a Finance document. With
+/// `take_policy` it takes the folder's policy too, which needs change-policy
+/// on the object. Needs the inbox entry, ownership, and write on the folder.
 pub async fn move_from_inbox(
     db: &PgPool,
     who: &Actor,
     notice: Uuid,
     node_id: Uuid,
+    take_policy: bool,
 ) -> AppResult<crate::tree::Leaf> {
     let object: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
         "select o.id, o.name, o.owner_id from inbox_notices i join objects o on o.id = i.object_id \
@@ -489,6 +497,10 @@ pub async fn move_from_inbox(
     }
     let n = crate::tree::node(db, who, node_id).await?;
     need(&n.rights, "write", "put things into this folder")?;
+    if take_policy {
+        let r = rights_of(db, who, object_id).await?.unwrap_or_default();
+        need(&r, "change-policy", "give it the folder's policy")?;
+    }
     let mut tx = db.begin().await?;
     sqlx::query("delete from leaves where object_id = $1")
         .bind(object_id)
@@ -503,11 +515,13 @@ pub async fn move_from_inbox(
     .bind(n.acl_id)
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("update objects set acl_id = $2, updated_at = now() where id = $1")
-        .bind(object_id)
-        .bind(n.acl_id)
-        .execute(&mut *tx)
-        .await?;
+    if take_policy {
+        sqlx::query("update objects set acl_id = $2, updated_at = now() where id = $1")
+            .bind(object_id)
+            .bind(n.acl_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     crate::tree::leaf(db, who, leaf_id).await
 }

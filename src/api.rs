@@ -840,6 +840,9 @@ async fn put_owner(
 #[derive(Deserialize)]
 struct MoveTarget {
     node_id: Uuid,
+    /// Also give the object the folder's policy.
+    #[serde(default)]
+    take_policy: bool,
 }
 
 /// The owner moves an object from their inbox into one of their folders.
@@ -850,7 +853,7 @@ async fn move_from_inbox(
     Json(b): Json<MoveTarget>,
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(
-        owners::move_from_inbox(&s.db, &who, id, b.node_id).await?,
+        owners::move_from_inbox(&s.db, &who, id, b.node_id, b.take_policy).await?,
     ))
 }
 

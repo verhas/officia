@@ -3451,13 +3451,14 @@ mod tests {
         assert!(object_rights(&db, &admin, globex.object_id).await.is_ok());
 
         // mia hands ACME back to sophie, who moves it from her inbox into a
-        // Customers folder: it leaves Sales and takes that folder's policy.
+        // Customers folder: it leaves Sales; its entry takes the folder's
+        // policy, the document keeps its own.
         owners::hand_over(&db, &mia, acme.object_id, sophie.user_id.unwrap())
             .await
             .unwrap();
         let entry = owners::inbox(&db, &sophie).await.unwrap().remove(0);
         assert!(matches!(
-            owners::move_from_inbox(&db, &sophie, entry.notice_id, company).await,
+            owners::move_from_inbox(&db, &sophie, entry.notice_id, company, false).await,
             Err(AppError::Forbidden(_))
         ));
         owners::take_over(&db, &sophie, acme.object_id)
@@ -3465,7 +3466,22 @@ mod tests {
             .unwrap();
         let customers = tree_root(&db, &sophie, "Customers").await;
         let target = children(&db, &sophie, customers).await.unwrap().remove(0);
-        let moved = owners::move_from_inbox(&db, &sophie, entry.notice_id, target.id)
+        // She may not change its policy, so may not give it the folder's.
+        assert!(!owners::inbox(&db, &sophie).await.unwrap()[0].can_change_policy);
+        assert!(matches!(
+            owners::move_from_inbox(&db, &sophie, entry.notice_id, target.id, true).await,
+            Err(AppError::Forbidden(_))
+        ));
+        // The document has a policy other than the folder's.
+        let before: Uuid = sqlx::query_scalar(
+            "update objects set acl_id = (select id from objects \
+             where kind = 'acl' and name = 'Everyone reads') where id = $1 returning acl_id",
+        )
+        .bind(acme.object_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let moved = owners::move_from_inbox(&db, &sophie, entry.notice_id, target.id, false)
             .await
             .unwrap();
         assert_eq!(moved.node_id, target.id);
@@ -3475,6 +3491,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(places, 1);
+        assert_eq!(moved.acl_id, target.acl_id);
+        assert_eq!(moved.object_acl_id, Some(before));
+        assert_ne!(before, target.acl_id);
+        // Once the owner may change its policy, she gives it the folder's.
+        sqlx::query(
+            "insert into aces (acl_id, position, principal_id, rights) \
+             select $1, max(position) + 1, $2, array['change-policy'] from aces where acl_id = $1",
+        )
+        .bind(before)
+        .bind(crate::access::OWNER_ROLE)
+        .execute(&db)
+        .await
+        .unwrap();
+        let entry = owners::inbox(&db, &sophie).await.unwrap().remove(0);
+        assert!(entry.can_change_policy);
+        let moved = owners::move_from_inbox(&db, &sophie, entry.notice_id, target.id, true)
+            .await
+            .unwrap();
         assert_eq!(moved.object_acl_id, Some(target.acl_id));
         // Policies, groups and roles have owners too.
         let sales_acl: Uuid =

@@ -272,7 +272,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT`, `DELETE /api/objects/{id}/run/attachments/{object}` | Attaches an object to a run, or detaches it |
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Remove an entry from your inbox; the object stays |
-| `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; it takes that folder's policy |
+| `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; the entry takes that folder's policy, the object keeps its own unless `take_policy` is true (needs change-policy on it) |
 | `PUT /api/objects/{id}/type` | Change an object's type `{type}`; needs write, and the type must fit how the content is stored |
 | `GET`, `PUT /api/objects/{id}/form` | The form definition a filled form fills in; `PUT {form_schema}` links one |
 | `GET /api/objects/{id}/rights` | The actions the acting user holds on an object |

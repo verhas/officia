@@ -296,10 +296,15 @@ The inbox (`inbox_notices`) keeps an entry per hand over and per owner set by
 an administrator. Entries stay until the user removes them
 (`DELETE /api/inbox/{id}`); removing one never touches the object. Once the
 user owns the object, `POST /api/inbox/{id}/move` `{node_id}` files it: the
-object leaves every folder it was in and is placed in that folder, under the
-folder's policy. It needs write on the folder. This is how what was handed
-over from Sales reaches Finance without either department making a shared
-folder.
+object leaves every folder it was in and is placed in that folder. It needs
+write on the folder. The new entry takes the folder's policy; the object keeps
+its own. A Finance document handed to Production for review or advice stays a
+Finance document, under the Finance policy, while it sits in a Production
+folder. With `"take_policy": true` the object takes the folder's policy too;
+that needs change-policy on the object, and the page offers it as a checkbox
+only to those who have it (`can_change_policy` in the inbox). This is how what
+was handed over from Sales reaches Finance without either department making a
+shared folder.
 
 ### Hidden and tracked form fields
 
