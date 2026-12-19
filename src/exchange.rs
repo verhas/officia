@@ -863,6 +863,12 @@ async fn import_object(
                     meta.policy.as_deref().unwrap_or_default()
                 )));
             }
+            if let Some(to) = new_acl
+                && let Some(m) =
+                    crate::access::switch_refusal(db, who, old_acl, Some(meta.id), to).await?
+            {
+                return Ok(item.fail(m));
+            }
             if let Some(p) = &no_policy {
                 item.notes.push(format!(
                     "there is no single policy “{p}” here, so it keeps its own"

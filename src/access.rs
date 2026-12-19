@@ -349,6 +349,11 @@ pub struct Ace {
     #[serde(default, skip_deserializing)]
     pub principal_name: Option<String>,
     pub rights: Vec<String>,
+    /// With change-policy: the policies, and folders of policies, its
+    /// holders may switch things to. None: any policy.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub policy_targets: Option<Vec<Uuid>>,
 }
 
 /// An access policy with its entries.
@@ -362,6 +367,9 @@ pub struct Acl {
     /// What the acting user may do with this ACL.
     pub rights: Vec<String>,
     pub aces: Vec<Ace>,
+    /// The names of the policies and folders the entries' targets name: a
+    /// folder by its path.
+    pub targets: Vec<PolicyTarget>,
     /// The types of the objects this ACL controls, so an editor can show the
     /// actions that matter for them.
     pub object_types: Vec<String>,
@@ -451,13 +459,19 @@ pub async fn acl(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Acl> {
     .fetch_one(db)
     .await?;
     let aces = sqlx::query_as(
-        "select a.principal_id, p.kind::text as principal_kind, p.name as principal_name, a.rights \
-         from aces a join principals p on p.id = a.principal_id \
+        "select a.principal_id, p.kind::text as principal_kind, p.name as principal_name, a.rights, \
+         a.policy_targets from aces a join principals p on p.id = a.principal_id \
          where a.acl_id = $1 order by a.position",
     )
     .bind(id)
     .fetch_all(db)
     .await?;
+    let ids: Vec<Uuid> = aces
+        .iter()
+        .filter_map(|a: &Ace| a.policy_targets.clone())
+        .flatten()
+        .collect();
+    let targets = target_names(db, &ids).await?;
     let object_types = sqlx::query_scalar(
         "select distinct type from objects where acl_id = $1 and id <> $1 order by type",
     )
@@ -471,8 +485,156 @@ pub async fn acl(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Acl> {
         acl_name,
         rights,
         aces,
+        targets,
         object_types,
     })
+}
+
+/// A policy, or a folder of policies, an entry's change-policy may switch to.
+#[derive(Debug, Serialize, FromRow)]
+pub struct PolicyTarget {
+    pub id: Uuid,
+    /// A policy's name, or a folder's path ("Access policies / Finance").
+    pub name: String,
+    pub folder: bool,
+}
+
+/// Names for policy targets. Ids that are neither a policy nor a folder are
+/// left out.
+pub async fn target_names(db: &PgPool, ids: &[Uuid]) -> AppResult<Vec<PolicyTarget>> {
+    Ok(sqlx::query_as(
+        "with recursive up(start, id, parent_id, name, depth) as ( \
+             select n.id, n.id, n.parent_id, n.name, 0 from nodes n where n.id = any($1) \
+             union all \
+             select up.start, p.id, p.parent_id, p.name, up.depth + 1 \
+             from nodes p join up on p.id = up.parent_id \
+         ) select id, name, folder from ( \
+             select start as id, string_agg(name, ' / ' order by depth desc) as name, true as folder \
+             from up group by start \
+             union all select id, name, false from objects where kind = 'acl' and id = any($1) \
+         ) t order by lower(name), name",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?)
+}
+
+/// The folders that hold policies the actor may read, by path, to name as
+/// targets: a folder stands for every policy in it or below it.
+pub async fn policy_folders(db: &PgPool, who: &Actor) -> AppResult<Vec<PolicyTarget>> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "select distinct n.id from leaves l join nodes n on n.id = l.node_id \
+         join objects o on o.id = l.object_id where o.kind = 'acl' and ",
+        can!("n.acl_id", "read", "$1"),
+        " and ",
+        can!("o.acl_id", "read", "$1")
+    ))
+    .bind(who.p())
+    .fetch_all(db)
+    .await?;
+    target_names(db, &ids).await
+}
+
+/// Where the actor may switch something under a policy to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Switch {
+    Any,
+    Only(Vec<Uuid>),
+}
+
+impl Switch {
+    pub fn allows(&self, acl: Uuid) -> bool {
+        match self {
+            Switch::Any => true,
+            Switch::Only(l) => l.contains(&acl),
+        }
+    }
+}
+
+/// The policies the actor may switch something under `acl_id` to, by the
+/// entries of that policy that give them change-policy: any policy when one
+/// of them names no targets, otherwise the policies they name, with the
+/// policies in and below the folders they name. `object`: the thing being
+/// changed, when it is an object, so roles on it count.
+pub async fn switch_targets(
+    db: &PgPool,
+    who: &Actor,
+    acl_id: Uuid,
+    object: Option<Uuid>,
+) -> AppResult<Switch> {
+    let Some(p) = who.p() else {
+        return Ok(Switch::Any);
+    };
+    let rows: Vec<Option<Vec<Uuid>>> = sqlx::query_scalar(concat!(
+        "select ace_.policy_targets from aces ace_ \
+         left join principals r_ on r_.id = ace_.principal_id and r_.kind = 'role' \
+         left join objects o on o.id = $3 \
+         where ace_.acl_id = $1 and 'change-policy' = any(ace_.rights) \
+         and (ace_.principal_id = any($2) or (r_.id is not null and o.id is not null and ",
+        role_hit!("$2", "o"),
+        "))"
+    ))
+    .bind(acl_id)
+    .bind(&p)
+    .bind(object)
+    .fetch_all(db)
+    .await?;
+    if rows.iter().any(|r| r.is_none()) {
+        return Ok(Switch::Any);
+    }
+    let named: Vec<Uuid> = rows.into_iter().flatten().flatten().collect();
+    let acls = sqlx::query_scalar(
+        "select o.id from objects o where o.kind = 'acl' and (o.id = any($1) or exists ( \
+             with recursive sub as ( \
+                 select id from nodes where id = any($1) \
+                 union all select n.id from nodes n join sub on n.parent_id = sub.id \
+             ) select 1 from leaves l join sub on sub.id = l.node_id where l.object_id = o.id))",
+    )
+    .bind(&named)
+    .fetch_all(db)
+    .await?;
+    Ok(Switch::Only(acls))
+}
+
+/// Why the actor may not switch something under `from` to `to`, or None
+/// when they may. Change-policy itself is checked by the caller.
+pub async fn switch_refusal(
+    db: &PgPool,
+    who: &Actor,
+    from: Uuid,
+    object: Option<Uuid>,
+    to: Uuid,
+) -> AppResult<Option<String>> {
+    if from == to || switch_targets(db, who, from, object).await?.allows(to) {
+        return Ok(None);
+    }
+    let name = |id: Uuid| async move {
+        sqlx::query_scalar::<_, String>("select name from objects where id = $1")
+            .bind(id)
+            .fetch_optional(db)
+            .await
+            .map(|n| n.unwrap_or_else(|| "a deleted policy".into()))
+    };
+    Ok(Some(format!(
+        "under “{}” you may not put it under “{}”",
+        name(from).await?,
+        name(to).await?
+    )))
+}
+
+/// Refuses a switch from `from` to `to` that the entries of `from` do not
+/// allow the actor.
+pub async fn need_switch(
+    db: &PgPool,
+    who: &Actor,
+    from: Uuid,
+    object: Option<Uuid>,
+    to: Uuid,
+) -> AppResult<()> {
+    match switch_refusal(db, who, from, object, to).await? {
+        Some(m) => Err(AppError::Forbidden(m)),
+        None => Ok(()),
+    }
 }
 
 /// Checks entries and returns them with rights sorted and deduplicated.
@@ -492,11 +654,29 @@ pub fn clean_aces(aces: &[Ace]) -> AppResult<Vec<Ace>> {
                 ));
             }
             rights.sort();
+            // Targets limit change-policy; without it they mean nothing.
+            let policy_targets = match &a.policy_targets {
+                Some(t) if rights.iter().any(|r| r == CHANGE_POLICY) => {
+                    let mut t = t.clone();
+                    t.sort();
+                    t.dedup();
+                    if t.is_empty() {
+                        return Err(AppError::BadRequest(
+                            "an entry that limits where its policy may be changed to must \
+                             name at least one policy or folder"
+                                .into(),
+                        ));
+                    }
+                    Some(t)
+                }
+                _ => None,
+            };
             Ok(Ace {
                 principal_id: a.principal_id,
                 principal_kind: None,
                 principal_name: None,
                 rights,
+                policy_targets,
             })
         })
         .collect()
@@ -514,12 +694,14 @@ pub async fn write_aces(
         .await?;
     for (i, a) in aces.iter().enumerate() {
         sqlx::query(
-            "insert into aces (acl_id, position, principal_id, rights) values ($1, $2, $3, $4)",
+            "insert into aces (acl_id, position, principal_id, rights, policy_targets) \
+             values ($1, $2, $3, $4, $5)",
         )
         .bind(acl_id)
         .bind(i as i32)
         .bind(a.principal_id)
         .bind(&a.rights)
+        .bind(&a.policy_targets)
         .execute(&mut **tx)
         .await?;
     }
@@ -543,6 +725,24 @@ pub async fn set_aces(
         "change this access policy",
     )?;
     let aces = clean_aces(aces)?;
+    let named: Vec<Uuid> = aces
+        .iter()
+        .filter_map(|a| a.policy_targets.clone())
+        .flatten()
+        .collect();
+    let known: i64 = sqlx::query_scalar(
+        "select count(*) from unnest($1::uuid[]) t(id) where exists \
+         (select 1 from objects o where o.id = t.id and o.kind = 'acl') \
+         or exists (select 1 from nodes n where n.id = t.id)",
+    )
+    .bind(&named)
+    .fetch_one(db)
+    .await?;
+    if known as usize != named.len() {
+        return Err(AppError::BadRequest(
+            "a policy or folder named as a target does not exist".into(),
+        ));
+    }
     let name = name.map(crate::tree::clean_name).transpose()?;
     let mut tx = db.begin().await?;
     if let Some(name) = name {
@@ -595,7 +795,7 @@ pub async fn set_acl(
     macro_rules! q {
         ($t:literal, $r:expr) => {
             (
-                concat!("select ", $r, " from ", $t, " t where t.id = $1"),
+                concat!("select ", $r, ", t.acl_id from ", $t, " t where t.id = $1"),
                 concat!("update ", $t, " set acl_id = $2 where id = $1"),
             )
         };
@@ -605,17 +805,19 @@ pub async fn set_acl(
         Target::Leaf => q!("leaves", rights!("t.acl_id", "$2")),
         Target::Object => q!("objects", rights_obj!("t.acl_id", "$2", "t")),
     };
-    let rights: Option<Vec<String>> = sqlx::query_scalar(read_q)
+    let found: Option<(Vec<String>, Uuid)> = sqlx::query_as(read_q)
         .bind(id)
         .bind(who.p())
         .fetch_optional(db)
         .await?;
-    let rights = match rights {
-        Some(r) if has(&r, READ) => r,
+    let (rights, from) = match found {
+        Some((r, a)) if has(&r, READ) => (r, a),
         _ => return Err(AppError::NotFound("not found".into())),
     };
     need(&rights, CHANGE_POLICY, "change who has access to this")?;
     acl_rights(db, who, acl_id).await?;
+    let object = matches!(target, Target::Object).then_some(id);
+    need_switch(db, who, from, object, acl_id).await?;
 
     let mut tx = db.begin().await?;
     if recursive && matches!(target, Target::Node) {
@@ -639,6 +841,23 @@ pub async fn set_acl(
                 "you may not change {blocked} of the folders and items inside"
             )));
         }
+        // Each policy found inside must let the actor switch to the new one.
+        let inside: Vec<Uuid> = sqlx::query_scalar(
+            "with recursive sub as ( \
+                 select id, acl_id from nodes where id = $1 \
+                 union all \
+                 select n.id, n.acl_id from nodes n join sub on n.parent_id = sub.id \
+             ) select acl_id from sub union \
+             select l.acl_id from leaves l join sub on sub.id = l.node_id",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        for from in inside {
+            if let Some(m) = switch_refusal(db, who, from, None, acl_id).await? {
+                return Err(AppError::Forbidden(format!("inside this folder: {m}")));
+            }
+        }
         sqlx::query(
             "with recursive sub as ( \
                  select id from nodes where id = $1 \
@@ -660,6 +879,58 @@ pub async fn set_acl(
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// The policies the actor may put a thing under, for the policy dialog.
+#[derive(Debug, Serialize)]
+pub struct Choices {
+    /// The policy it has now.
+    pub current: Uuid,
+    pub current_name: String,
+    /// Whether the entries of the current policy limit where it may go.
+    pub limited: bool,
+    /// The policies to choose from, the current one included.
+    pub acls: Vec<AclRef>,
+}
+
+pub async fn acl_choices(db: &PgPool, who: &Actor, target: Target, id: Uuid) -> AppResult<Choices> {
+    macro_rules! q {
+        ($t:literal, $r:expr) => {
+            concat!("select ", $r, ", t.acl_id from ", $t, " t where t.id = $1")
+        };
+    }
+    let read_q = match target {
+        Target::Node => q!("nodes", rights!("t.acl_id", "$2")),
+        Target::Leaf => q!("leaves", rights!("t.acl_id", "$2")),
+        Target::Object => q!("objects", rights_obj!("t.acl_id", "$2", "t")),
+    };
+    let found: Option<(Vec<String>, Uuid)> = sqlx::query_as(read_q)
+        .bind(id)
+        .bind(who.p())
+        .fetch_optional(db)
+        .await?;
+    let (rights, current) = match found {
+        Some((r, a)) if has(&r, READ) => (r, a),
+        _ => return Err(AppError::NotFound("not found".into())),
+    };
+    need(&rights, CHANGE_POLICY, "change who has access to this")?;
+    let object = matches!(target, Target::Object).then_some(id);
+    let switch = switch_targets(db, who, current, object).await?;
+    let acls = list_acls(db, who)
+        .await?
+        .into_iter()
+        .filter(|a| a.id == current || switch.allows(a.id))
+        .collect();
+    let current_name = sqlx::query_scalar("select name from objects where id = $1")
+        .bind(current)
+        .fetch_one(db)
+        .await?;
+    Ok(Choices {
+        current,
+        current_name,
+        limited: switch != Switch::Any,
+        acls,
+    })
 }
 
 /// The forest's ACL controls who may create and delete trees.

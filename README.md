@@ -118,6 +118,10 @@ group or role some **actions**. Rights only add up; there is no deny.
 | delete | remove it | remove the entry from its folder | delete it (groups now, the rest to come) |
 | change-policy | put it under another policy | the same | the same |
 
+An entry with change-policy may limit which policies, or folders of policies,
+its holders may switch to: "from X only to Y and Z". See
+[docs/forest.md](docs/forest.md#where-change-policy-may-switch-to).
+
 Users add **custom actions** under *Actions* in the tree browser, such as
 `approve`. Policies grant them like the built-ins; the core never checks them,
 scripts do, by asking `GET /api/objects/{id}/rights`. Built-in actions cannot be
@@ -233,7 +237,8 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/principals/{id}/users` | The users in a group or role, nested members included; every user for Everyone |
 | `GET /api/acls` | The access policies you may read |
 | `GET /api/acls/{id}` | A policy with its entries |
-| `PUT /api/acls/{id}` `{name?, aces: [{principal_id, rights}]}` | Replace a policy's entries |
+| `PUT /api/acls/{id}` `{name?, aces: [{principal_id, rights, policy_targets?}]}` | Replace a policy's entries; `policy_targets` limits where change-policy switches to (policy and folder ids; null: any) |
+| `GET /api/acl-folders` | Folders holding policies you may read, by path, to name as targets |
 | `GET /api/actions` | Built-in and custom actions |
 | `POST /api/actions` `{name, title, description?}` | Add a custom action |
 | `PUT`, `DELETE /api/actions/{name}` | Change a custom action's title and description, or remove it |
@@ -279,6 +284,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/groups/{id}` | A group or role (by its object id) with members |
 | `PUT /api/groups/{id}` `{name?, members?}` | Rename a group, replace its members |
 | `DELETE /api/groups/{id}` | Delete a group or role itself, from every tree |
+| `GET /api/nodes/{id}/acl`, `/api/leaves/{id}/acl`, `/api/objects/{id}/acl` | The policies you may switch it to: `{current, current_name, limited, acls}` |
 | `PUT /api/nodes/{id}/acl` `{acl_id, recursive?}` | Put a folder (with `recursive`, everything inside it too) under a policy |
 | `PUT /api/leaves/{id}/acl`, `PUT /api/objects/{id}/acl` `{acl_id}` | Put a leaf or an object under a policy |
 

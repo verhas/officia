@@ -125,11 +125,21 @@ pub fn router() -> Router<AppState> {
         .route("/api/principals", get(principals))
         .route("/api/principals/{id}/users", get(group_users))
         .route("/api/acls", get(list_acls))
+        .route("/api/acl-folders", get(acl_folders))
         .route("/api/acls/{id}", get(get_acl).put(put_acl))
-        .route("/api/nodes/{id}/acl", axum::routing::put(set_node_acl))
+        .route(
+            "/api/nodes/{id}/acl",
+            get(node_acl_choices).put(set_node_acl),
+        )
         .route("/api/nodes/{id}/types", axum::routing::put(set_node_types))
-        .route("/api/leaves/{id}/acl", axum::routing::put(set_leaf_acl))
-        .route("/api/objects/{id}/acl", axum::routing::put(set_object_acl))
+        .route(
+            "/api/leaves/{id}/acl",
+            get(leaf_acl_choices).put(set_leaf_acl),
+        )
+        .route(
+            "/api/objects/{id}/acl",
+            get(object_acl_choices).put(set_object_acl),
+        )
 }
 
 #[derive(Deserialize)]
@@ -540,6 +550,42 @@ async fn set_acl(
 ) -> AppResult<StatusCode> {
     access::set_acl(&s.db, who, t, id, b.acl_id, b.recursive).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The folders holding policies, to name as targets of change-policy.
+async fn acl_folders(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(access::policy_folders(&s.db, &who).await?))
+}
+
+/// The policies the actor may put the thing under.
+async fn node_acl_choices(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        access::acl_choices(&s.db, &who, Target::Node, id).await?,
+    ))
+}
+
+async fn leaf_acl_choices(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        access::acl_choices(&s.db, &who, Target::Leaf, id).await?,
+    ))
+}
+
+async fn object_acl_choices(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        access::acl_choices(&s.db, &who, Target::Object, id).await?,
+    ))
 }
 
 async fn set_node_acl(

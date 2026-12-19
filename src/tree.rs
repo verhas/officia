@@ -1461,6 +1461,7 @@ pub async fn placements(db: &PgPool, who: &Actor, object_id: Uuid) -> AppResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Target;
     use serde_json::json;
 
     async fn note(db: &PgPool, node: Uuid, name: &str) -> Leaf {
@@ -1671,6 +1672,138 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn change_policy_goes_only_where_the_entry_allows(db: PgPool) {
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let frank = as_user(&db, "frank").await;
+        let paul = as_user(&db, "paul").await;
+        let id = |name: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>("select id from objects where name = $1")
+                    .bind(name)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let invoice = id("Invoice 2026-1042.txt").await;
+        let (team, public, private, everyone) = (
+            id("Finance team").await,
+            id("Finance public").await,
+            id("Finance private").await,
+            id("Everyone reads").await,
+        );
+
+        // Under "Finance team", Finance may switch only to Finance's own
+        // policies, in Access policies / Finance.
+        let c = access::acl_choices(&db, &frank, Target::Object, invoice)
+            .await
+            .unwrap();
+        assert!(c.limited);
+        assert_eq!(c.current, team);
+        let mut got: Vec<Uuid> = c.acls.iter().map(|a| a.id).collect();
+        got.sort();
+        let mut want = vec![team, public, private];
+        want.sort();
+        assert_eq!(got, want);
+        assert!(matches!(
+            access::set_acl(&db, &frank, Target::Object, invoice, everyone, false).await,
+            Err(AppError::Forbidden(_))
+        ));
+        access::set_acl(&db, &frank, Target::Object, invoice, public, false)
+            .await
+            .unwrap();
+        // Under "Finance public", Finance may switch to any policy.
+        let c = access::acl_choices(&db, &frank, Target::Object, invoice)
+            .await
+            .unwrap();
+        assert!(!c.limited);
+        access::set_acl(&db, &frank, Target::Object, invoice, team, false)
+            .await
+            .unwrap();
+        // Administrators may go anywhere; others have no change-policy here.
+        assert!(
+            !access::acl_choices(&db, &admin, Target::Object, invoice)
+                .await
+                .unwrap()
+                .limited
+        );
+        assert!(
+            access::acl_choices(&db, &paul, Target::Object, invoice)
+                .await
+                .is_err()
+        );
+
+        // A list is saved, shown with names, kept in the history, and
+        // dropped from an entry without change-policy.
+        let mut acl = access::acl(&db, &admin, team).await.unwrap();
+        let fin = acl
+            .aces
+            .iter()
+            .find(|a| a.principal_name.as_deref() == Some("Finance"))
+            .unwrap();
+        let folder = fin.policy_targets.clone().unwrap()[0];
+        assert!(
+            acl.targets
+                .iter()
+                .any(|t| t.id == folder && t.name == "Access policies / Finance")
+        );
+        for a in &mut acl.aces {
+            if a.principal_name.as_deref() == Some("Finance") {
+                a.policy_targets = Some(vec![public]);
+            } else {
+                a.policy_targets = Some(vec![private]);
+            }
+        }
+        let saved = access::set_aces(&db, &admin, team, None, &acl.aces)
+            .await
+            .unwrap();
+        for a in &saved.aces {
+            let has_cp = a.rights.iter().any(|r| r == "change-policy");
+            match a.principal_name.as_deref() {
+                Some("Finance") => assert_eq!(a.policy_targets, Some(vec![public])),
+                _ if has_cp => assert_eq!(a.policy_targets, Some(vec![private])),
+                _ => assert_eq!(a.policy_targets, None),
+            }
+        }
+        let kept: i64 = sqlx::query_scalar(
+            "select count(*) from aces_history where acl_id = $1 and policy_targets = array[$2::uuid]",
+        )
+        .bind(team)
+        .bind(folder)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(kept, 1);
+        // An empty list, or one naming something that is no policy, is refused.
+        let mut bad = saved.aces.clone();
+        bad[0].rights.push("change-policy".into());
+        bad[0].policy_targets = Some(vec![]);
+        assert!(matches!(
+            access::set_aces(&db, &admin, team, None, &bad).await,
+            Err(AppError::BadRequest(_))
+        ));
+        bad[0].policy_targets = Some(vec![invoice]);
+        assert!(matches!(
+            access::set_aces(&db, &admin, team, None, &bad).await,
+            Err(AppError::BadRequest(_))
+        ));
+
+        // The Approval authority holds Finance and Managers, so frank is in it.
+        assert!(
+            frank.p().unwrap().contains(
+                &sqlx::query_scalar::<_, Uuid>(
+                    "select id from principals where name = 'Approval authority'"
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap()
+            )
+        );
+    }
+
+    #[sqlx::test]
     async fn users_see_only_what_they_may_read(db: PgPool) {
         seeded(&db).await;
         let admin = as_user(&db, "admin").await;
@@ -1845,6 +1978,7 @@ mod tests {
                 principal_kind: None,
                 principal_name: None,
                 rights: vec!["read".into()],
+                policy_targets: None,
             }],
         )
         .await;
@@ -1945,6 +2079,7 @@ mod tests {
             principal_kind: None,
             principal_name: None,
             rights: vec![r.into()],
+            policy_targets: None,
         };
         let mut aces = access::acl(&db, &admin, finance.acl_id).await.unwrap().aces;
         aces.push(ace("nonsense"));
@@ -1970,6 +2105,7 @@ mod tests {
             names(&ls, |l| &l.name),
             [
                 "Administrators",
+                "Approval authority",
                 "Everyone",
                 "Finance",
                 "Managers",
@@ -2591,7 +2727,7 @@ mod tests {
 
         // Submitting hands it to a manager the user picks.
         let submit = &v.actions[0];
-        assert!(submit.allowed && submit.group.as_deref() == Some("Managers"));
+        assert!(submit.allowed && submit.group.as_deref() == Some("Approval authority"));
         assert!(submit.candidates.iter().any(|c| c.id == smaug_id));
         assert!(step(&db, &sally, run, "submit", None, None).await.is_err());
         assert!(
@@ -2706,9 +2842,9 @@ mod tests {
         let v = runs::view(&db, &smaug, run).await.unwrap();
         assert_eq!(
             (v.proposed_group.as_deref(), v.offered_to_me),
-            (Some("Managers"), true)
+            (Some("Approval authority"), true)
         );
-        assert_eq!(v.steps[1].handed_to.as_deref(), Some("Managers"));
+        assert_eq!(v.steps[1].handed_to.as_deref(), Some("Approval authority"));
         for (who, n) in [(&smaug, 2), (&fmungo, 2), (&peter, 0), (&sally, 0)] {
             assert_eq!(owners::inbox(&db, who).await.unwrap().len(), n);
         }
@@ -3632,7 +3768,11 @@ mod tests {
             .iter()
             .find(|(f, _)| f.ends_with(".workflow.json"))
             .unwrap();
-        assert!(wf.1.contains("\"handover\": \"Managers\""), "{}", wf.1);
+        assert!(
+            wf.1.contains("\"handover\": \"Approval authority\""),
+            "{}",
+            wf.1
+        );
 
         // Back as it is: nothing changes.
         let r = import(&db, &admin, company, files.clone(), false)

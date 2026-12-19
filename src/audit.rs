@@ -378,6 +378,17 @@ pub async fn changes(db: &PgPool, who: &Actor, entry: i64) -> AppResult<Vec<Chan
     Ok(out)
 }
 
+/// The targets of an entry's change-policy right, as text to append.
+macro_rules! targets {
+    ($e:literal) => {
+        concat!(
+            "coalesce(' (change policy only to ' || (select string_agg(coalesce(o_.name, n_.name, '?'), ', ') \
+             from unnest(", $e, ".policy_targets) t_(id) left join objects o_ on o_.id = t_.id \
+             left join nodes n_ on n_.id = t_.id) || ')', '')"
+        )
+    };
+}
+
 /// A policy's entries or a group's members as they were before the action
 /// logged at `at` and after it, when the action replaced them.
 async fn entry_sets(
@@ -395,11 +406,12 @@ async fn entry_sets(
     .fetch_one(db)
     .await?;
     if let Some(t) = t {
-        let before: Vec<String> = sqlx::query_scalar(
-            "select coalesce(p.name, '(deleted)') || ': ' || array_to_string(h.rights, ', ') \
-             from aces_history h left join principals p on p.id = h.principal_id \
-             where h.acl_id = $1 and h.replaced_at = $2 order by h.position",
-        )
+        let before: Vec<String> = sqlx::query_scalar(concat!(
+            "select coalesce(p.name, '(deleted)') || ': ' || array_to_string(h.rights, ', ') || ",
+            targets!("h"),
+            " from aces_history h left join principals p on p.id = h.principal_id \
+             where h.acl_id = $1 and h.replaced_at = $2 order by h.position"
+        ))
         .bind(object)
         .bind(t)
         .fetch_all(db)
@@ -413,9 +425,10 @@ async fn entry_sets(
         .await?;
         let after: Vec<String> = match next {
             Some(n) => sqlx::query_scalar(
-                "select coalesce(p.name, '(deleted)') || ': ' || array_to_string(h.rights, ', ') \
-                 from aces_history h left join principals p on p.id = h.principal_id \
-                 where h.acl_id = $1 and h.replaced_at = $2 order by h.position",
+                concat!("select coalesce(p.name, '(deleted)') || ': ' || array_to_string(h.rights, ', ') || ",
+                targets!("h"),
+                " from aces_history h left join principals p on p.id = h.principal_id \
+                 where h.acl_id = $1 and h.replaced_at = $2 order by h.position"),
             )
             .bind(object)
             .bind(n)
@@ -423,9 +436,10 @@ async fn entry_sets(
             .await?,
             None => {
                 sqlx::query_scalar(
-                    "select p.name || ': ' || array_to_string(a.rights, ', ') \
-                 from aces a join principals p on p.id = a.principal_id \
-                 where a.acl_id = $1 order by a.position",
+                    concat!("select p.name || ': ' || array_to_string(a.rights, ', ') || ",
+                    targets!("a"),
+                    " from aces a join principals p on p.id = a.principal_id \
+                 where a.acl_id = $1 order by a.position"),
                 )
                 .bind(object)
                 .fetch_all(db)

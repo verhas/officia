@@ -500,6 +500,11 @@ pub async fn move_from_inbox(
     if take_policy {
         let r = rights_of(db, who, object_id).await?.unwrap_or_default();
         need(&r, "change-policy", "give it the folder's policy")?;
+        let from: Uuid = sqlx::query_scalar("select acl_id from objects where id = $1")
+            .bind(object_id)
+            .fetch_one(db)
+            .await?;
+        crate::access::need_switch(db, who, from, Some(object_id), n.acl_id).await?;
     }
     let mut tx = db.begin().await?;
     sqlx::query("delete from leaves where object_id = $1")

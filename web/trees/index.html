@@ -127,6 +127,9 @@ dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-s
 .aces select{padding:5px 6px}
 .aces .pc{min-width:220px}
 .aces td.pc select{width:100%}
+.aces tbody.ent tr:first-child td{border-bottom:none}.aces tr.tg td{padding:0 6px 8px 14px;font-size:13px;border-bottom:1px solid var(--line)}.aces tbody.ent tr:only-child td{border-bottom:1px solid var(--line)}
+.aces tr.tg select{padding:3px 6px;margin:2px 4px 2px 0;max-width:260px}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 8px;margin:2px 4px 2px 0;border:1px solid var(--line);border-radius:12px;background:#fff7fb}.chip .ic{width:14px;height:14px}.chip .rm{padding:0 4px}
 dialog.xwide{width:min(1200px,calc(100vw - 32px))}
 .mdsplit{display:grid;grid-template-columns:1fr 1fr;gap:12px;height:60vh}
 .mdsplit textarea,.mdsplit .md{height:100%;min-height:0;margin:0;resize:none}
@@ -410,7 +413,7 @@ async function renderInfo(){
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:it.proposed_group_name?`<dt>Offered to</dt><dd>everyone in ${esc(it.proposed_group_name)}</dd>`:''}</dl>${ownerButtons(it)}
   ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
   if(it.kind==='principal')api('GET',`/groups/${it.object_id}`).then(g=>{if(token===S.infoToken)$('#grpv').outerHTML=membersList(g)},e=>{if(token===S.infoToken)$('#grpv').textContent=e.message});
-  if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces,aclColumns(a.aces,a.object_types))},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
+  if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces,aclColumns(a.aces,a.object_types),a.targets)},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
   try{
     const P=await api('GET',`/objects/${it.object_id}/placements`);if(token!==S.infoToken)return;
     $('#places').innerHTML=P.map(p=>`<li><a href="#${p.node_id}" data-goto="${p.node_id}" data-leaf="${p.leaf_id}" class="${p.leaf_id===it.id?'here':''}">${esc(p.path)}${p.leaf_name!==it.name?` <span class="hint">as “${esc(p.leaf_name)}”</span>`:''}</a></li>`).join('');
@@ -879,7 +882,7 @@ function accessRow(it,target){
   const label={node:'Access',leaf:'Entry access',object:'Document access'}[target];
   return`<dt>${label}</dt><dd>${esc(it.acl_name??'')}${can(it,'change-policy')?` <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="acl" data-target="${target}" data-id="${it.id}" data-cur="${esc(it.acl_id||'')}">Change…</button>`:''}</dd>`;
 }
-const acesTable=(aces,cols=aclColumns(aces,[]))=>aces.length?`<div style="overflow-x:auto"><table class="aces"><thead><tr><th class="pc">Who</th>${actionHead(cols)}</tr></thead><tbody>${aces.map(a=>`<tr><td class="pc">${esc(a.principal_name)} <span class="hint">${esc(a.principal_kind)}</span></td>${cols.map(r=>`<td class="c">${a.rights.includes(r)?'✓':''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="hint">No entries: nobody has any right through this policy.</p>';
+const acesTable=(aces,cols=aclColumns(aces,[]),targets=[])=>aces.length?`<div style="overflow-x:auto"><table class="aces"><thead><tr><th class="pc">Who</th>${actionHead(cols)}</tr></thead><tbody>${aces.map(a=>`<tr><td class="pc">${esc(a.principal_name)} <span class="hint">${esc(a.principal_kind)}</span>${a.policy_targets?`<br><span class="hint">Change policy only to ${a.policy_targets.map(x=>esc(targets.find(t=>t.id===x)?.name||'a policy you may not see')).join(', ')}</span>`:''}</td>${cols.map(r=>`<td class="c">${a.rights.includes(r)?'✓':''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="hint">No entries: nobody has any right through this policy.</p>';
 const membersList=g=>g.principal_id==='00000000-0000-0000-0000-000000000001'?'<p class="hint">Every user, always.</p>':g.members.length?`<ul class="places">${g.members.map(m=>`<li><a>${esc(m.name)} <span class="hint">${esc(m.kind)}</span></a></li>`).join('')}</ul>`+(g.member_of.length?`<p class="hint">Itself a member of ${g.member_of.map(m=>esc(m.name)).join(', ')}.</p>`:''):'<p class="hint">No members yet.</p>';
 async function editGroup(id,ro){
   let g,people;
@@ -1008,34 +1011,51 @@ async function folderTypes(n){
   await act(()=>api('PUT',`/nodes/${n.id}/types`,v),'Saved.');
 }
 async function changeAcl(target,id,cur){
-  let acls;try{acls=await api('GET','/acls')}catch(e){return fail(e)}
-  if(!acls.length)return toast('You may not read any access policy, so there is none you can choose.',true);
+  const path={node:'nodes',leaf:'leaves',object:'objects'}[target];
+  let ch;try{ch=await api('GET',`/${path}/${id}/acl`)}catch(e){return fail(e)}
+  const acls=ch.acls;cur=ch.current;
+  if(!acls.some(a=>a.id!==cur))return toast(ch.limited?`Under “${ch.current_name}” you may not switch to any other policy.`:'You may not read any other access policy, so there is none you can choose.',true);
   const what={node:'this folder',leaf:'this entry',object:'the document'}[target];
-  const p=openDialog(`<h2>Who has access</h2><label>Access policy for ${what}<select name="acl">${acls.map(a=>`<option value="${a.id}"${a.id===cur?' selected':''}>${esc(a.name)}</option>`).join('')}</select></label>${target==='node'?'<label class="row"><input type="checkbox" name="rec"> Also for every folder and entry inside</label>':''}<p class="hint">${target==='object'?'This decides who may open, change and delete the document wherever it appears.':target==='leaf'?'This decides who sees this entry here, renames it and removes it. The document has its own policy.':'This decides who sees the folder, lists it and adds or removes things in it. New things inside start with the same policy.'}</p>`,f=>({acl_id:f.elements.acl.value,recursive:!!f.elements.rec?.checked}));
+  const limits=ch.limited?`<p class="hint">Under “${esc(ch.current_name)}” you may switch only to the policies listed.${target==='node'?' With “every folder and entry inside”, each item inside is checked against its own policy too.':''}</p>`:'';
+  const p=openDialog(`<h2>Who has access</h2>${limits}<label>Access policy for ${what}<select name="acl">${acls.map(a=>`<option value="${a.id}"${a.id===cur?' selected':''}>${esc(a.name)}</option>`).join('')}</select></label>${target==='node'?'<label class="row"><input type="checkbox" name="rec"> Also for every folder and entry inside</label>':''}<p class="hint">${target==='object'?'This decides who may open, change and delete the document wherever it appears.':target==='leaf'?'This decides who sees this entry here, renames it and removes it. The document has its own policy.':'This decides who sees the folder, lists it and adds or removes things in it. New things inside start with the same policy.'}</p>`,f=>({acl_id:f.elements.acl.value,recursive:!!f.elements.rec?.checked}));
   $('#dok').textContent='Apply';
   const v=await p;if(!v)return;
-  const path={node:'nodes',leaf:'leaves',object:'objects'}[target];
   await act(()=>api('PUT',`/${path}/${id}/acl`,v),'Access changed.');
 }
 async function editAcl(id,ro){
-  let acl,people;
-  try{[acl,people,S.types]=await Promise.all([api('GET',`/acls/${id}`),api('GET','/principals'),api('GET','/types')])}catch(e){return fail(e)}
+  let acl,people,pols,folders;
+  try{[acl,people,S.types,pols,folders]=await Promise.all([api('GET',`/acls/${id}`),api('GET','/principals'),api('GET','/types'),api('GET','/acls').catch(()=>[]),api('GET','/acl-folders').catch(()=>[])])}catch(e){return fail(e)}
   const w=can(acl,'write')&&!ro,kinds={group:'Groups',role:'Roles',user:'Users'};
   const opts=sel=>Object.entries(kinds).map(([k,l])=>`<optgroup label="${l}">${people.filter(p=>p.kind===k).map(p=>`<option value="${p.id}"${p.id===sel?' selected':''}>${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
   let shown=acl.object_types.slice(0,1),cols=aclColumns(acl.aces,shown);
-  const row=(a,cols)=>`<tr><td class="pc"><select ${w?'':'disabled'} aria-label="Who">${opts(a.principal_id)}</select></td>${cols.map(r=>`<td class="c"><input type="checkbox" data-r="${r}"${a.rights.includes(r)?' checked':''}${w?'':' disabled'} aria-label="${esc(actionTitle(r))}"></td>`).join('')}<td>${w?'<button type="button" class="rm" aria-label="Remove entry">×</button>':''}</td></tr>`;
-  const current=()=>[...dlg.querySelectorAll('#ab tr')].map(tr=>({principal_id:tr.querySelector('select').value,rights:[...tr.querySelectorAll('[data-r]:checked')].map(c=>c.dataset.r)}));
-  const table=aces=>`<thead><tr><th class="pc">Who</th>${actionHead(cols)}<th></th></tr></thead><tbody id="ab">${aces.map(a=>row(a,cols)).join('')}</tbody>`;
+  // Where an entry's Change policy may switch things to: names of policies
+  // and folders (a folder: every policy in it or below it).
+  const tname=new Map([...acl.targets,...pols,...folders].map(t=>[t.id,t.name])),isFolder=new Set([...folders,...acl.targets].filter(t=>t.folder).map(t=>t.id));
+  const tgRow=(t,n)=>{
+    const only=Array.isArray(t);
+    const chips=only?t.map(x=>`<span class="chip">${isFolder.has(x)?'<svg class="ic"><use href="#i-folder"/></svg>':''}${esc(tname.get(x)||'a policy you may not see')}${w?`<button type="button" class="rm" data-tx="${x}" aria-label="Remove ${esc(tname.get(x)||'')}">×</button>`:''}</span>`).join(''):'';
+    const left=only?[...folders.filter(f=>!t.includes(f.id)).map(f=>({...f,f:1})),...pols.filter(p=>!t.includes(p.id))]:[];
+    const add=w&&only?`<select class="tadd" aria-label="Add a policy or folder"><option value="">Add…</option>${left.some(x=>x.f)?`<optgroup label="Every policy in the folder">${left.filter(x=>x.f).map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</optgroup>`:''}<optgroup label="A policy">${left.filter(x=>!x.f).map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</optgroup></select>`:'';
+    const mode=w?`<select class="tmode" aria-label="Where Change policy may switch to"><option value="">any policy</option><option value="only"${only?' selected':''}>only to…</option></select>`:`<b>${only?'only to':'any policy'}</b>`;
+    return`<tr class="tg"><td colspan="${n}"><span class="hint">Change policy to</span> ${mode} ${chips}${add}${only&&!t.length?'<span class="hint">Add at least one.</span>':''}</td></tr>`;
+  };
+  const row=(a,cols)=>{const cp=a.rights.includes('change-policy');return`<tbody class="ent" data-t='${a.policy_targets?esc(JSON.stringify(a.policy_targets)):''}'><tr><td class="pc"><select ${w?'':'disabled'} aria-label="Who">${opts(a.principal_id)}</select></td>${cols.map(r=>`<td class="c"><input type="checkbox" data-r="${r}"${a.rights.includes(r)?' checked':''}${w?'':' disabled'} aria-label="${esc(actionTitle(r))}"></td>`).join('')}<td>${w?'<button type="button" class="rm" aria-label="Remove entry">×</button>':''}</td></tr>${cp?tgRow(a.policy_targets,cols.length+2):''}</tbody>`};
+  const targetsOf=tb=>tb.dataset.t?JSON.parse(tb.dataset.t):null;
+  const current=()=>[...dlg.querySelectorAll('#at tbody.ent')].map(tb=>{const rights=[...tb.querySelectorAll('[data-r]:checked')].map(c=>c.dataset.r);return{principal_id:tb.querySelector('select').value,rights,policy_targets:rights.includes('change-policy')?targetsOf(tb):null}});
+  const redrawTargets=tb=>{tb.querySelector('tr.tg')?.remove();if(tb.querySelector('[data-r="change-policy"]:checked'))tb.insertAdjacentHTML('beforeend',tgRow(targetsOf(tb),cols.length+2))};
+  const setTargets=(tb,t)=>{tb.dataset.t=t?JSON.stringify(t):'';redrawTargets(tb)};
+  const table=aces=>`<thead><tr><th class="pc">Who</th>${actionHead(cols)}<th></th></tr></thead>${aces.map(a=>row(a,cols)).join('')}`;
   const typeOpts=()=>`<option value=""${shown.length?'':' selected'}>Built-in actions only</option>`+(S.types||[]).filter(t=>t.actions.length||shown.includes(t.name)).map(t=>`<option value="${esc(t.name)}"${shown.includes(t.name)?' selected':''}>${esc(t.title)} · ${t.actions.map(a=>esc(actionTitle(a))).join(', ')||'no further actions'}</option>`).join('');
   const shownText=()=>acl.object_types.length>1?`This policy controls objects of several types (${acl.object_types.map(t=>esc(tlabel(t))).join(', ')}). A policy is best kept for one type.`:'';
   const p=openDialog(`<h2>${w?'Edit':'View'} access policy</h2><label>Name<input name="name" value="${esc(acl.name)}" maxlength="255" ${w?'required':'readonly'}></label>
     <div style="overflow-x:auto"><table class="aces" id="at">${table(acl.aces)}</table></div>
     <div class="row" style="margin-top:8px">${w?'<button type="button" class="btn" id="aadd">Add entry</button>':''}<label style="display:flex;align-items:center;gap:8px;margin:0;flex:1;font-weight:400">Show actions for<select id="atype" aria-label="Show the actions of type" style="flex:1">${typeOpts()}</select></label></div>
     <p class="hint" id="ashown">${shownText()}</p>
-    <p class="hint">Each entry gives a user, group or role rights on everything this policy controls. Read: see it (a folder: list it). Write: change it (a folder: add and remove things in it). Delete: remove it. Change policy: put it under another policy. Further actions show for the type chosen above, and whenever an entry grants them. Rights add up; there is no deny. This policy itself is controlled by <b>${esc(acl.acl_name)}</b>.</p>`,f=>{
+    <p class="hint">Each entry gives a user, group or role rights on everything this policy controls. Read: see it (a folder: list it). Write: change it (a folder: add and remove things in it). Delete: remove it. Change policy: put it under another policy; below the entry you may limit which policies, or folders of policies, it may switch to. Further actions show for the type chosen above, and whenever an entry grants them. Rights add up; there is no deny. This policy itself is controlled by <b>${esc(acl.acl_name)}</b>.</p>`,f=>{
       if(!w)return null;
       const aces=current();
       if(aces.some(a=>!a.rights.length))throw new Error('Every entry needs at least one right. Remove the entries without any.');
+      if(aces.some(a=>a.policy_targets&&!a.policy_targets.length))throw new Error('An entry limits Change policy to “only to…” but names no policy or folder. Add one, or choose “any policy”.');
       const name=f.elements.name.value.trim();if(!name)throw new Error('A name cannot be empty.');
       return{name,aces};
     });
@@ -1047,8 +1067,13 @@ async function editAcl(id,ro){
     $('#at').innerHTML=table(aces);
   });
   if(w){
-    $('#aadd').addEventListener('click',()=>{$('#ab').insertAdjacentHTML('beforeend',row({principal_id:'',rights:['read']},cols))});
-    $('#at').addEventListener('click',e=>{const b=e.target.closest('.rm');if(b)b.closest('tr').remove()});
+    $('#aadd').addEventListener('click',()=>{$('#at').insertAdjacentHTML('beforeend',row({principal_id:'',rights:['read']},cols))});
+    $('#at').addEventListener('click',e=>{const b=e.target.closest('.rm');if(!b)return;const tb=b.closest('tbody.ent');
+      if(b.dataset.tx)setTargets(tb,targetsOf(tb).filter(x=>x!==b.dataset.tx));else tb.remove()});
+    $('#at').addEventListener('change',e=>{const tb=e.target.closest('tbody.ent');if(!tb)return;
+      if(e.target.dataset.r==='change-policy')redrawTargets(tb);
+      else if(e.target.classList.contains('tmode'))setTargets(tb,e.target.value?(targetsOf(tb)||[]):null);
+      else if(e.target.classList.contains('tadd')&&e.target.value)setTargets(tb,[...(targetsOf(tb)||[]),e.target.value]);});
   }
   const v=await p;if(!v)return;
   await act(()=>api('PUT',`/acls/${id}`,v),'Access policy saved.');

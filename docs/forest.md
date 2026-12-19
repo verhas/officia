@@ -174,6 +174,46 @@ needs change-policy on that thing and read on the new ACL. Changing an ACL's
 entries is changing the ACL's content, so it needs write on the ACL itself, that
 is, write granted by the ACL that controls it.
 
+### Where change-policy may switch to
+
+An entry that grants change-policy may also limit where its holders switch
+things to (`aces.policy_targets`, migration 0026). The list names policies and
+folders; a folder stands for every policy in it or below it, so "Access
+policies / Finance" covers Finance's policies, new ones included. No list (null)
+means any policy, as before; an empty list, or a list on an entry without
+change-policy, is refused.
+
+Switching a thing from policy X to Y is allowed when one of X's entries that
+applies to the user (directly, through a group at any depth, or through a role
+on the object, such as Owner) grants change-policy and has no list, or lists Y
+or a folder holding Y. Rights only allow, so whatever is not listed is out:
+"to Y and Z, but not H, K or L" is the list Y, Z. Reading Y is still needed.
+Administrators' entries carry no list, and god mode is never limited.
+
+The rule applies wherever a policy is switched: the Change… button for a
+folder, an entry or a document; "every folder and entry inside", where each
+item inside is checked against its own policy; filing from the inbox with the
+folder's policy; and import.
+
+`GET /api/{nodes|leaves|objects}/{id}/acl` lists the policies the user may
+switch the thing to (`current`, `limited`, `acls`), which is what the dialog
+offers. `GET /api/acl-folders` lists the folders that hold policies, to name as
+targets. In the policy editor a row under each entry with change-policy sets
+the list: *any policy* or *only to…* with policies and folders. The activity
+log shows the lists when it compares a policy's entries before and after a
+change.
+
+In the sample data, Finance may switch what "Finance team" controls only to
+the policies in Access policies / Finance.
+
+### Groups of groups
+
+A group's members are users and groups. Membership is followed to any depth for
+policy entries, hand overs, group offers and the people a workflow step offers
+a run to. Name a group for what it is for: the sample *Approval authority* has
+Finance and Managers as members; the sample purchase workflow hands a request
+to it, and the Purchases policy lets it approve.
+
 ### Actions
 
 The `actions` table lists what an entry can grant:

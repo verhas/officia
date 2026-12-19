@@ -68,6 +68,20 @@ pub async fn ensure_demo_users(db: &PgPool) -> anyhow::Result<()> {
     let production = groups::ensure_group(db, "group", "Production").await?;
     // A role: whoever a filled form names in its "approver" field.
     groups::ensure_group(db, "role", "Approver").await?;
+    // A group of groups: who approves, named for what it is for rather than
+    // as "Finance and Managers". Its members are set when it is made; later
+    // changes to it stay.
+    let made: bool = sqlx::query_scalar(
+        "select exists (select 1 from principals where kind = 'group' and name = 'Approval authority')",
+    )
+    .fetch_one(db)
+    .await?;
+    let approval = groups::ensure_group(db, "group", "Approval authority").await?;
+    if !made {
+        for g in [finance, managers] {
+            access::add_member(db, approval, g).await?;
+        }
+    }
     // The Sales user was called anna before: s for Sales, like f for Finance
     // and m for Managers. Rename her in databases made before.
     sqlx::query(
@@ -133,6 +147,7 @@ fn ace(principal: uuid::Uuid, rights: &[&str]) -> Ace {
         principal_kind: None,
         principal_name: None,
         rights: rights.iter().map(|r| r.to_string()).collect(),
+        policy_targets: None,
     }
 }
 
@@ -153,11 +168,12 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         .fetch_one(db)
         .await
     };
-    let (sales_g, finance_g, managers, approver) = (
+    let (sales_g, finance_g, managers, approver, approval) = (
         group("Sales").await?,
         group("Finance").await?,
         group("Managers").await?,
         group("Approver").await?,
+        group("Approval authority").await?,
     );
     const OWN: &[&str] = &["read", "write", "delete", "hand-over"];
     const ALL: &[&str] = &[
@@ -359,18 +375,19 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         Content::Form(sample_workflow(
             purchase_form.object_id,
             reason_form.object_id,
-            managers,
+            approval,
         )),
     )
     .await?;
     crate::workflow::publish(db, sys, purchase.object_id, "1.0.0").await?;
-    // Anyone may ask for a purchase, managers approve. The folder takes runs
-    // and their forms only, and offers a run first.
+    // Anyone may ask for a purchase, the Approval authority (Finance and
+    // Managers) approves. The folder takes runs and their forms only, and
+    // offers a run first.
     let purchases_acl = acl(
         "Purchases",
         vec![
             ace(EVERYONE, &["read", "write"]),
-            ace(managers, &["approve", "accept-ownership"]),
+            ace(approval, &["approve", "accept-ownership"]),
             ace(OWNER_ROLE, OWN),
             ace(ADMINISTRATORS, ALL),
         ],
@@ -488,6 +505,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         "accept-ownership",
     ];
     let mut public_of = std::collections::HashMap::new();
+    let mut folder_of = std::collections::HashMap::new();
     for dept in ["Sales", "Finance", "Managers", "Production"] {
         let g = group(dept).await?;
         let folder = tree::create_node(db, sys, policies.root_id, dept).await?.id;
@@ -515,11 +533,24 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
             access::set_acl(db, sys, Target::Object, id, public, false).await?;
         }
         public_of.insert(dept, public);
+        folder_of.insert(dept, folder);
     }
 
     // Production's own corner of the company.
     let prod = tree::create_node(db, sys, root, "Production").await?.id;
     access::set_acl(db, sys, Target::Node, prod, public_of["Production"], false).await?;
+
+    // Finance may switch what "Finance team" controls, but only to its own
+    // policies: those in Access policies / Finance.
+    sqlx::query(
+        "update aces set rights = array_append(rights, 'change-policy'), policy_targets = array[$3::uuid] \
+         where acl_id = $1 and principal_id = $2 and not 'change-policy' = any(rights)",
+    )
+    .bind(finance_acl)
+    .bind(finance_g)
+    .bind(folder_of["Finance"])
+    .execute(db)
+    .await?;
     add(
         prod,
         "note",
@@ -533,21 +564,21 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
 }
 
 /// A purchase request: submitted, then approved, rejected or sent back by
-/// a manager.
+/// the Approval authority.
 fn sample_workflow(
     form: uuid::Uuid,
     reason: uuid::Uuid,
-    managers: uuid::Uuid,
+    approval: uuid::Uuid,
 ) -> serde_json::Value {
     let ok = json!([{ "key": "ok", "title": "OK" }]);
     json!({
         "title": "Purchase approval",
-        "description": "Someone asks for a purchase, a manager decides.",
+        "description": "Someone asks for a purchase, the Approval authority decides.",
         "form": form,
         "start": "draft",
         "states": [
             { "key": "draft", "title": "Draft", "x": 40, "y": 160 },
-            { "key": "waiting", "title": "Waiting for approval", "handover": managers, "x": 310, "y": 160 },
+            { "key": "waiting", "title": "Waiting for approval", "handover": approval, "x": 310, "y": 160 },
             { "key": "approved", "title": "Approved", "x": 600, "y": 60 },
             { "key": "rejected", "title": "Rejected", "x": 600, "y": 260 }
         ],
