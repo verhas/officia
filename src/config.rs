@@ -11,6 +11,9 @@ pub struct Config {
     /// Development conveniences, such as creating a first user.
     /// Only ever true in debug builds.
     pub dev: bool,
+    /// A linked directory and the folder it holds: `OFFICIA_LINK_DIR` and
+    /// `OFFICIA_LINK_FOLDER`, such as `Company`.
+    pub link: Option<(PathBuf, String)>,
 }
 
 impl Config {
@@ -31,11 +34,26 @@ impl Config {
         if dev_requested && !dev {
             tracing::warn!("OFFICIA_DEV is ignored in release builds");
         }
+        let link = match (
+            std::env::var("OFFICIA_LINK_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            std::env::var("OFFICIA_LINK_FOLDER")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(d), Some(f)) => Some((d.into(), f)),
+            (None, None) => None,
+            _ => anyhow::bail!(
+                "a linked directory needs both OFFICIA_LINK_DIR and OFFICIA_LINK_FOLDER"
+            ),
+        };
         Ok(Self {
             database_url,
             addr,
             web_dir,
             dev,
+            link,
         })
     }
 }

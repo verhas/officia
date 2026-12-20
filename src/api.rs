@@ -80,6 +80,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/inbox/{id}/move", post(move_from_inbox))
         .route("/api/scripts/check", post(check_script))
         .route("/api/nodes/{id}/export", post(export_folder))
+        .route("/api/link", get(link_status))
+        .route("/api/link/import/preview", post(link_preview))
+        .route("/api/link/import", post(link_import))
         .route(
             "/api/nodes/{id}/import/preview",
             post(preview_import).layer(DefaultBodyLimit::max(exchange::MAX_UPLOAD)),
@@ -1071,6 +1074,36 @@ async fn export_folder(
         bytes,
     )
         .into_response())
+}
+
+/// The linked directory: which, and what is not written to it now.
+async fn link_status(State(s): State<AppState>, _: Actor) -> Json<crate::link::Status> {
+    Json(match &s.link {
+        Some(l) => l.status().await,
+        None => crate::link::Status {
+            linked: false,
+            dir: None,
+            folder_id: None,
+            folder_path: None,
+            blocked: Vec::new(),
+        },
+    })
+}
+
+fn linked(s: &AppState) -> AppResult<&crate::link::Link> {
+    s.link
+        .as_deref()
+        .ok_or_else(|| AppError::NotFound("no directory is linked".into()))
+}
+
+/// What importing the linked directory would do; nothing changes.
+async fn link_preview(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(linked(&s)?.import(&s.db, &who, false).await?))
+}
+
+/// Imports the linked directory into its folder.
+async fn link_import(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(linked(&s)?.import(&s.db, &who, true).await?))
 }
 
 #[derive(Deserialize)]

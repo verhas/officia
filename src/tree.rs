@@ -1343,6 +1343,20 @@ pub async fn add_object(
     name: &str,
     content: Content,
 ) -> AppResult<Leaf> {
+    add_object_with_id(db, who, node_id, object_type, name, content, None).await
+}
+
+/// The same, with the object's id given; the sample data uses it, so that its
+/// definitions have the same ids in every database.
+pub async fn add_object_with_id(
+    db: &PgPool,
+    who: &Actor,
+    node_id: Uuid,
+    object_type: &str,
+    name: &str,
+    content: Content,
+    id: Option<Uuid>,
+) -> AppResult<Leaf> {
     let name = clean_name(name)?;
     let n = node(db, who, node_id).await?;
     need(&n.rights, WRITE, "put things into this folder")?;
@@ -1402,8 +1416,10 @@ pub async fn add_object(
     }
     let mut tx = db.begin().await?;
     let object_id: Uuid = sqlx::query_scalar(
-        "insert into objects (kind, type, name, owner_id, content_type, bytes, text_content, form_data, acl_id) \
-         values ($1::object_kind, $2, $3, $4, $5, $6, $7, $8, $9) returning id",
+        "insert into objects (id, kind, type, name, owner_id, content_type, bytes, text_content, \
+         form_data, acl_id) \
+         values (coalesce($10, gen_random_uuid()), $1::object_kind, $2, $3, $4, $5, $6, $7, $8, $9) \
+         returning id",
     )
     .bind(kind)
     .bind(object_type)
@@ -1414,6 +1430,7 @@ pub async fn add_object(
     .bind(text)
     .bind(form)
     .bind(n.acl_id)
+    .bind(id)
     .fetch_one(&mut *tx)
     .await?;
     if let Some(aces) = aces {
@@ -3744,6 +3761,137 @@ mod tests {
             crate::groups::update_group(&db, &sophie, sales, None, Some(&members[..1])).await,
             Err(AppError::Forbidden(_))
         ));
+    }
+
+    #[sqlx::test]
+    async fn a_linked_directory_follows_changes(db: PgPool) {
+        use crate::link::Link;
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let dir = std::env::temp_dir().join(format!("officia-link-{}", Uuid::new_v4()));
+        let link = Link::start(&db, dir.clone(), "Company", false)
+            .await
+            .unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let wf = dir.join("Workflows/Purchase approval.workflow.json");
+        let reason = dir.join("Workflows/Reason for a decision.action-form.json");
+        assert!(wf.exists() && reason.exists());
+        assert!(dir.join("_folder.json").exists());
+        // The sample's definitions have the same ids in every database.
+        let meta = std::fs::read_to_string(dir.join("Forms/Purchase request.form.json.meta.json"))
+            .unwrap();
+        let id = crate::dev::sample_id("form-definition", "Purchase request");
+        assert!(meta.contains(&id.to_string()), "{meta}");
+        // Somebody's file that is not a definition is left alone.
+        std::fs::write(dir.join("README.md"), "mine").unwrap();
+
+        // A save is written out.
+        let (leaf_id, form_id): (Uuid, Uuid) = sqlx::query_as(
+            "select l.id, l.object_id from leaves l where l.name = 'Reason for a decision'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let form = |title: &str| {
+            json!({ "title": title, "type": "object",
+                    "properties": { "reason": { "title": "Reason", "type": "string" } } })
+        };
+        set_content(&db, &admin, form_id, form("Why"))
+            .await
+            .unwrap();
+        assert!(link.write_out(&db).await.is_empty());
+        assert!(
+            std::fs::read_to_string(&reason)
+                .unwrap()
+                .contains("\"Why\"")
+        );
+
+        // Changed on disk, as by a git pull: a save does not overwrite it.
+        let pulled = std::fs::read_to_string(&reason)
+            .unwrap()
+            .replace("\"Why\"", "\"Pulled\"");
+        std::fs::write(&reason, &pulled).unwrap();
+        set_content(&db, &admin, form_id, form("Mine"))
+            .await
+            .unwrap();
+        let told = link.write_out(&db).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].contains("import from the linked directory"),
+            "{}",
+            told[0]
+        );
+        assert_eq!(std::fs::read_to_string(&reason).unwrap(), pulled);
+        // Said once; the state shows it until it is solved.
+        assert!(link.write_out(&db).await.is_empty());
+        assert_eq!(link.status().await.blocked.len(), 1);
+
+        // Importing takes the file; then saves are written again.
+        let r = link.import(&db, &admin, false).await.unwrap();
+        let it = r.items.iter().find(|i| i.id == Some(form_id)).unwrap();
+        assert!(it.changed_here && it.status == "changed", "{it:?}");
+        let r = link.import(&db, &admin, true).await.unwrap();
+        assert!(r.applied, "{:?}", r.items);
+        assert!(link.write_out(&db).await.is_empty());
+        assert!(link.status().await.blocked.is_empty());
+        let title: String =
+            sqlx::query_scalar("select form_data->>'title' from objects where id = $1")
+                .bind(form_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(title, "Pulled");
+        set_content(&db, &admin, form_id, form("Again"))
+            .await
+            .unwrap();
+        assert!(link.write_out(&db).await.is_empty());
+        assert!(
+            std::fs::read_to_string(&reason)
+                .unwrap()
+                .contains("\"Again\"")
+        );
+
+        // A rename moves the file; a removed item takes its files away.
+        rename_leaf(&db, &admin, leaf_id, "Reason").await.unwrap();
+        assert!(link.write_out(&db).await.is_empty());
+        let renamed = dir.join("Workflows/Reason.action-form.json");
+        assert!(renamed.exists() && !reason.exists());
+        delete_leaf(&db, &admin, leaf_id).await.unwrap();
+        assert!(link.write_out(&db).await.is_empty());
+        assert!(!renamed.exists());
+        assert!(
+            !dir.join("Workflows/Reason.action-form.json.meta.json")
+                .exists()
+        );
+        assert!(dir.join("README.md").exists());
+
+        // A new database is filled from the directory: here, a folder that
+        // does not exist yet.
+        let copy = Link::start(&db, dir.clone(), "Mirror/Definitions", true)
+            .await
+            .unwrap();
+        let mirror = copy.folder();
+        let l = listing(&db, &admin, mirror, false).await.unwrap();
+        let names = names(&l.nodes, |n| n.name.as_str());
+        assert!(names.contains(&"Workflows".to_string()), "{names:?}");
+        let placed: bool = sqlx::query_scalar(
+            "select exists (select 1 from leaves l join nodes n on n.id = l.node_id \
+             where n.parent_id = $1 and n.name = 'Forms' and l.object_id = $2)",
+        )
+        .bind(mirror)
+        .bind(id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(placed);
+        // An existing database is not read at start.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            Link::start(&db, dir.clone(), "Nowhere", false)
+                .await
+                .is_err()
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[sqlx::test]

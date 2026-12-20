@@ -151,6 +151,19 @@ fn ace(principal: uuid::Uuid, rights: &[&str]) -> Ace {
     }
 }
 
+const DEFINITION_TYPES: [&str; 4] = [
+    "workflow-script",
+    "workflow-definition",
+    "form-definition",
+    "workflow-action-form",
+];
+
+/// The id of a sample definition: the same in every database.
+pub fn sample_id(ty: &str, name: &str) -> uuid::Uuid {
+    const NS: uuid::Uuid = uuid::Uuid::from_u128(0x6f66_6669_6369_6100_0000_0000_0000_0001);
+    uuid::Uuid::new_v5(&NS, format!("officia-sample/{ty}/{name}").as_bytes())
+}
+
 /// On a database without trees, creates sample trees that share objects and
 /// show access control: "Access policies" holds the ACLs, "Company" is
 /// arranged by department and "Customers" by customer.
@@ -238,8 +251,11 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     // before filling it is enough.
     let set = |id, acl| access::set_acl(db, sys, Target::Node, id, acl, false);
 
+    // Definitions get the same ids in every database, so that a linked
+    // directory filled from another sample database names the same objects.
     let add = |node, ty: &'static str, name: &'static str, content| async move {
-        tree::add_object(db, sys, node, ty, name, content).await
+        let id = DEFINITION_TYPES.contains(&ty).then(|| sample_id(ty, name));
+        tree::add_object_with_id(db, sys, node, ty, name, content, id).await
     };
     let text = |s: &str| Content::Text(s.to_string());
     let file = |ctype: &str, s: &str| Content::File {
@@ -302,13 +318,14 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     for (area, forms_in) in SAMPLE_FORMS {
         let folder = tree::create_node(db, sys, forms, area).await?.id;
         for (name, fields) in *forms_in {
-            tree::add_object(
+            tree::add_object_with_id(
                 db,
                 sys,
                 folder,
                 "form-definition",
                 name,
                 Content::Form(sample_form(name, fields)),
+                Some(sample_id("form-definition", &format!("{area}/{name}"))),
             )
             .await?;
         }

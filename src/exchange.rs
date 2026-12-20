@@ -26,18 +26,18 @@ pub const IMPORT: &str = "import";
 
 /// The types that are exported and imported, with the end of their file
 /// names.
-const TYPES: [(&str, &str); 4] = [
+pub const TYPES: [(&str, &str); 4] = [
     ("workflow-script", ".star"),
     ("workflow-definition", ".workflow.json"),
     ("form-definition", ".form.json"),
     ("workflow-action-form", ".action-form.json"),
 ];
-const META: &str = ".meta.json";
-const FOLDER: &str = "_folder.json";
+pub const META: &str = ".meta.json";
+pub const FOLDER: &str = "_folder.json";
 
 /// How much an upload may hold.
 pub const MAX_UPLOAD: usize = 32 * 1024 * 1024;
-const MAX_FILES: usize = 5000;
+pub const MAX_FILES: usize = 5000;
 
 fn ending(ty: &str) -> Option<&'static str> {
     TYPES.iter().find(|(t, _)| *t == ty).map(|(_, e)| *e)
@@ -116,7 +116,7 @@ macro_rules! hash {
 }
 
 /// Marks objects as being, in Officia, as they are in the files now.
-async fn remember<'e>(db: impl sqlx::PgExecutor<'e>, ids: &[Uuid]) -> AppResult<()> {
+pub(crate) async fn remember<'e>(db: impl sqlx::PgExecutor<'e>, ids: &[Uuid]) -> AppResult<()> {
     sqlx::query(concat!(
         "insert into definition_sync (object_id, hash) select id, ",
         hash!(),
@@ -204,6 +204,36 @@ async fn policy_name(db: &PgPool, acl: Uuid) -> AppResult<String> {
 /// The definitions in a folder and the folders inside, that the user may
 /// read, as a ZIP. Returns the file name too.
 pub async fn export(db: &PgPool, who: &Actor, node_id: Uuid) -> AppResult<(String, Vec<u8>)> {
+    let (top, files) = collect(db, who, node_id).await?;
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let failed = |e: String| AppError::Internal(anyhow::anyhow!("cannot write the ZIP: {e}"));
+    for f in &files {
+        zip.start_file(&f.path, options)
+            .map_err(|e| failed(e.to_string()))?;
+        zip.write_all(f.text.as_bytes())
+            .map_err(|e| failed(e.to_string()))?;
+    }
+    let bytes = zip
+        .finish()
+        .map_err(|e| failed(e.to_string()))?
+        .into_inner();
+    let ids: Vec<Uuid> = files.iter().filter_map(|f| f.object).collect();
+    remember(db, &ids).await?;
+    Ok((format!("{}.zip", file_name(&top)), bytes))
+}
+
+/// One file of an export.
+pub struct OutFile {
+    pub path: String,
+    pub text: String,
+    /// The object the file holds; none for meta files and `_folder.json`.
+    pub object: Option<Uuid>,
+}
+
+/// The files of an export of a folder, and the folder's name.
+pub async fn collect(db: &PgPool, who: &Actor, node_id: Uuid) -> AppResult<(String, Vec<OutFile>)> {
     let top = tree::node(db, who, node_id).await?;
     if !has(&top.rights, READ) {
         return Err(AppError::NotFound("no such folder".into()));
@@ -225,8 +255,8 @@ pub async fn export(db: &PgPool, who: &Actor, node_id: Uuid) -> AppResult<(Strin
     .await?;
     let mut dirs: HashMap<Uuid, String> = HashMap::new();
     let mut taken: HashMap<Uuid, HashSet<String>> = HashMap::new();
-    let mut files: Vec<(String, String)> = Vec::new();
-    let mut exported = Vec::new();
+    let mut files: Vec<OutFile> = Vec::new();
+    let file = |path: String, text: String, object: Option<Uuid>| OutFile { path, text, object };
     for (id, parent, name, acl, readable) in nodes {
         let dir = if id == node_id {
             String::new()
@@ -245,7 +275,7 @@ pub async fn export(db: &PgPool, who: &Actor, node_id: Uuid) -> AppResult<(Strin
             name: Some(name),
             policy: Some(policy_name(db, acl).await?),
         };
-        files.push((format!("{dir}{FOLDER}"), pretty(&meta)));
+        files.push(file(format!("{dir}{FOLDER}"), pretty(&meta), None));
         dirs.insert(id, dir);
     }
     let types: Vec<&str> = TYPES.iter().map(|(t, _)| *t).collect();
@@ -273,7 +303,7 @@ pub async fn export(db: &PgPool, who: &Actor, node_id: Uuid) -> AppResult<(Strin
     .fetch_all(db)
     .await?;
     let mut seen = HashSet::new();
-    for (node, leaf_name, id, ty, name, text, form, acl) in leaves {
+    for (node, leaf_name, id, ty, obj_name, text, form, acl) in leaves {
         // An object in several folders is written once.
         if !seen.insert(id) || !has(&object_rights(db, who, id).await.unwrap_or_default(), READ) {
             continue;
@@ -289,34 +319,17 @@ pub async fn export(db: &PgPool, who: &Actor, node_id: Uuid) -> AppResult<(Strin
             _ => pretty(&form.unwrap_or(Value::Null)),
         };
         let t = taken.entry(node).or_default();
-        let file = unique(t, &file_name(&leaf_name), end);
+        let name = unique(t, &file_name(&leaf_name), end);
         let meta = Meta {
             id,
             ty,
-            name,
+            name: obj_name,
             policy: Some(policy_name(db, acl).await?),
         };
-        files.push((format!("{dir}{file}{META}"), pretty(&meta)));
-        files.push((format!("{dir}{file}"), content));
-        exported.push(id);
+        files.push(file(format!("{dir}{name}{META}"), pretty(&meta), None));
+        files.push(file(format!("{dir}{name}"), content, Some(id)));
     }
-
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let failed = |e: String| AppError::Internal(anyhow::anyhow!("cannot write the ZIP: {e}"));
-    for (path, text) in files {
-        zip.start_file(path, options)
-            .map_err(|e| failed(e.to_string()))?;
-        zip.write_all(text.as_bytes())
-            .map_err(|e| failed(e.to_string()))?;
-    }
-    let bytes = zip
-        .finish()
-        .map_err(|e| failed(e.to_string()))?
-        .into_inner();
-    remember(db, &exported).await?;
-    Ok((format!("{}.zip", file_name(&top.name)), bytes))
+    Ok((top.name, files))
 }
 
 // ---------------------------------------------------------------- import

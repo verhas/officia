@@ -62,6 +62,9 @@ fn action(method: &Method, route: &str) -> String {
         ("PUT", "/api/objects/{id}/owner") => "set owner",
         ("DELETE", "/api/inbox/{id}") => "dismiss inbox notice",
         ("POST", "/api/inbox/{id}/move") => "move from inbox",
+        ("POST", "/api/nodes/{id}/export") => "export definitions",
+        ("POST", "/api/nodes/{id}/import") => "import definitions",
+        ("POST", "/api/link/import") => "import the linked directory",
         ("POST", "/api/users") => "add user",
         ("DELETE", "/api/users/{id}") => "delete user",
         ("PUT", "/api/users/{id}/password") => "set password",
@@ -119,6 +122,7 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
         "/api/objects/{id}/workflow/check"
             | "/api/scripts/check"
             | "/api/nodes/{id}/import/preview"
+            | "/api/link/import/preview"
     ) {
         return next.run(req).await;
     }

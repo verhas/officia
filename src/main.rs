@@ -9,6 +9,7 @@ mod dev;
 mod error;
 mod exchange;
 mod groups;
+mod link;
 mod owners;
 mod runs;
 mod script;
@@ -17,7 +18,7 @@ mod types;
 mod users;
 mod workflow;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
@@ -29,6 +30,8 @@ use tracing_subscriber::EnvFilter;
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
+    /// The linked directory, when there is one.
+    pub link: Option<Arc<link::Link>>,
 }
 
 #[tokio::main]
@@ -56,22 +59,35 @@ async fn main() -> anyhow::Result<()> {
         .context("database migration failed")?;
     tracing::info!("database is up to date");
 
+    // A new database: the linked directory may fill it.
+    let fresh: bool = sqlx::query_scalar("select not exists (select 1 from trees)")
+        .fetch_one(&db)
+        .await?;
     if cfg.dev {
         dev::ensure_admin(&db).await?;
         dev::ensure_demo_users(&db).await?;
         dev::seed_trees(&db).await?;
     }
 
-    let state = AppState { db };
+    let link = match &cfg.link {
+        Some((dir, folder)) => Some(link::Link::start(&db, dir.clone(), folder, fresh).await?),
+        None => None,
+    };
+    let state = AppState { db, link };
     let mut app = Router::new().route("/api/health", get(health));
     // No login yet, so the data API is only available in development mode.
     // Every change through it is written to the activity log.
     if cfg.dev {
         app = app.merge(
-            api::router().route_layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                audit::record,
-            )),
+            api::router()
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    audit::record,
+                ))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    link::after,
+                )),
         );
     } else {
         tracing::warn!("not in development mode: the data API is disabled until login exists");

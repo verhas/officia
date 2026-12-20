@@ -226,6 +226,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <symbol id="i-other" viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 8h6M9 12h6"/></symbol>
 </svg>
 
+<script src="/common/link.js"></script>
 <script src="/common/markdown.js"></script>
 <script src="/common/script-template.js"></script>
 <script>
@@ -287,6 +288,7 @@ async function loadListing(){
 }
 async function refresh(){
   try{S.trees=await api('GET','/trees')}catch(e){fail(e);return}
+  if(S.link?.linked)S.link=await api('GET','/link').catch(()=>S.link);
   const ids=[...S.kids.keys()];const res=await Promise.allSettled(ids.map(id=>api('GET',`/nodes/${id}/children`)));
   ids.forEach((id,i)=>{if(res[i].status==='fulfilled')S.kids.set(id,res[i].value);else{S.kids.delete(id);S.open.delete(id)}});
   await loadListing();render();
@@ -402,13 +404,13 @@ async function renderInfo(){
   if(s.items.length>1){el.innerHTML=`<h2>${s.items.length} selected</h2><p class="hint">${s.nodes.length} folder${s.nodes.length===1?'':'s'}, ${s.leaves.length} item${s.leaves.length===1?'':'s'}. Drag them onto a folder to move them; hold Alt (Option) while dropping to place items there too.</p>`;return}
   if(!s.items.length){
     const n=L.node,root=!n.parent_id;
-    el.innerHTML=`<svg class="ic big"><use href="#i-${root?'tree':'folder'}"/></svg><h2>${esc(n.name)}</h2><dl><dt>${root?'Tree':'Folder'}</dt><dd>${esc(L.path.map(c=>c.name).join(' / '))}</dd><dt>Contains</dt><dd>${n.child_count} folder${n.child_count===1?'':'s'}, ${n.leaf_count} item${n.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd>${accessRow(n,'node')}${typesRow(n)}<dt>You may</dt><dd>${mayText(n,true)}</dd></dl>
+    el.innerHTML=`<svg class="ic big"><use href="#i-${root?'tree':'folder'}"/></svg><h2>${esc(n.name)}</h2><dl><dt>${root?'Tree':'Folder'}</dt><dd>${esc(L.path.map(c=>c.name).join(' / '))}</dd><dt>Contains</dt><dd>${n.child_count} folder${n.child_count===1?'':'s'}, ${n.leaf_count} item${n.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd>${accessRow(n,'node')}${typesRow(n)}${linkRow(n)}<dt>You may</dt><dd>${mayText(n,true)}</dd></dl>
     <div class="acts">${can(n,'write')?`<button class="btn" data-act="rencur">Rename ${root?'tree':'folder'}</button>`:''}${root&&can(n,'delete')&&S.me?.forest_rights?.includes('write')?'<button class="btn" data-act="deltree">Delete tree</button>':''}${exchangeButtons(n)}</div>
     <p class="hint">Double-click a folder to open it. Drag items onto folders here, in the path above or in the trees on the left. Hold Alt (Option) while dropping to place an item in a second folder instead of moving it.</p>`;
     return;
   }
   const it=s.items[0];
-  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}${typesRow(it)}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button>${exchangeButtons(it)}</div>`;return}
+  if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}${typesRow(it)}${linkRow(it)}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button>${exchangeButtons(it)}</div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:it.proposed_group_name?`<dt>Offered to</dt><dd>everyone in ${esc(it.proposed_group_name)}</dd>`:''}</dl>${ownerButtons(it)}
   ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
@@ -427,11 +429,37 @@ $('#info').addEventListener('click',e=>{
   if(a.dataset.act==='opn'){const it=selected().items[0];if(it)openItem(it,+a.dataset.i);return}
   if(a.dataset.act==='export')return exportFolder(a.dataset.id,a);
   if(a.dataset.act==='import')return importInto(a.dataset.id,a.dataset.name);
+  if(a.dataset.act==='linkimport')return importLinked();
   ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree,chtype:()=>changeType(selected().items[0]),handover:()=>handOver(selected().items[0]),cancelho:()=>cancelHandOver(selected().items[0]),takeover:()=>takeOver(selected().items[0]),setowner:()=>setOwner(selected().items[0])})[a.dataset.act]?.();
 });
 /* ---------- export and import of definitions ---------- */
 function exchangeButtons(n){
-  return`<button class="btn" data-act="export" data-id="${n.id}" title="Scripts, workflows and forms in it and in the folders inside, as a ZIP">Export definitions</button>${can(n,'import')?`<button class="btn" data-act="import" data-id="${n.id}" data-name="${esc(n.name)}">Import definitions…</button>`:''}`;
+  const linked=S.link?.linked&&S.link.folder_id===n.id;
+  return`${linked&&can(n,'import')?'<button class="btn" data-act="linkimport">Import from the linked directory…</button>':''}<button class="btn" data-act="export" data-id="${n.id}" title="Scripts, workflows and forms in it and in the folders inside, as a ZIP">Export definitions</button>${can(n,'import')?`<button class="btn" data-act="import" data-id="${n.id}" data-name="${esc(n.name)}">Import definitions…</button>`:''}`;
+}
+/* The linked directory: the folder whose definitions are written to it. */
+function linkRow(n){
+  const L=S.link;if(!L?.linked||L.folder_id!==n.id)return'';
+  const b=L.blocked||[];
+  return`<dt>Linked directory</dt><dd><code style="overflow-wrap:anywhere">${esc(L.dir)}</code><br><span class="hint">Every change to the scripts, workflows and forms in it is written there. After a git pull, import.</span>${b.length?`<div class="warn">${b.length} file${b.length===1?' is':'s are'} not written, as ${b.length===1?'it was':'they were'} changed in the directory:<ul>${b.map(x=>`<li>${esc(x.path)}</li>`).join('')}</ul>Import from the linked directory, then save again.</div>`:''}</dd>`;
+}
+window.addEventListener('officia-link',async()=>{S.link=await api('GET','/link').catch(()=>S.link);renderInfo()});
+async function importLinked(){
+  let ok=false;
+  const p=openDialog(`<h2>Import from the linked directory</h2>
+    <p class="hint">Into “${esc(S.link.folder_path)}”, from <code>${esc(S.link.dir)}</code>. The files win; what they replace stays in each item's history. Nothing is deleted, and workflows are not published.</p>
+    <div id="imprep" aria-live="polite"><p class="hint">Reading the directory…</p></div>`,()=>{if(!ok)throw new Error('Fix the problems in the files first.');return true});
+  dlg.classList.add('wide');$('#dok').textContent='Import';$('#dok').disabled=true;
+  try{const r=await api('POST','/link/import/preview');ok=!r.errors;$('#imprep').innerHTML=importReport(r);$('#dok').disabled=!ok}
+  catch(e){$('#imprep').innerHTML='';$('#derr').textContent=e.message}
+  if(!await p)return;
+  try{
+    const r=await api('POST','/link/import');
+    if(!r.applied){toast('Nothing was imported: the files changed meanwhile. Import again to see why.',true);return}
+    const n=k=>r.items.filter(i=>i.status===k).length;
+    S.link=await api('GET','/link').catch(()=>S.link);
+    toast(`Imported: ${n('new')} new, ${n('changed')} changed.`);await refresh();
+  }catch(e){fail(e)}
 }
 async function rawApi(path,body,type){
   const headers={};if(type)headers['content-type']=type;if(S.user)headers['x-officia-user']=S.user;if(S.god)headers['x-officia-god']='1';
@@ -1310,6 +1338,7 @@ async function loadMe(){
   [S.actions,S.types]=await Promise.all([api('GET','/actions').catch(()=>[]),api('GET','/types').catch(()=>[])]);
   try{S.me=await api('GET','/me')}catch(e){if(S.user){S.user='';localStorage.removeItem(USER_KEY);S.me=await api('GET','/me').catch(()=>null)}}
   const users=(await api('GET','/principals').catch(()=>[])).filter(p=>p.kind==='user');S.users=users;loadInbox();
+  S.link=await api('GET','/link').catch(()=>null);
   $('#usrbtn').hidden=$('#logbtn').hidden=!S.me?.admin;
   $('#godsw').hidden=!S.me?.god_allowed;if(!S.me?.god_allowed&&S.god)setGod(false);
   $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');

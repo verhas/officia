@@ -1,7 +1,7 @@
 # Import and export of definitions
 
-Agreed on 2026-12-16. Export and import are built (`src/exchange.rs`); the
-linked directory is not yet.
+Agreed on 2026-12-16. Export and import are built (`src/exchange.rs`), and
+the linked directory (`src/link.rs`).
 
 Scripts get into Officia in three ways:
 
@@ -106,3 +106,41 @@ scripts are managed in git uses it too.
   the save stays in the database and the user is told to import first.
   Otherwise a save after a `git pull` would put the old text back into the
   file, and the next commit would undo a colleague's change.
+
+### As built
+
+- **Settings**: `OFFICIA_LINK_DIR` (made when missing) and
+  `OFFICIA_LINK_FOLDER`, the path of the folder from its tree, such as
+  `Company` or `Company/Workflows`. Both or neither; the folder must exist,
+  except on a new database. The format is that of an export of the folder.
+- **Writing.** After every change through the API (not checks or previews),
+  the folder is exported, as the system, and compared with
+  `link_files`: the SHA-256 of each file as Officia last read or wrote it.
+  - What Officia has not changed since is not touched, whatever is on disk.
+  - A file is written (whole, by a rename) only when it is on disk as Officia
+    left it, or when it was never there.
+  - A file Officia no longer has (an item removed, renamed or moved) is
+    removed, with directories left empty, only when it is as Officia left it.
+  - Other files, such as `README.md` or `.git`, are never touched.
+  - A file not written is reported once to the user whose save it was, in the
+    `X-Officia-Link` header; every page shows it at the bottom. The folder's
+    panel lists such files until they are solved, and `GET /api/link` too.
+- **Importing.** *Import from the linked directory…* on the folder, or
+  `POST /api/link/import` (with a `/preview`), reads the definition files of
+  the directory (hidden files and directories left out) and imports them like
+  any import, with the user's rights. It then notes the files as read, so the
+  files that blocked a save are written again at the next change.
+- **Start.** On a new database (no trees yet) the folder is made when missing
+  and filled from the directory, as the system; then whatever differs is
+  written out. That is also how an empty directory gets the folder's
+  definitions. With an existing database nothing is read.
+- **The sample data** gives its definitions the same ids in every database,
+  so `just reset` with a linked directory fills the sample's own forms and
+  workflow from the files instead of adding copies.
+- File names follow the names of the items in Officia: a file renamed in git
+  is written back under the item's name. Rename the item in Officia instead.
+- A file removed in git is not written back while Officia's item is
+  unchanged. An import lists its item as missing; remove the item in Officia
+  to finish the removal.
+- Linking another directory or folder forgets what was known of the files:
+  a file that is already there and differs is then not overwritten.

@@ -51,6 +51,13 @@ when `OFFICIA_DEV=1` and only in debug builds.
 | `just reset` | Delete the database; the next start is empty |
 | `just check` | Format check, clippy and tests |
 
+**A linked directory.** Set `OFFICIA_LINK_DIR` to a directory, normally a git
+work copy, and `OFFICIA_LINK_FOLDER` to a folder such as `Company` or
+`Company/Workflows`. Every change to the scripts, workflows and forms in that
+folder is then written to the directory; after a `git pull`, import it with
+*Import from the linked directory…* on the folder. A new database is filled
+from it at start. See [`docs/import-export.md`](docs/import-export.md).
+
 Files under `web/` are read from disk on every request, so changes to the web
 client show on a browser reload without restarting the server.
 
@@ -268,6 +275,9 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `POST /api/nodes/{id}/export` | The definitions in a folder and below as a ZIP, see `docs/import-export.md` |
 | `POST /api/nodes/{id}/import/preview` | What importing a ZIP (or JSON `{"files": [{"path", "text"}]}`) would do; changes nothing |
 | `POST /api/nodes/{id}/import` | Import it; needs the right import on the folder; nothing is applied if any item has a problem |
+| `GET /api/link` | The linked directory: its path, its folder, and the files not written to it now, with why |
+| `POST /api/link/import/preview` | What importing the linked directory into its folder would do; changes nothing |
+| `POST /api/link/import` | Import it, as the import above. After any change, a response says in the `X-Officia-Link` header what could not be written (percent-encoded JSON, a list of sentences) |
 | `POST /api/scripts/check` | What is wrong in a script: `{"source": "..."}`; nothing is run |
 | `GET /api/objects/{id}/locked` | Whether a filled form belongs to a finished run, so it does not change |
 | `GET /api/workflows` | The published workflows the user can start |
@@ -381,6 +391,8 @@ is not kept; the designer and the form pages show fields in `x-order` order.
   either an "unfiled objects" view or a clean-up rule.
 - **Acting user.** Until login exists, the API acts as the user in the
   `X-Officia-User` header and is switched off outside development mode.
+  Login with 2FA, settings, and standing in for another user are planned in
+  [`docs/plans.md`](docs/plans.md).
 - **Managing users.** Groups and roles are managed in the tree browser; users
   are not yet, and are not objects in trees. Development mode seeds them.
 - **Custom actions in scripts.** Scripts will ask for a user's actions on an
