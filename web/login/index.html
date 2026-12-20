@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in · Officia</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&display=swap">
+<style>
+/* One card on the desk: the password, then the code when the user has 2FA. */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--err:light-dark(#b3261e,#ff8a80)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif;padding:16px}
+main{background:var(--panel);border-radius:12px;padding:28px 32px;width:min(380px,100%);box-shadow:0 12px 40px rgba(0,0,0,.25)}
+h1{font:700 28px/1.1 "Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 4px}
+p{margin:0 0 18px;color:var(--muted)}
+label{display:block;font-weight:600;margin:0 0 14px}
+input{display:block;width:100%;margin-top:4px;padding:9px 11px;border:1px solid var(--line);border-radius:7px;background:transparent;color:inherit;font:inherit}
+input:focus-visible,button:focus-visible{outline:3px solid var(--mag);outline-offset:1px}
+#code{font:600 24px/1 ui-monospace,monospace;letter-spacing:.3em;text-align:center}
+button{width:100%;padding:10px;border:0;border-radius:7px;background:var(--mag);color:#fff;font:600 16px "Red Hat Text",system-ui,sans-serif;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+.link{background:none;color:var(--muted);font-weight:500;font-size:14px;margin-top:10px;text-decoration:underline}
+.err{color:var(--err);min-height:1.45em;margin:0 0 10px;font-weight:500}
+</style>
+</head>
+<body>
+<main>
+  <h1>Officia</h1>
+  <form id="pw" hidden>
+    <p>Log in to continue.</p>
+    <label>User name<input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>Password<input id="pass" name="password" type="password" autocomplete="current-password" required></label>
+    <div class="err" id="err1" role="alert"></div>
+    <button>Log in</button>
+  </form>
+  <form id="cd" hidden>
+    <p>Enter the six-digit code your authenticator app shows for Officia<span id="for"></span>.</p>
+    <label>Code<input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+    <div class="err" id="err2" role="alert"></div>
+    <button>Continue</button>
+    <button type="button" class="link" id="back">Start over</button>
+  </form>
+</main>
+<script>
+{
+const $=s=>document.querySelector(s);
+const want=new URLSearchParams(location.search).get('next')||'';
+// Only a path on this server: never somewhere else.
+const next=/^\/(?![\/\\])/.test(want)&&!want.startsWith('/login/')?want:'/trees/';
+async function post(path,body){
+  const r=await fetch('/api'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
+  if(!r.ok)throw new Error(d?.error||t||r.statusText);return d;
+}
+function done(){
+  // What a previous user chose for acting as someone else does not carry over.
+  localStorage.removeItem('officia.user');localStorage.removeItem('officia.god');
+  location.replace(next);
+}
+function step(code,name){
+  $('#pw').hidden=code;$('#cd').hidden=!code;$('#for').textContent=name?` (${name})`:'';
+  (code?$('#code'):$('#user')).focus();
+}
+$('#pw').addEventListener('submit',async e=>{
+  e.preventDefault();const b=e.submitter;b.disabled=true;$('#err1').textContent='';
+  try{const r=await post('/login',{username:$('#user').value.trim(),password:$('#pass').value});
+    if(r.need_code){$('#pass').value='';step(true,$('#user').value.trim())}else done()}
+  catch(x){$('#err1').textContent=x.message;$('#pass').select()}
+  finally{b.disabled=false}
+});
+$('#cd').addEventListener('submit',async e=>{
+  e.preventDefault();const b=e.submitter;b.disabled=true;$('#err2').textContent='';
+  try{await post('/login/code',{code:$('#code').value});done()}
+  catch(x){$('#err2').textContent=x.message;$('#code').select();if(/expired/.test(x.message))setTimeout(()=>step(false),1500)}
+  finally{b.disabled=false}
+});
+$('#back').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST'}).catch(()=>{});$('#code').value='';$('#err2').textContent='';step(false)});
+(async()=>{
+  const s=await fetch('/api/session').then(r=>r.json()).catch(()=>({}));
+  if(s.username&&!s.need_code)return location.replace(next);
+  step(!!s.need_code,s.username);
+})();
+}
+</script>
+</body>
+</html>

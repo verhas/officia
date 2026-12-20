@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    access::{Actor, header_users},
+    access::{Actor, request_users},
     error::{AppError, AppResult},
 };
 
@@ -68,6 +68,11 @@ fn action(method: &Method, route: &str) -> String {
         ("POST", "/api/users") => "add user",
         ("DELETE", "/api/users/{id}") => "delete user",
         ("PUT", "/api/users/{id}/password") => "set password",
+        ("DELETE", "/api/users/{id}/totp") => "remove a user's 2FA",
+        ("PUT", "/api/me/password") => "change own password",
+        ("POST", "/api/me/totp") => "start setting up 2FA",
+        ("POST", "/api/me/totp/confirm") => "set up 2FA",
+        ("DELETE", "/api/me/totp") => "remove own 2FA",
         ("PUT", "/api/groups/{id}") => "edit group",
         ("DELETE", "/api/groups/{id}") => "delete group",
         ("POST", "/api/actions") => "add action",
@@ -133,7 +138,9 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .filter_map(|p| p.parse().ok())
         .collect();
     let (parts, body) = req.into_parts();
-    let (login, user) = header_users(&parts.headers);
+    let Some((login, user)) = request_users(&parts.headers, &parts.extensions) else {
+        return next.run(Request::from_parts(parts, body)).await;
+    };
     let god = crate::access::god_requested(&parts.headers);
     let res = next.run(Request::from_parts(parts, body)).await;
     let status = res.status();

@@ -203,23 +203,20 @@ impl Actor {
     }
 }
 
-/// In development the acting user comes from the `X-Officia-User` header
-/// (a user name), defaulting to `admin`. Replaced by the session once login
-/// exists.
-/// The logged-in user and the user acted as, from the development headers
-/// `X-Officia-Login` (default admin) and `X-Officia-User` (default: the
-/// logged-in user). Login replaces the first once it exists.
-pub fn header_users(headers: &axum::http::HeaderMap) -> (String, String) {
-    let get = |h: &str| {
-        headers
-            .get(h)
-            .and_then(|v| v.to_str().ok())
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-    };
-    let login = get("x-officia-login").unwrap_or_else(|| "admin".into());
-    let user = get("x-officia-user").unwrap_or_else(|| login.clone());
-    (login, user)
+/// The logged-in user, from the session, and the user acted as: the same,
+/// or, in development, another user an administrator names in the
+/// `X-Officia-User` header. `None` without a session.
+pub fn request_users(
+    headers: &axum::http::HeaderMap,
+    ext: &axum::http::Extensions,
+) -> Option<(String, String)> {
+    let login = ext.get::<crate::auth::Login>()?.name.clone();
+    let user = headers
+        .get("x-officia-user")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| login.clone(), str::to_string);
+    Some((login, user))
 }
 
 /// Whether the request asks for god mode (`X-Officia-God: 1`).
@@ -228,8 +225,7 @@ pub fn god_requested(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// Whether the logged-in user (not the one acted as) is an administrator.
-pub async fn login_is_admin(db: &PgPool, headers: &axum::http::HeaderMap) -> AppResult<bool> {
-    let (login, _) = header_users(headers);
+pub async fn login_is_admin(db: &PgPool, login: &str) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
         "select exists (select 1 from memberships m join users u on u.id = m.member_id \
          where m.group_id = $1 and u.username = $2)",
@@ -264,7 +260,8 @@ impl FromRequestParts<AppState> for Actor {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> AppResult<Self> {
-        let (login, name) = header_users(&parts.headers);
+        let (login, name) = request_users(&parts.headers, &parts.extensions)
+            .ok_or_else(|| AppError::Unauthorized("please log in".into()))?;
         let find = |n: String| async move {
             let id: Option<Uuid> = sqlx::query_scalar("select id from users where username = $1")
                 .bind(&n)
@@ -300,7 +297,13 @@ impl FromRequestParts<AppState> for Actor {
             });
         }
         if login != name {
-            // Acting in someone else's name is for administrators.
+            // Acting in someone else's name is for administrators, and only
+            // in development until standing in for others exists.
+            if !s.dev {
+                return Err(AppError::Forbidden(format!(
+                    "{login} may not act as {name}: acting as another user is for development only"
+                )));
+            }
             let login_actor = Actor::user(&s.db, find(login.clone()).await?).await?;
             if !login_actor.is_admin() {
                 return Err(AppError::Forbidden(format!(

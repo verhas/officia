@@ -4,6 +4,7 @@
 mod access;
 mod api;
 mod audit;
+mod auth;
 mod config;
 mod dev;
 mod error;
@@ -32,6 +33,8 @@ pub struct AppState {
     pub db: PgPool,
     /// The linked directory, when there is one.
     pub link: Option<Arc<link::Link>>,
+    /// Development mode: plain HTTP, and administrators may act as others.
+    pub dev: bool,
 }
 
 #[tokio::main]
@@ -67,31 +70,37 @@ async fn main() -> anyhow::Result<()> {
         dev::ensure_admin(&db).await?;
         dev::ensure_demo_users(&db).await?;
         dev::seed_trees(&db).await?;
+    } else {
+        auth::ensure_first_admin(&db).await?;
     }
 
     let link = match &cfg.link {
         Some((dir, folder)) => Some(link::Link::start(&db, dir.clone(), folder, fresh).await?),
         None => None,
     };
-    let state = AppState { db, link };
-    let mut app = Router::new().route("/api/health", get(health));
-    // No login yet, so the data API is only available in development mode.
-    // Every change through it is written to the activity log.
-    if cfg.dev {
-        app = app.merge(
-            api::router()
-                .route_layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    audit::record,
-                ))
-                .route_layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    link::after,
-                )),
-        );
-    } else {
-        tracing::warn!("not in development mode: the data API is disabled until login exists");
-    }
+    let state = AppState {
+        db,
+        link,
+        dev: cfg.dev,
+    };
+    let app = Router::new().route("/api/health", get(health));
+    // The data API needs a logged-in user. Every change through it is
+    // written to the activity log.
+    let app = app.merge(api::public()).merge(
+        api::router()
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                audit::record,
+            ))
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                link::after,
+            ))
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                auth::require,
+            )),
+    );
     let app = app
         .fallback_service(ServeDir::new(&cfg.web_dir))
         .layer(TraceLayer::new_for_http())

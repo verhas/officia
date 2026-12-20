@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Account · Officia</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&display=swap">
+<style>
+/* The logged-in user's own account: password and two-factor authentication. */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--err:light-dark(#b3261e,#ff8a80);--ok:light-dark(#1b7a3d,#7ddc9a)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif}
+button,input{font:inherit;color:inherit}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+.top{display:flex;align-items:center;gap:16px;padding:10px max(16px,2vw);color:#fff}
+.top a{color:#c9d3f0;text-decoration:none;font-weight:600}
+.top h1{font-size:22px;margin-right:auto}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:7px;padding:6px 12px;min-height:36px;cursor:pointer;font-weight:500}
+.btn:hover:not(:disabled){border-color:var(--mag)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.pri{background:var(--mag);border-color:var(--mag);color:#fff}
+.top .btn{background:transparent;color:#fff;border-color:#3a5294}
+main{max-width:640px;margin:0 auto;padding:0 16px 32px;display:grid;gap:14px}
+section{background:var(--panel);border-radius:10px;padding:20px 24px}
+h2{font-size:20px;margin-bottom:8px}
+p{margin:0 0 12px}
+.hint{color:var(--muted);font-size:14px}
+label{display:block;font-weight:600;margin:0 0 10px}
+input{display:block;width:100%;max-width:320px;margin-top:4px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:transparent}
+:focus-visible{outline:3px solid var(--mag);outline-offset:1px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.err{color:var(--err);font-weight:500;min-height:1.45em;margin:4px 0}
+.on{color:var(--ok);font-weight:600}
+.qr{display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start;margin:8px 0 14px}
+.qr .img{background:#fff;border-radius:8px;padding:6px;line-height:0}
+.qr .img svg{width:220px;height:220px}
+.secret{font:600 15px/1.6 ui-monospace,monospace;background:var(--sunk);border-radius:6px;padding:6px 10px;word-break:break-all;user-select:all}
+#code,#offcode{font:600 20px/1 ui-monospace,monospace;letter-spacing:.25em;max-width:180px}
+ol{margin:0 0 12px;padding-left:20px}
+</style>
+</head>
+<body>
+<header class="top">
+  <a href="/trees/">Officia</a>
+  <h1>Account</h1>
+  <button class="btn" id="out">Log out</button>
+</header>
+<main>
+  <section>
+    <h2 id="name">…</h2>
+    <p class="hint" id="adm"></p>
+  </section>
+  <section aria-labelledby="h2fa">
+    <h2 id="h2fa">Two-factor authentication</h2>
+    <div id="tfa"></div>
+  </section>
+  <section aria-labelledby="hpw">
+    <h2 id="hpw">Password</h2>
+    <form id="pwf">
+      <input type="text" autocomplete="username" id="pwuser" hidden>
+      <label>Current password<input id="old" type="password" autocomplete="current-password" required></label>
+      <label>New password<input id="new1" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>New password again<input id="new2" type="password" autocomplete="new-password" minlength="8" required></label>
+      <div class="err" id="pwerr" role="alert"></div>
+      <button class="btn pri">Change password</button>
+      <p class="hint" style="margin-top:10px">You stay logged in here; any other browser you are logged in on is logged out.</p>
+    </form>
+  </section>
+</main>
+<script src="/common/auth.js"></script>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(method,path,body){
+  const r=await fetch('/api'+path,{method,headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
+  const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
+  if(!r.ok)throw new Error(d?.error||t||r.statusText);return d;
+}
+let me=null;
+$('#out').addEventListener('click',()=>window.officiaLogout());
+
+function showStatus(msg){
+  const t=$('#tfa');
+  if(me.totp){
+    t.innerHTML=`<p><span class="on">On.</span> Logging in asks for a code from your authenticator app after the password.</p>${msg?`<p class="on">${esc(msg)}</p>`:''}
+      <div class="row"><button class="btn" id="again">Set up a new phone…</button><button class="btn" id="off">Turn off…</button></div>`;
+    $('#again').onclick=()=>askPassword(true);$('#off').onclick=turnOff;
+  }else{
+    t.innerHTML=`<p><b>Off.</b> The password alone lets anyone in. With two-factor authentication, logging in also takes a six-digit code from an authenticator app on your phone, such as Google Authenticator, Microsoft Authenticator, 1Password or FreeOTP.</p>
+      <button class="btn pri" id="setup">Set up…</button>`;
+    $('#setup').onclick=()=>askPassword(false);
+  }
+}
+function askPassword(again){
+  $('#tfa').innerHTML=`<form id="sf"><p>${again?'The new phone replaces the old one once you enter a code from it.':'First, your password.'}</p>
+    <label>Password<input id="sp" type="password" autocomplete="current-password" required></label>
+    <div class="err" id="serr" role="alert"></div>
+    <div class="row"><button class="btn pri">Continue</button><button type="button" class="btn" id="cancel">Cancel</button></div></form>`;
+  $('#sp').focus();$('#cancel').onclick=()=>showStatus();
+  $('#sf').addEventListener('submit',async e=>{
+    e.preventDefault();
+    try{showQr(await api('POST','/me/totp',{password:$('#sp').value}))}catch(x){$('#serr').textContent=x.message}
+  });
+}
+function showQr(s){
+  const grouped=s.secret.match(/.{1,4}/g).join(' ');
+  $('#tfa').innerHTML=`<ol><li>In your authenticator app, add an account and scan this code.</li>
+      <li>Enter the six digits the app then shows for Officia.</li></ol>
+    <div class="qr"><div class="img" role="img" aria-label="QR code for the authenticator app">${s.svg}</div>
+      <div><p class="hint">Cannot scan it? Type this key into the app instead, as a time-based key:</p><div class="secret">${esc(grouped)}</div>
+      <p class="hint" style="margin-top:8px">Or, on this phone, <a href="${esc(s.url)}">open it in the app</a>.</p></div></div>
+    <form id="cf"><label>Code from the app<input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+      <div class="err" id="cerr" role="alert"></div>
+      <div class="row"><button class="btn pri">Turn on</button><button type="button" class="btn" id="cancel">Cancel</button></div></form>`;
+  $('#code').focus();$('#cancel').onclick=()=>showStatus();
+  $('#cf').addEventListener('submit',async e=>{
+    e.preventDefault();
+    try{await api('POST','/me/totp/confirm',{code:$('#code').value});me.totp=true;showStatus('Two-factor authentication is on.')}
+    catch(x){$('#cerr').textContent=x.message;$('#code').select()}
+  });
+}
+function turnOff(){
+  $('#tfa').innerHTML=`<form id="of"><p>Turning it off takes your password and a current code.</p>
+    <label>Password<input id="op" type="password" autocomplete="current-password" required></label>
+    <label>Code from the app<input id="offcode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+    <div class="err" id="oerr" role="alert"></div>
+    <div class="row"><button class="btn pri">Turn off</button><button type="button" class="btn" id="cancel">Cancel</button></div></form>
+    <p class="hint">Lost the phone? An administrator can turn it off for you in Users.</p>`;
+  $('#op').focus();$('#cancel').onclick=()=>showStatus();
+  $('#of').addEventListener('submit',async e=>{
+    e.preventDefault();
+    try{await api('DELETE','/me/totp',{password:$('#op').value,code:$('#offcode').value});me.totp=false;showStatus()}
+    catch(x){$('#oerr').textContent=x.message}
+  });
+}
+$('#pwf').addEventListener('submit',async e=>{
+  e.preventDefault();$('#pwerr').textContent='';
+  if($('#new1').value!==$('#new2').value){$('#pwerr').textContent='The two new passwords differ.';return}
+  try{await api('PUT','/me/password',{old:$('#old').value,new:$('#new1').value});e.target.reset();$('#pwerr').innerHTML='<span class="on">The password is changed.</span>'}
+  catch(x){$('#pwerr').textContent=x.message}
+});
+(async()=>{
+  // The account is the logged-in user's, whoever they act as elsewhere.
+  me=await fetch('/api/session').then(r=>r.json());
+  if(!me.username)return location.assign('/login/?next=/account/');
+  const m=await api('GET','/me');
+  me.totp=m.totp;$('#name').textContent=me.username;$('#pwuser').value=me.username;
+  $('#adm').textContent=m.login_admin?'Administrator':'';
+  showStatus();
+})();
+}
+</script>
+</body>
+</html>

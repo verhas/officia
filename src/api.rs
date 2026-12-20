@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{
     AppState,
     access::{self, Ace, ActionIn, Actor, Target},
+    auth,
     error::{AppError, AppResult},
     exchange, groups, owners, runs, script,
     tree::{self, Content},
@@ -28,8 +29,25 @@ use crate::{
 /// Largest upload accepted, in bytes.
 const MAX_UPLOAD: usize = 100 * 1024 * 1024;
 
+/// Logging in and out: the routes that work without a session.
+pub fn public() -> Router<AppState> {
+    Router::new()
+        .route("/api/login", post(log_in))
+        .route("/api/login/code", post(log_in_code))
+        .route("/api/logout", post(log_out))
+        .route("/api/session", get(session_state))
+}
+
+/// The data API: every route needs a verified session.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/me/password", axum::routing::put(change_password))
+        .route("/api/me/totp", post(totp_start).delete(totp_remove))
+        .route("/api/me/totp/confirm", post(totp_confirm))
+        .route(
+            "/api/users/{id}/totp",
+            axum::routing::delete(remove_user_totp),
+        )
         .route("/api/trees", get(list_trees).post(create_tree))
         .route("/api/trees/{id}", axum::routing::delete(delete_tree))
         .route("/api/nodes", post(create_node))
@@ -475,9 +493,9 @@ async fn placements(
 async fn me(
     State(s): State<AppState>,
     who: Actor,
-    headers: axum::http::HeaderMap,
+    login: auth::Login,
 ) -> AppResult<impl IntoResponse> {
-    let login_admin = access::login_is_admin(&s.db, &headers).await?;
+    let login_admin = access::login_is_admin(&s.db, &login.name).await?;
     // Whether the user acted as is an administrator by membership; god mode
     // is offered only then.
     let actor_admin: bool = sqlx::query_scalar(
@@ -501,7 +519,155 @@ async fn me(
         "admin": who.is_admin(),
         "acting_for_other": who.on_behalf_of.is_some(),
         "login_admin": login_admin, "god_allowed": login_admin && actor_admin, "god": who.god,
+        "login": login.name, "act_as_allowed": login_admin && s.dev,
+        "totp": auth::has_totp(&s.db, login.id).await?,
     })))
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct CodeBody {
+    code: String,
+}
+
+async fn log_in(State(s): State<AppState>, Json(b): Json<LoginBody>) -> AppResult<Response> {
+    match auth::login(&s.db, &b.username, &b.password).await {
+        Ok(started) => {
+            let what = if started.need_code {
+                "password accepted"
+            } else {
+                "log in"
+            };
+            auth::log_event(&s.db, &b.username, what, 200).await;
+            let cookie = auth::cookie(&started.token, !s.dev);
+            Ok(([(header::SET_COOKIE, cookie)], Json(started)).into_response())
+        }
+        Err(e) => {
+            auth::log_event(&s.db, &b.username, "failed login", 401).await;
+            Err(e)
+        }
+    }
+}
+
+async fn log_in_code(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(b): Json<CodeBody>,
+) -> AppResult<impl IntoResponse> {
+    let token = auth::token(&headers)
+        .ok_or_else(|| AppError::Unauthorized("enter the password first".into()))?;
+    let pending = auth::session(&s.db, &token).await?;
+    match auth::enter_code(&s.db, &token, &b.code).await {
+        Ok(login) => {
+            auth::log_event(&s.db, &login.name, "log in", 200).await;
+            Ok(Json(json!({ "username": login.name })))
+        }
+        Err(e) => {
+            if let Some((l, _)) = pending {
+                auth::log_event(&s.db, &l.name, "wrong code", 401).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+async fn log_out(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<impl IntoResponse> {
+    if let Some(t) = auth::token(&headers) {
+        if let Some((l, true)) = auth::session(&s.db, &t).await? {
+            auth::log_event(&s.db, &l.name, "log out", 200).await;
+        }
+        auth::logout(&s.db, &t).await?;
+    }
+    Ok((
+        [(header::SET_COOKIE, auth::cookie("", !s.dev))],
+        StatusCode::NO_CONTENT,
+    ))
+}
+
+/// Who is logged in, if anyone, and whether the code is still to come.
+async fn session_state(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<impl IntoResponse> {
+    let found = match auth::token(&headers) {
+        Some(t) => auth::session(&s.db, &t).await?,
+        None => None,
+    };
+    Ok(Json(match found {
+        Some((l, verified)) => json!({ "username": l.name, "need_code": !verified }),
+        None => json!({ "username": null, "need_code": false }),
+    }))
+}
+
+#[derive(Deserialize)]
+struct PasswordChange {
+    old: String,
+    new: String,
+}
+
+async fn change_password(
+    State(s): State<AppState>,
+    login: auth::Login,
+    headers: axum::http::HeaderMap,
+    Json(b): Json<PasswordChange>,
+) -> AppResult<impl IntoResponse> {
+    let token = auth::token(&headers);
+    auth::change_password(&s.db, &login, token.as_deref(), &b.old, &b.new).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct PasswordBody {
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct PasswordCode {
+    password: String,
+    code: String,
+}
+
+async fn totp_start(
+    State(s): State<AppState>,
+    login: auth::Login,
+    Json(b): Json<PasswordBody>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(auth::totp_start(&s.db, &login, &b.password).await?))
+}
+
+async fn totp_confirm(
+    State(s): State<AppState>,
+    login: auth::Login,
+    Json(b): Json<CodeBody>,
+) -> AppResult<impl IntoResponse> {
+    auth::totp_confirm(&s.db, &login, &b.code).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn totp_remove(
+    State(s): State<AppState>,
+    login: auth::Login,
+    Json(b): Json<PasswordCode>,
+) -> AppResult<impl IntoResponse> {
+    auth::totp_remove(&s.db, &login, &b.password, &b.code).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_user_totp(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    users::remove_totp(&s.db, &who, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn principals(State(s): State<AppState>) -> AppResult<impl IntoResponse> {

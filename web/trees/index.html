@@ -106,6 +106,7 @@ dialog{border:0;border-radius:12px;padding:20px;background:var(--panel);color:va
 dialog::backdrop{background:#0b1f4b99}
 dialog h2{font-size:20px;margin-bottom:12px}
 [hidden]{display:none!important}
+a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .badge{display:inline-block;min-width:18px;margin-left:6px;padding:0 5px;border-radius:999px;background:var(--acc,#c2185b);color:#fff;font-size:12px;line-height:18px;text-align:center}
 .inbox{list-style:none;margin:0;padding:0}.inbox li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.inbox .what{flex:1;min-width:200px}.inbox li[data-inbox] .what{cursor:grab}
 input.fsrch{justify-self:start;width:16em;max-width:100%;margin:2px 0 4px;padding:3px 8px 3px 24px;font-size:13px;font-weight:400;border:1px solid var(--line);border-radius:999px;background:var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.5'%3E%3Ccircle cx='10' cy='10' r='6'/%3E%3Cpath d='M15 15l5 5'/%3E%3C/svg%3E") no-repeat 7px center/12px;color:inherit}
@@ -173,7 +174,9 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
 <header class="top">
   <a class="brand" href="/">Officia</a>
   <h1>Trees</h1>
-  <label class="who" title="Development only: act as another user to see what they see">Acting as <select id="who"></select></label>
+  <label class="who" id="whosw" title="Development only: act as another user to see what they see" hidden>Acting as <select id="who"></select></label>
+  <a class="btn" id="acct" href="/account/" title="Your password and two-factor authentication"></a>
+  <button class="btn" id="logout">Log out</button>
   <label class="godsw" id="godsw" title="Administrators: pass every access policy, to repair one that locked you out" hidden><input type="checkbox" id="god"> God mode</label>
   <button class="btn" id="logbtn" title="Who did what, and when (administrators)" hidden>Log</button>
   <button class="btn" id="usrbtn" title="Add and remove users (administrators)" hidden>Users</button>
@@ -226,6 +229,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <symbol id="i-other" viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 8h6M9 12h6"/></symbol>
 </svg>
 
+<script src="/common/auth.js"></script>
 <script src="/common/link.js"></script>
 <script src="/common/markdown.js"></script>
 <script src="/common/script-template.js"></script>
@@ -679,17 +683,19 @@ $('#list').addEventListener('change',e=>{if(S.view==='log'&&e.target.id==='logu'
 /* ---------- users (administrators) ---------- */
 async function manageUsers(){
   let U;try{U=await api('GET','/users')}catch(e){return fail(e)}
-  const row=u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b>${u.admin?' <span class="hint">administrator</span>':''}</td><td class="hint">${esc(u.groups.join(', '))}</td><td class="num">${u.owns}</td><td style="white-space:nowrap"><button type="button" class="btn" data-pw="${u.id}">Password…</button> ${u.id===S.me?.id?'':`<button type="button" class="btn" data-del="${u.id}">Delete…</button>`}</td></tr>`;
-  openDialog(`<h2>Users</h2><div style="overflow-x:auto"><table class="aces"><thead><tr><th>User</th><th>Groups</th><th class="num">Owns</th><th></th></tr></thead><tbody>${U.map(row).join('')}</tbody></table></div>
+  const row=u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b>${u.admin?' <span class="hint">administrator</span>':''}</td><td class="hint">${esc(u.groups.join(', '))}</td><td class="num">${u.owns}</td><td>${u.totp?'on':'<span class="hint">off</span>'}</td><td style="white-space:nowrap"><button type="button" class="btn" data-pw="${u.id}">Password…</button> ${u.totp?`<button type="button" class="btn" data-tfa="${u.id}" title="For a lost phone: they log in with the password alone and set it up again">Turn off 2FA…</button> `:''}${u.id===S.me?.id?'':`<button type="button" class="btn" data-del="${u.id}">Delete…</button>`}</td></tr>`;
+  openDialog(`<h2>Users</h2><div style="overflow-x:auto"><table class="aces"><thead><tr><th>User</th><th>Groups</th><th class="num">Owns</th><th>2FA</th><th></th></tr></thead><tbody>${U.map(row).join('')}</tbody></table></div>
     <h3>Add a user</h3><div class="row" style="gap:6px;flex-wrap:wrap"><input id="unew" placeholder="User name" autocomplete="off" style="flex:1;min-width:10em"><input id="upw" type="password" placeholder="Password (8 or more characters)" autocomplete="new-password" style="flex:1;min-width:12em"><button type="button" class="btn" id="uadd">Add</button></div>
     <p class="hint">Every user is also a principal that policies and groups can name; deleting a user removes them from every group and policy entry. Put new users into groups from the group's own editor.</p>`,()=>null);
   dlg.classList.add('wide');$('#dok').textContent='Close';dlg.querySelector('[value=cancel]').hidden=true;
   const again=async m=>{if(m)toast(m);await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});await loadMe();manageUsers()};
   $('#uadd').addEventListener('click',async()=>{try{await api('POST','/users',{username:$('#unew').value.trim(),password:$('#upw').value});again('User added.')}catch(e){$('#derr').textContent=e.message}});
   dlg.querySelector('tbody').addEventListener('click',async e=>{
-    const pw=e.target.closest('[data-pw]'),del=e.target.closest('[data-del]');if(!pw&&!del)return;
-    const u=U.find(x=>x.id===(pw||del).dataset[pw?'pw':'del']);
+    const pw=e.target.closest('[data-pw]'),del=e.target.closest('[data-del]'),tfa=e.target.closest('[data-tfa]');if(!pw&&!del&&!tfa)return;
+    const u=U.find(x=>x.id===(pw||del||tfa).dataset[pw?'pw':del?'del':'tfa']);
     await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});
+    if(tfa){const v=await openDialog(`<h2>Turn off two-factor authentication</h2><p>Turn it off for <b>${esc(u.username)}</b>? They then log in with the password alone, and can set it up again on their account page.</p><p class="hint">Do this when they lost their phone, after making sure it is really them asking.</p>`,()=>true);
+      if(v){try{await api('DELETE',`/users/${u.id}/totp`);toast('Two-factor authentication is off for '+u.username+'.')}catch(x){fail(x)}}return manageUsers()}
     if(pw){const v=await openDialog(`<h2>New password for ${esc(u.username)}</h2><label>Password<input name="p" type="password" minlength="8" required autocomplete="new-password"></label>`,f=>f.elements.p.value);
       if(v){try{await api('PUT',`/users/${u.id}/password`,{password:v});toast('Password changed.')}catch(x){fail(x)}}return manageUsers()}
     const heirs=U.filter(x=>x.id!==u.id);
@@ -699,6 +705,7 @@ async function manageUsers(){
   });
 }
 $('#usrbtn').addEventListener('click',manageUsers);
+$('#logout').addEventListener('click',()=>window.officiaLogout());
 const TEXTY=['note','markdown-note','workflow-script','workflow-definition','workflow-action-form','form-definition','form-data','workflow-instance'];
 /* Text and form data convert into each other, so a note made by mistake can become a filled form. */
 const KIND_TYPES={text:TEXTY,form:TEXTY,file:['file'],blob:['file']};
@@ -1341,6 +1348,7 @@ async function loadMe(){
   S.link=await api('GET','/link').catch(()=>null);
   $('#usrbtn').hidden=$('#logbtn').hidden=!S.me?.admin;
   $('#godsw').hidden=!S.me?.god_allowed;if(!S.me?.god_allowed&&S.god)setGod(false);
+  $('#whosw').hidden=!S.me?.act_as_allowed;$('#acct').textContent=S.me?.login||'Account';
   $('#who').innerHTML=users.map(u=>`<option${u.name===S.me?.username?' selected':''}>${esc(u.name)}</option>`).join('');
 }
 $('#who').addEventListener('change',async e=>{
@@ -1351,7 +1359,7 @@ $('#who').addEventListener('change',async e=>{
 });
 (async()=>{
   await loadMe();
-  try{S.trees=await api('GET','/trees')}catch(e){$('#list').innerHTML=`<div class="empty">The tree API is not available: ${esc(e.message)}.<br>Start the server in development mode (OFFICIA_DEV=1).</div>`;return}
+  try{S.trees=await api('GET','/trees')}catch(e){$('#list').innerHTML=`<div class="empty">The tree API is not available: ${esc(e.message)}.</div>`;return}
   const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id).catch(()=>S.open.delete(id))));
   const h=location.hash.slice(1);S.cur=(h!=='inbox'&&h!=='log'&&h)||S.trees[0]?.root_id||null;
   if(h==='inbox')S.view='inbox';

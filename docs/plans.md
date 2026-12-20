@@ -5,27 +5,9 @@ forgotten. Nothing here exists yet unless it says so.
 
 ## Login with a second factor
 
-- **Login** with user name and password. Passwords are already stored as
-  argon2id hashes (`users.password_hash`). Login replaces the
-  `X-Officia-User` header, and the data API then works outside development
-  mode too.
-- **The second factor**: a time-synchronized six-digit code from an
-  authenticator app or a hardware token. The open standard for this is TOTP,
-  [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238), built on HOTP,
-  [RFC 4226](https://www.rfc-editor.org/rfc/rfc4226): a shared secret, 30-second
-  steps, HMAC-SHA-1 by default. `users.totp_secret` exists already, and
-  development mode prints the admin's secret and `otpauth://` URL.
-  RSA SecurID tokens use RSA's own algorithm, not TOTP; supporting those would
-  mean asking RSA's server (RADIUS or its API). The plan is TOTP.
-- To decide:
-  - sessions: a cookie, how long it lives;
-  - accepting the step before and after, for clocks that drift;
-  - refusing a code used once already (keep the last step used);
-  - recovery codes, for a lost phone;
-  - encrypting the secrets at rest (a TODO in `src/dev.rs`);
-  - limiting attempts;
-  - setting up the factor: a screen with a QR code;
-  - the first administrator of a real installation.
+Built on 2026-12-21: password, sessions, TOTP set up with a QR code. See
+[login.md](login.md); what is left is under
+[Later: hardening](login.md#later-hardening).
 
 ## Settings
 

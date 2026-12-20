@@ -434,8 +434,8 @@ to web pages, mail addresses and this site.
 
 Every request through the data API that changes something writes a row to
 `activity_log` (a middleware, `src/audit.rs`, so no handler can forget):
-when, who was logged in (`X-Officia-Login`, admin until login exists), in
-whose name they acted (`X-Officia-User`; only administrators act as others),
+when, who was logged in (the session), in
+whose name they acted (`X-Officia-User`; only administrators act as others, and only in development),
 the action named from the route, the result status (refusals are logged
 too), and the ids involved: those in the path and, for creations, those in the
 response. Names are copied so the log outlives deleted users. Reads are not

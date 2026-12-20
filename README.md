@@ -9,8 +9,8 @@ Each business adds its own duties on top of them in scripts.
 
 Status: early design. The server starts, sets up its database and serves the
 [form designer](web/form-designer/index.html) and the [tree browser](web/trees/index.html)
-with its API. There is no login yet, so the data API runs only in development
-mode.
+with its API. Users log in with a password and, once they set it up, a code
+from an authenticator app ([docs/login.md](docs/login.md)).
 
 ## Idea
 
@@ -39,8 +39,9 @@ just dev
 Then open http://localhost:8080. `just dev` starts PostgreSQL 17, waits until
 it is ready, then builds and runs the server. On start the server applies the
 migrations in [`migrations/`](migrations). On an empty database it creates the
-user `admin` with password `admin` and prints its 2FA secret. That only happens
-when `OFFICIA_DEV=1` and only in debug builds.
+user `admin` with password `admin`, and the demo users below. That only happens
+when `OFFICIA_DEV=1` and only in debug builds. Outside development, an empty
+database gets `admin` with a random password, printed once in the log.
 
 | Command | What it does |
 |---|---|
@@ -162,9 +163,10 @@ What a user may not read does not appear at all. A user who may read a leaf but
 not its object sees the leaf's name and nothing about the object. The full rules
 are in [docs/forest.md](docs/forest.md#access-policies).
 
-Until login exists, the development server lets you act as any user: pick one
-under **Acting as** in the tree browser, or send the header
-`X-Officia-User: <name>` to the API. The sample users are:
+Log in as one of the sample users to see what they see. In development an
+administrator may also act as any user: pick one under **Acting as** in the
+tree browser, or send the header `X-Officia-User: <name>` to the API. The
+sample users are:
 
 | User | Member of | Sees |
 |---|---|---|
@@ -241,6 +243,9 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/objects/{id}/content` | An object's content; served sandboxed, because uploads are untrusted |
 | `GET /api/objects/{id}/placements` | Every place an object appears that you may see |
 | `GET /api/me` | The acting user and their rights on the forest |
+| `POST /api/login`, `/api/login/code`, `/api/logout`; `GET /api/session` | Logging in and out; see [docs/login.md](docs/login.md#api) |
+| `PUT /api/me/password`; `POST`, `DELETE /api/me/totp`; `POST /api/me/totp/confirm` | One's own password and two-factor authentication |
+| `DELETE /api/users/{id}/totp` | Administrators: turn off a user's 2FA, for a lost phone |
 | `GET /api/principals` | Users, groups and roles; roles with their `role_key` |
 | `GET /api/principals/{id}/users` | The users in a group or role, nested members included; every user for Everyone |
 | `GET /api/acls` | The access policies you may read |
@@ -390,10 +395,10 @@ is not kept; the designer and the form pages show fields in `x-order` order.
 - **Objects without a place.** Removing the last leaf of an object leaves the
   object in the database with no way to reach it from the browser. It needs
   either an "unfiled objects" view or a clean-up rule.
-- **Acting user.** Until login exists, the API acts as the user in the
-  `X-Officia-User` header and is switched off outside development mode.
-  Login with 2FA, settings, and standing in for another user are planned in
-  [`docs/plans.md`](docs/plans.md).
+- **Acting user.** Login decides who acts. In development an administrator may
+  act as another user with the `X-Officia-User` header. Hardening the login,
+  settings, and standing in for another user are planned in
+  [`docs/login.md`](docs/login.md#later-hardening) and [`docs/plans.md`](docs/plans.md).
 - **Managing users.** Groups and roles are managed in the tree browser; users
   are not yet, and are not objects in trees. Development mode seeds them.
 - **Custom actions in scripts.** Scripts will ask for a user's actions on an
@@ -401,8 +406,6 @@ is not kept; the designer and the form pages show fields in `x-order` order.
 - **Applying a policy to a folder's objects.** *Also for everything inside*
   changes folders and leaves, not the objects the leaves point at. Objects take
   their folder's policy only when they are created.
-- **The first administrator** in production: development mode puts `admin` into
-  Administrators; a real installation needs a setup step for that.
 - **Trademark.** "OFFICIA" is a registered US trademark of Officia Imaging, Inc.
   for office equipment and facilities services, not software. A Spanish-language
   scheduling product for small businesses runs at officia.app. Check the EU and
@@ -416,6 +419,7 @@ migrations/               SQL migrations, applied at start-up
 web/                      static web client, served as is
 web/form-designer/        form schema designer
 web/trees/                tree browser
+web/login/, web/account/  logging in; one's password and two-factor setup
 docs/                     design documents; docs/scripts.md on writing workflow scripts
 samples/scripts/          the scripts of the sample workflows
 compose.yaml              development database

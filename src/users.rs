@@ -4,8 +4,6 @@
 //! triggers (see migrations 0004 and 0013), so policies and groups can name
 //! users directly.
 
-use anyhow::anyhow;
-use argon2::{Argon2, PasswordHasher};
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
@@ -27,6 +25,8 @@ pub struct User {
     /// The groups the user is a direct member of.
     pub groups: Vec<String>,
     pub admin: bool,
+    /// Two-factor authentication is set up.
+    pub totp: bool,
 }
 
 fn need_admin(who: &Actor) -> AppResult<()> {
@@ -40,15 +40,7 @@ fn need_admin(who: &Actor) -> AppResult<()> {
 }
 
 fn hash(password: &str) -> AppResult<String> {
-    if password.chars().count() < 8 {
-        return Err(AppError::BadRequest(
-            "a password needs at least 8 characters".into(),
-        ));
-    }
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes())
-        .map_err(|e| AppError::Internal(anyhow!("cannot hash password: {e}")))?
-        .to_string())
+    crate::auth::hash_password(password)
 }
 
 pub async fn list(db: &PgPool, who: &Actor) -> AppResult<Vec<User>> {
@@ -58,7 +50,8 @@ pub async fn list(db: &PgPool, who: &Actor) -> AppResult<Vec<User>> {
          (select count(*) from objects o where o.owner_id = u.id) as owns, \
          coalesce((select array_agg(g.name order by g.name) from memberships m \
            join principals g on g.id = m.group_id where m.member_id = u.id), '{}') as groups, \
-         exists (select 1 from memberships m where m.member_id = u.id and m.group_id = $1) as admin \
+         exists (select 1 from memberships m where m.member_id = u.id and m.group_id = $1) as admin, \
+         u.totp_secret is not null as totp \
          from users u order by lower(u.username)",
     )
     .bind(ADMINISTRATORS)
@@ -106,6 +99,25 @@ pub async fn set_password(db: &PgPool, who: &Actor, id: Uuid, password: &str) ->
     let n = sqlx::query("update users set password_hash = $2 where id = $1")
         .bind(id)
         .bind(hash(password)?)
+        .execute(db)
+        .await?;
+    if n.rows_affected() == 0 {
+        return Err(AppError::NotFound("no such user".into()));
+    }
+    // Whoever knew the old password is logged out.
+    sqlx::query("delete from sessions where user_id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Turns off a user's 2FA, for one who lost their phone: they log in with
+/// the password and set it up again.
+pub async fn remove_totp(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
+    need_admin(who)?;
+    let n = sqlx::query("update users set totp_secret = null, totp_pending = null where id = $1")
+        .bind(id)
         .execute(db)
         .await?;
     if n.rows_affected() == 0 {

@@ -15,7 +15,7 @@ const ADMIN_USER: &str = "admin";
 const ADMIN_PASSWORD: &str = "admin";
 
 /// Creates an `admin` user with a known password when the database has no
-/// users yet, and prints the 2FA setup details to the console.
+/// users yet. Two-factor authentication is set up on the account page.
 pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
     let users: i64 = sqlx::query_scalar("select count(*) from users")
         .fetch_one(db)
@@ -29,16 +29,9 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
         .map_err(|e| anyhow!("cannot hash password: {e}"))?
         .to_string();
 
-    // 160-bit TOTP secret, the size RFC 4226 recommends.
-    // TODO: encrypt TOTP secrets at rest before this leaves development.
-    let mut secret = [0u8; 20];
-    getrandom::fill(&mut secret).map_err(|e| anyhow!("no random source: {e}"))?;
-    let secret = data_encoding::BASE32_NOPAD.encode(&secret);
-
-    sqlx::query("insert into users (username, password_hash, totp_secret) values ($1, $2, $3)")
+    sqlx::query("insert into users (username, password_hash) values ($1, $2)")
         .bind(ADMIN_USER)
         .bind(&hash)
-        .bind(&secret)
         .execute(db)
         .await?;
 
@@ -48,11 +41,7 @@ pub async fn ensure_admin(db: &PgPool) -> anyhow::Result<()> {
         .await?;
     access::add_member(db, ADMINISTRATORS, id).await?;
 
-    tracing::warn!(
-        "development user created: {ADMIN_USER} / {ADMIN_PASSWORD}\n  \
-         2FA secret: {secret}\n  \
-         authenticator URL: otpauth://totp/Officia:{ADMIN_USER}?secret={secret}&issuer=Officia"
-    );
+    tracing::warn!("development user created: {ADMIN_USER} / {ADMIN_PASSWORD}");
     Ok(())
 }
 
