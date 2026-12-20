@@ -209,6 +209,10 @@ pub async fn call(
     rx.await.map_err(|e| failed(e.to_string()))
 }
 
+/// What an error starts with when the script called `fail` itself: the rest
+/// is its message, for the user as it is.
+pub const SAYS: &str = "says: ";
+
 /// Where in the script an error happened, and what it is.
 fn describe(e: starlark::Error) -> String {
     let at = e.span().cloned().or_else(|| {
@@ -222,6 +226,10 @@ fn describe(e: starlark::Error) -> String {
     }
     if what.contains("Heap memory limit") {
         return format!("it used more than {} MiB of memory", MAX_HEAP / 1024 / 1024);
+    }
+    // `fail("…")`: the script refuses on purpose, and says why.
+    if let Some(said) = what.strip_prefix("fail: ") {
+        return format!("{SAYS}{said}");
     }
     match at {
         Some(at) => format!("line {}: {what}", at.resolve_span().begin.line + 1),

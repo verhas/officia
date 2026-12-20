@@ -81,6 +81,7 @@ docker context use rancher-desktop
 | Inbox | Each user has an inbox of objects waiting for them. |
 | Hand-over | A user can hand an object to another user, or to a group where the first to take it gets it. It lands in their inbox. |
 | Trees | Objects are placed in trees of folders that users navigate; one object can appear in many places. |
+| Workflows | States, actions and hand-overs, versioned; Starlark scripts decide what is offered and where a step leads. How to write them, with sample workflows: [docs/scripts.md](docs/scripts.md). |
 
 ## Trees
 
@@ -415,7 +416,8 @@ migrations/               SQL migrations, applied at start-up
 web/                      static web client, served as is
 web/form-designer/        form schema designer
 web/trees/                tree browser
-docs/                     design documents
+docs/                     design documents; docs/scripts.md on writing workflow scripts
+samples/scripts/          the scripts of the sample workflows
 compose.yaml              development database
 justfile                  development commands
 ```

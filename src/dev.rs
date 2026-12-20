@@ -432,6 +432,217 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     )
     .await?;
 
+    // Workflows with scripts: samples/scripts, explained in docs/scripts.md.
+    let script = |name: &'static str, source: &'static str| async move {
+        add(workflows, "workflow-script", name, text(source))
+            .await
+            .map(|l| l.object_id)
+    };
+    let not_own = script("Not on your own request", NOT_OWN).await?;
+    let requests_acl = acl(
+        "Requests",
+        vec![
+            ace(EVERYONE, &["read", "write"]),
+            ace(approval, &["approve", "accept-ownership", "hand-over"]),
+            ace(OWNER_ROLE, OWN),
+            ace(ADMINISTRATORS, ALL),
+        ],
+    )
+    .await?;
+    let requests = tree::create_node(db, sys, root, "Requests").await?.id;
+    set(requests, requests_acl).await?;
+    tree::set_types(db, sys, requests, &takes, true, false).await?;
+
+    let expense_form = add(
+        forms,
+        "form-definition",
+        "Expense claim",
+        Content::Form(with_hidden(
+            sample_form(
+                "Expense claim",
+                &[
+                    "employee:Employee:text",
+                    "*amount:Amount:money",
+                    "category:Category:Travel|Meals|Lodging|Supplies|Other",
+                    "*description:What for:textarea",
+                    "receipt:Receipt attached:yes",
+                    "approvals:Approved by:text",
+                ],
+            ),
+            &["approvals"],
+        )),
+    )
+    .await?;
+    let expense = add(
+        workflows,
+        "workflow-definition",
+        "Expense claim",
+        Content::Form(expense_workflow(
+            expense_form.object_id,
+            reason_form.object_id,
+            script("Expense claim: submit", EXPENSE_SUBMIT).await?,
+            script("Expense claim: approve", EXPENSE_APPROVE).await?,
+            not_own,
+            approval,
+            finance_g,
+        )),
+    )
+    .await?;
+    crate::workflow::publish(db, sys, expense.object_id, "1.0.0").await?;
+
+    let leave_form = add(
+        forms,
+        "form-definition",
+        "Leave",
+        Content::Form(with_hidden(
+            sample_form(
+                "Leave",
+                &[
+                    "employee:Employee:text",
+                    "kind:Kind of leave:Annual|Sick|Unpaid|Parental",
+                    "*first_day:First day:date",
+                    "*last_day:Last day:date",
+                    "days:Working days:number",
+                    "note:Note:textarea",
+                ],
+            ),
+            &["days"],
+        )),
+    )
+    .await?;
+    let leave = add(
+        workflows,
+        "workflow-definition",
+        "Leave request",
+        Content::Form(leave_workflow(
+            leave_form.object_id,
+            reason_form.object_id,
+            script("Leave request: submit", LEAVE_SUBMIT).await?,
+            script("Leave request: approve", LEAVE_APPROVE).await?,
+            not_own,
+            managers,
+            finance_g,
+        )),
+    )
+    .await?;
+    crate::workflow::publish(db, sys, leave.object_id, "1.0.0").await?;
+
+    let invoice_form = add(
+        forms,
+        "form-definition",
+        "Supplier invoice",
+        Content::Form(with_hidden(
+            sample_form(
+                "Supplier invoice",
+                &[
+                    "*supplier:Supplier:text",
+                    "*number:Invoice number:text",
+                    "*amount:Amount:money",
+                    "due:Due date:date",
+                    "match_note:Matching:textarea",
+                    "approved_by:Approved by:text",
+                ],
+            ),
+            &["match_note", "approved_by"],
+        )),
+    )
+    .await?;
+    let invoice_wf = add(
+        workflows,
+        "workflow-definition",
+        "Supplier invoice",
+        Content::Form(invoice_workflow(
+            invoice_form.object_id,
+            reason_form.object_id,
+            script("Supplier invoice: match", INVOICE_MATCH).await?,
+            script("Supplier invoice: clarified", INVOICE_CLARIFIED).await?,
+            script("Supplier invoice: approve", INVOICE_APPROVE).await?,
+            not_own,
+            approval,
+            managers,
+        )),
+    )
+    .await?;
+    crate::workflow::publish(db, sys, invoice_wf.object_id, "1.0.0").await?;
+    let invoices_acl = acl(
+        "Supplier invoices",
+        vec![
+            ace(
+                finance_g,
+                &["read", "write", "approve", "accept-ownership", "hand-over"],
+            ),
+            // Write too: the approval script signs the invoice's main form.
+            ace(
+                managers,
+                &["read", "write", "approve", "accept-ownership", "hand-over"],
+            ),
+            ace(OWNER_ROLE, OWN),
+            ace(ADMINISTRATORS, ALL),
+        ],
+    )
+    .await?;
+    let supplier_invoices = tree::create_node(db, sys, finance, "Supplier invoices")
+        .await?
+        .id;
+    set(supplier_invoices, invoices_acl).await?;
+    tree::set_types(db, sys, supplier_invoices, &takes, true, false).await?;
+
+    // A run of each, started by the people they are from.
+    let as_user = |name: &'static str| async move {
+        let id = user(name).await?;
+        Actor::user(db, id).await.map_err(anyhow::Error::from)
+    };
+    let main_form = |run: uuid::Uuid| async move {
+        sqlx::query_scalar::<_, uuid::Uuid>("select main_form from workflow_runs where run_id = $1")
+            .bind(run)
+            .fetch_one(db)
+            .await
+    };
+    let saul = as_user("saul").await?;
+    let r = crate::runs::start(db, &saul, requests, expense.object_id, "Trade fair Vienna").await?;
+    tree::set_content(
+        db,
+        &saul,
+        main_form(r.object_id).await?,
+        json!({
+            "amount": 1840, "category": "Travel", "receipt": true,
+            "description": "Train, hotel and fair tickets for the trade fair in Vienna"
+        }),
+    )
+    .await?;
+    let peter = as_user("peter").await?;
+    let r =
+        crate::runs::start(db, &peter, requests, leave.object_id, "Leave peter January").await?;
+    tree::set_content(
+        db,
+        &peter,
+        main_form(r.object_id).await?,
+        json!({
+            "kind": "Annual", "first_day": "2027-01-04", "last_day": "2027-01-15"
+        }),
+    )
+    .await?;
+    let frank = as_user("frank").await?;
+    let r = crate::runs::start(
+        db,
+        &frank,
+        supplier_invoices,
+        invoice_wf.object_id,
+        "Office Depot 2026-3317",
+    )
+    .await?;
+    tree::set_content(
+        db,
+        &frank,
+        main_form(r.object_id).await?,
+        json!({
+            "supplier": "Office Depot", "number": "2026-3317", "amount": 349, "due": "2027-01-31"
+        }),
+    )
+    .await?;
+    // It matches Sally's purchase request.
+    crate::runs::attach(db, sys, r.object_id, form).await?;
+
     let customers = tree::create_tree(db, sys, "Customers").await?;
     set(customers.root_id, sales_acl).await?;
     let acme = tree::create_node(db, sys, customers.root_id, "ACME Ltd")
@@ -611,6 +822,203 @@ fn sample_workflow(
             { "state": "waiting", "action": "reject", "result": "ok", "to": "rejected" },
             { "state": "waiting", "action": "send_back", "result": "ok", "to": "draft" }
         ]
+    })
+}
+
+const NOT_OWN: &str = include_str!("../samples/scripts/not-own.star");
+const EXPENSE_SUBMIT: &str = include_str!("../samples/scripts/expense-submit.star");
+const EXPENSE_APPROVE: &str = include_str!("../samples/scripts/expense-approve.star");
+const LEAVE_SUBMIT: &str = include_str!("../samples/scripts/leave-submit.star");
+const LEAVE_APPROVE: &str = include_str!("../samples/scripts/leave-approve.star");
+const INVOICE_MATCH: &str = include_str!("../samples/scripts/invoice-match.star");
+const INVOICE_CLARIFIED: &str = include_str!("../samples/scripts/invoice-clarified.star");
+const INVOICE_APPROVE: &str = include_str!("../samples/scripts/invoice-approve.star");
+
+/// Makes fields hidden until a workflow shows them: adds `X_visible`.
+fn with_hidden(mut form: serde_json::Value, keys: &[&str]) -> serde_json::Value {
+    for k in keys {
+        let title = form["properties"][k]["title"]
+            .as_str()
+            .unwrap_or(k)
+            .to_string();
+        form["properties"][format!("{k}_visible")] = json!({
+            "type": "boolean", "default": false, "title": format!("{title}: visible"),
+            "x-technical": true
+        });
+    }
+    form
+}
+
+fn state(key: &str, title: &str, x: i32, y: i32) -> serde_json::Value {
+    json!({ "key": key, "title": title, "x": x, "y": y })
+}
+
+/// `(state, action, result, to)` as transitions.
+fn transitions(t: &[(&str, &str, &str, &str)]) -> serde_json::Value {
+    t.iter()
+        .map(|(s, a, r, to)| json!({ "state": s, "action": a, "result": r, "to": to }))
+        .collect()
+}
+
+fn results(keys: &[(&str, &str)]) -> serde_json::Value {
+    keys.iter()
+        .map(|(k, t)| json!({ "key": k, "title": t }))
+        .collect()
+}
+
+/// An expense claim: approved at once when small, by the Approval authority
+/// up to 1,000 EUR, by Finance above, by two people of Finance above 5,000.
+fn expense_workflow(
+    form: uuid::Uuid,
+    reason: uuid::Uuid,
+    submit: uuid::Uuid,
+    approve: uuid::Uuid,
+    not_own: uuid::Uuid,
+    approval: uuid::Uuid,
+    finance: uuid::Uuid,
+) -> serde_json::Value {
+    let ok = results(&[("ok", "OK")]);
+    let mut waiting = state("waiting", "Waiting for approval", 290, 60);
+    waiting["handover"] = json!(approval);
+    waiting["handover_all"] = json!(true);
+    let mut check = state("finance", "Finance check", 290, 380);
+    check["handover"] = json!(finance);
+    check["handover_all"] = json!(true);
+    json!({
+        "title": "Expense claim",
+        "description": "Small claims with a receipt are approved at once; larger ones by the Approval authority, then Finance; the largest by two people of Finance.",
+        "form": form,
+        "start": "draft",
+        "states": [
+            state("draft", "Draft", 20, 220), waiting, check,
+            state("approved", "Approved", 580, 60), state("rejected", "Rejected", 580, 380)
+        ],
+        "actions": [
+            { "key": "submit", "title": "Submit", "right": "write", "script": submit, "states": ["draft"],
+              "results": results(&[("ok", "To approval"), ("auto", "Approved at once")]) },
+            { "key": "approve", "title": "Approve", "right": "approve", "script": approve, "states": ["waiting", "finance"],
+              "results": results(&[("approved", "Approved"), ("finance", "To Finance"), ("more", "One more approval")]) },
+            { "key": "reject", "title": "Reject", "right": "approve", "script": not_own, "form": reason,
+              "states": ["waiting", "finance"], "results": ok },
+            { "key": "send_back", "title": "Send back", "right": "approve", "script": not_own, "form": reason,
+              "states": ["waiting", "finance"], "results": ok }
+        ],
+        "transitions": transitions(&[
+            ("draft", "submit", "ok", "waiting"),
+            ("draft", "submit", "auto", "approved"),
+            ("waiting", "approve", "approved", "approved"),
+            ("waiting", "approve", "finance", "finance"),
+            ("waiting", "approve", "more", "waiting"),
+            ("finance", "approve", "approved", "approved"),
+            ("finance", "approve", "finance", "finance"),
+            ("finance", "approve", "more", "finance"),
+            ("waiting", "reject", "ok", "rejected"),
+            ("finance", "reject", "ok", "rejected"),
+            ("waiting", "send_back", "ok", "draft"),
+            ("finance", "send_back", "ok", "draft"),
+        ])
+    })
+}
+
+/// A leave request: to a manager the requester picks; unpaid or long leave
+/// to Finance as well, for the payroll.
+fn leave_workflow(
+    form: uuid::Uuid,
+    reason: uuid::Uuid,
+    submit: uuid::Uuid,
+    approve: uuid::Uuid,
+    not_own: uuid::Uuid,
+    managers: uuid::Uuid,
+    finance: uuid::Uuid,
+) -> serde_json::Value {
+    let ok = results(&[("ok", "OK")]);
+    let mut manager = state("manager", "With the manager", 290, 60);
+    manager["handover"] = json!(managers);
+    let mut payroll = state("payroll", "Payroll check", 290, 380);
+    payroll["handover"] = json!(finance);
+    payroll["handover_all"] = json!(true);
+    json!({
+        "title": "Leave request",
+        "description": "The requester picks a manager; unpaid leave and leave of more than 10 working days go to Finance too.",
+        "form": form,
+        "start": "draft",
+        "states": [
+            state("draft", "Draft", 20, 220), manager, payroll,
+            state("approved", "Approved", 580, 60), state("rejected", "Rejected", 580, 380)
+        ],
+        "actions": [
+            { "key": "submit", "title": "Submit", "right": "write", "script": submit, "states": ["draft"], "results": ok },
+            { "key": "approve", "title": "Approve", "right": "approve", "script": approve, "states": ["manager", "payroll"],
+              "results": results(&[("approved", "Approved"), ("payroll", "To payroll")]) },
+            { "key": "reject", "title": "Reject", "right": "approve", "script": not_own, "form": reason,
+              "states": ["manager", "payroll"], "results": ok },
+            { "key": "send_back", "title": "Send back", "right": "approve", "script": not_own, "form": reason,
+              "states": ["manager", "payroll"], "results": ok }
+        ],
+        "transitions": transitions(&[
+            ("draft", "submit", "ok", "manager"),
+            ("manager", "approve", "approved", "approved"),
+            ("manager", "approve", "payroll", "payroll"),
+            ("payroll", "approve", "approved", "approved"),
+            ("payroll", "approve", "payroll", "payroll"),
+            ("manager", "reject", "ok", "rejected"),
+            ("payroll", "reject", "ok", "rejected"),
+            ("manager", "send_back", "ok", "draft"),
+            ("payroll", "send_back", "ok", "draft"),
+        ])
+    })
+}
+
+/// A supplier invoice: matched against the attached order, clarified with
+/// the supplier when it differs (escalated the third time), then approved
+/// by someone other than who matched it.
+#[allow(clippy::too_many_arguments)]
+fn invoice_workflow(
+    form: uuid::Uuid,
+    reason: uuid::Uuid,
+    matcher: uuid::Uuid,
+    clarified: uuid::Uuid,
+    approve: uuid::Uuid,
+    not_own: uuid::Uuid,
+    approval: uuid::Uuid,
+    managers: uuid::Uuid,
+) -> serde_json::Value {
+    let ok = results(&[("ok", "OK")]);
+    let mut waiting = state("approval", "Waiting for approval", 290, 60);
+    waiting["handover"] = json!(approval);
+    waiting["handover_all"] = json!(true);
+    let mut escalated = state("escalated", "Escalated", 290, 400);
+    escalated["handover"] = json!(managers);
+    escalated["handover_all"] = json!(true);
+    json!({
+        "title": "Supplier invoice",
+        "description": "Matched against the order attached to it; differences are clarified, the third time escalated; then approved by someone who did not match it.",
+        "form": form,
+        "start": "received",
+        "states": [
+            state("received", "Received", 20, 60), state("clarify", "Clarifying", 20, 400), waiting, escalated,
+            state("approved", "Approved for payment", 580, 60), state("rejected", "Rejected", 580, 400)
+        ],
+        "actions": [
+            { "key": "match", "title": "Match with the order", "right": "write", "script": matcher, "states": ["received"],
+              "results": results(&[("matched", "Matches"), ("mismatch", "Differs")]) },
+            { "key": "clarified", "title": "Clarified", "right": "write", "script": clarified, "form": reason,
+              "states": ["clarify"], "results": results(&[("ok", "Match again"), ("escalate", "Escalate")]) },
+            { "key": "approve", "title": "Approve for payment", "right": "approve", "script": approve,
+              "states": ["approval", "escalated"], "results": ok },
+            { "key": "reject", "title": "Reject", "right": "approve", "script": not_own, "form": reason,
+              "states": ["approval", "escalated"], "results": ok }
+        ],
+        "transitions": transitions(&[
+            ("received", "match", "matched", "approval"),
+            ("received", "match", "mismatch", "clarify"),
+            ("clarify", "clarified", "ok", "received"),
+            ("clarify", "clarified", "escalate", "escalated"),
+            ("approval", "approve", "ok", "approved"),
+            ("escalated", "approve", "ok", "approved"),
+            ("approval", "reject", "ok", "rejected"),
+            ("escalated", "reject", "ok", "rejected"),
+        ])
     })
 }
 

@@ -1842,9 +1842,16 @@ mod tests {
         let l = listing(&db, &sophie, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
-            ["Forms", "Production", "Purchases", "Sales", "Workflows"]
+            [
+                "Forms",
+                "Production",
+                "Purchases",
+                "Requests",
+                "Sales",
+                "Workflows"
+            ]
         );
-        assert_eq!(l.node.child_count, 5);
+        assert_eq!(l.node.child_count, 6);
         let l = listing(&db, &mia, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
@@ -1853,6 +1860,7 @@ mod tests {
                 "Forms",
                 "Production",
                 "Purchases",
+                "Requests",
                 "Sales",
                 "Workflows"
             ]
@@ -2001,8 +2009,8 @@ mod tests {
         .await;
         assert!(matches!(r, Err(AppError::Conflict(_))));
         // In the sample data everyone reads the policies, to choose from them.
-        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 14);
-        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 14);
+        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 16);
+        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 16);
         // Only an ACL can control something.
         let company = tree_root(&db, &admin, "Company").await;
         let readme = leaves(&db, &admin, company, false).await.unwrap().remove(0);
@@ -2689,17 +2697,24 @@ mod tests {
     }
 
     /// A run of the seeded purchase approval, made by sally.
+    /// The sample's "Purchase approval", as the user may start it.
+    async fn purchase_workflow(db: &PgPool, who: &Actor) -> Uuid {
+        crate::runs::startable(db, who)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|w| w.name == "Purchase approval")
+            .unwrap()
+            .id
+    }
+
     async fn purchase(db: &PgPool) -> (Uuid, Uuid) {
         let sally = as_user(db, "sally").await;
         let folder: Uuid = sqlx::query_scalar("select id from nodes where name = 'Purchases'")
             .fetch_one(db)
             .await
             .unwrap();
-        let wf = crate::runs::startable(db, &sally)
-            .await
-            .unwrap()
-            .remove(0)
-            .id;
+        let wf = purchase_workflow(db, &sally).await;
         let l = crate::runs::start(db, &sally, folder, wf, "A lamp")
             .await
             .unwrap();
@@ -2838,7 +2853,7 @@ mod tests {
                 .fetch_one(&db)
                 .await
                 .unwrap();
-        let wf = runs::startable(&db, &admin).await.unwrap()[0].id;
+        let wf = purchase_workflow(&db, &admin).await;
         let mut d = workflow::version(&db, &admin, wf, "1.0.0").await.unwrap();
         d["states"][1]["handover_all"] = json!(true);
         set_content(&db, &admin, wf, d).await.unwrap();
@@ -3002,7 +3017,7 @@ mod tests {
         let admin = as_user(&db, "admin").await;
         let sally = as_user(&db, "sally").await;
         let smaug = as_user(&db, "smaug").await;
-        let wf = runs::startable(&db, &admin).await.unwrap()[0].id;
+        let wf = purchase_workflow(&db, &admin).await;
         let folder = placements(&db, &admin, wf).await.unwrap()[0].node_id;
         let good = "def offered(run):\n    return True\n";
         let add = async |text: &str| {
@@ -3202,7 +3217,7 @@ mod tests {
         step(&db, &sally, run, "submit", None, smaug.user_id)
             .await
             .unwrap();
-        let wf = crate::runs::startable(&db, &admin).await.unwrap()[0].id;
+        let wf = purchase_workflow(&db, &admin).await;
 
         // 1.1.0 retires "waiting": an epsilon action leads on to "review".
         let mut d = workflow::version(&db, &admin, wf, "1.0.0").await.unwrap();
@@ -3761,6 +3776,286 @@ mod tests {
             crate::groups::update_group(&db, &sophie, sales, None, Some(&members[..1])).await,
             Err(AppError::Forbidden(_))
         ));
+    }
+
+    #[sqlx::test]
+    async fn the_scripted_sample_workflows_work(db: PgPool) {
+        use crate::runs::{attach, start, step, view};
+        seeded(&db).await;
+        let u = |n: &'static str| {
+            let db = db.clone();
+            async move { as_user(&db, n).await }
+        };
+        let (saul, mia, frank, francis, fmungo, peter, sally) = (
+            u("saul").await,
+            u("mia").await,
+            u("frank").await,
+            u("francis").await,
+            u("fmungo").await,
+            u("peter").await,
+            u("sally").await,
+        );
+        let id_of = |sql: &'static str, name: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(sql)
+                    .bind(name)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let node = "select id from nodes where name = $1";
+        let wf = "select id from objects where type = 'workflow-definition' and name = $1";
+        let (requests, invoices) = (
+            id_of(node, "Requests").await,
+            id_of(node, "Supplier invoices").await,
+        );
+        let main = |run: Uuid| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "select main_form from workflow_runs where run_id = $1",
+                )
+                .bind(run)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+            }
+        };
+        let data = |run: Uuid| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, serde_json::Value>(
+                    "select o.form_data from workflow_runs r join objects o on o.id = r.main_form \
+                     where r.run_id = $1",
+                )
+                .bind(run)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+            }
+        };
+        let state = |run: Uuid| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("select state from workflow_runs where run_id = $1")
+                    .bind(run)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let err = |r: AppResult<()>| match r {
+            Err(e) => e.to_string(),
+            Ok(()) => "it worked".into(),
+        };
+        let reason = Some(json!({ "reason": "the supplier sent a corrected invoice" }));
+
+        // ---- Expense claim
+        let expense = id_of(wf, "Expense claim").await;
+        // Small, with a receipt: approved at once.
+        let r = start(&db, &saul, requests, expense, "Taxi")
+            .await
+            .unwrap()
+            .object_id;
+        set_content(
+            &db,
+            &saul,
+            main(r).await,
+            json!({ "amount": 18.5, "description": "Taxi", "receipt": true }),
+        )
+        .await
+        .unwrap();
+        // Only who started it submits it.
+        assert!(err(step(&db, &mia, r, "submit", None, None).await).contains("not offered"));
+        step(&db, &saul, r, "submit", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approved");
+        let d = data(r).await;
+        assert_eq!(
+            (d["employee"].as_str(), d["approvals_visible"].as_bool()),
+            (Some("saul"), Some(true))
+        );
+        // Without a receipt above 25 EUR the script says why.
+        let r = start(&db, &saul, requests, expense, "Hotel")
+            .await
+            .unwrap()
+            .object_id;
+        set_content(
+            &db,
+            &saul,
+            main(r).await,
+            json!({ "amount": 7200, "description": "Booth" }),
+        )
+        .await
+        .unwrap();
+        let e = err(step(&db, &saul, r, "submit", None, None).await);
+        assert!(
+            e.starts_with("Submit: Above 25 EUR a receipt is needed"),
+            "{e}"
+        );
+        set_content(
+            &db,
+            &saul,
+            main(r).await,
+            json!({ "amount": 7200, "description": "Booth", "receipt": true }),
+        )
+        .await
+        .unwrap();
+        step(&db, &saul, r, "submit", None, None).await.unwrap();
+        assert_eq!(state(r).await, "waiting");
+        // Saul does not approve his own claim; the run's screen does not offer it.
+        let v = view(&db, &saul, r).await.unwrap();
+        let shown = serde_json::to_value(&v).unwrap();
+        assert!(!shown["actions"].to_string().contains("approve"), "{shown}");
+        // A manager: above 1,000 EUR it goes on to Finance.
+        step(&db, &mia, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "finance");
+        // Mia is not in Finance.
+        assert!(err(step(&db, &mia, r, "approve", None, None).await).contains("not offered"));
+        // Above 5,000 EUR two people of Finance.
+        step(&db, &frank, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "finance");
+        assert!(err(step(&db, &frank, r, "approve", None, None).await).contains("not offered"));
+        step(&db, &francis, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approved");
+        assert_eq!(data(r).await["approvals"], "mia, frank, francis");
+        // The sample run: 1,840 EUR, the manager, then one of Finance.
+        let r = id_of(
+            "select id from objects where name = $1",
+            "Trade fair Vienna",
+        )
+        .await;
+        step(&db, &saul, r, "submit", None, None).await.unwrap();
+        step(&db, &mia, r, "approve", None, None).await.unwrap();
+        step(&db, &fmungo, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approved");
+
+        // ---- Leave request
+        let mia_id = mia.user_id;
+        let r = id_of(
+            "select id from objects where name = $1",
+            "Leave peter January",
+        )
+        .await;
+        // Peter picks the manager.
+        step(&db, &peter, r, "submit", None, mia_id).await.unwrap();
+        assert_eq!(state(r).await, "manager");
+        let d = data(r).await;
+        assert_eq!(
+            (d["days"].as_i64(), d["employee"].as_str()),
+            (Some(10), Some("peter"))
+        );
+        // Only managers approve; 10 days of annual leave need no payroll check.
+        assert!(err(step(&db, &frank, r, "approve", None, None).await).contains("not offered"));
+        step(&db, &mia, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approved");
+        // Unpaid: Finance too. Dates on a weekend, or the wrong way round, are refused.
+        let leave = id_of(wf, "Leave request").await;
+        let r = start(&db, &peter, requests, leave, "Unpaid")
+            .await
+            .unwrap()
+            .object_id;
+        let f = main(r).await;
+        set_content(
+            &db,
+            &peter,
+            f,
+            json!({ "kind": "Unpaid", "first_day": "2027-02-06", "last_day": "2027-02-07" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            err(step(&db, &peter, r, "submit", None, mia_id).await).contains("all on a weekend")
+        );
+        set_content(
+            &db,
+            &peter,
+            f,
+            json!({ "kind": "Unpaid", "first_day": "2027-02-10", "last_day": "2027-02-08" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            err(step(&db, &peter, r, "submit", None, mia_id).await).contains("before the first")
+        );
+        // Over a leap day and a weekend: 2028-02-28 (Monday) to 2028-03-03 (Friday).
+        set_content(
+            &db,
+            &peter,
+            f,
+            json!({ "kind": "Unpaid", "first_day": "2028-02-28", "last_day": "2028-03-03" }),
+        )
+        .await
+        .unwrap();
+        step(&db, &peter, r, "submit", None, mia_id).await.unwrap();
+        assert_eq!(data(r).await["days"], 5);
+        step(&db, &mia, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "payroll");
+        step(&db, &frank, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approved");
+
+        // ---- Supplier invoice
+        let r = id_of(
+            "select id from objects where name = $1",
+            "Office Depot 2026-3317",
+        )
+        .await;
+        step(&db, &frank, r, "match", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approval");
+        let note = data(r).await["match_note"].as_str().unwrap().to_string();
+        assert!(
+            note.starts_with("Invoiced 349.00 EUR; ordered 349.00 EUR in Desk for Sally"),
+            "{note}"
+        );
+        // Who matched it does not approve it.
+        assert!(err(step(&db, &frank, r, "approve", None, None).await).contains("not offered"));
+        step(&db, &francis, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approved");
+        assert_eq!(data(r).await["approved_by"], "francis");
+        // One that differs: clarified twice, escalated the third time.
+        let invoice = id_of(wf, "Supplier invoice").await;
+        let r = start(&db, &frank, invoices, invoice, "Big")
+            .await
+            .unwrap()
+            .object_id;
+        set_content(
+            &db,
+            &frank,
+            main(r).await,
+            json!({ "supplier": "X", "number": "1", "amount": 400 }),
+        )
+        .await
+        .unwrap();
+        // Nothing attached: nothing to match against.
+        assert!(err(step(&db, &frank, r, "match", None, None).await).contains("not offered"));
+        let order = id_of("select main_form from workflow_runs r join objects o on o.id = r.run_id where o.name = $1", "Desk for Sally").await;
+        attach(&db, &frank, r, order).await.unwrap();
+        for round in 1..=3 {
+            step(&db, &frank, r, "match", None, None).await.unwrap();
+            assert_eq!(state(r).await, "clarify");
+            // Sally is not in Finance.
+            assert!(
+                step(&db, &sally, r, "clarified", reason.clone(), None)
+                    .await
+                    .is_err()
+            );
+            step(&db, &frank, r, "clarified", reason.clone(), None)
+                .await
+                .unwrap();
+            let want = if round < 3 { "received" } else { "escalated" };
+            assert_eq!(state(r).await, want);
+        }
+        assert!(
+            data(r).await["match_note"]
+                .as_str()
+                .unwrap()
+                .starts_with("Clarification 3 of 3")
+        );
+        // Escalated: managers only.
+        assert!(err(step(&db, &francis, r, "approve", None, None).await).contains("not offered"));
+        step(&db, &mia, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approved");
     }
 
     #[sqlx::test]

@@ -228,8 +228,9 @@ with the step number and the time.
 
 ## Scripts
 
-Built. Import and export from files, and a directory linked to a folder, come
-next; see `docs/import-export.md`.
+Built, with import and export from files and a linked directory (see
+`docs/import-export.md`). **How to write scripts, with patterns and three
+sample workflows, is in [`scripts.md`](scripts.md).**
 
 A script is an object of type `workflow-script`, written in Starlark. Like any
 object it has folders, an access policy, an owner and a history. An action of

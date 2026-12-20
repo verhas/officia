@@ -458,9 +458,12 @@ async fn call_script(
         ))
     })?;
     let called = script::call(s.source.clone(), f, view.clone(), input).await?;
-    Ok(Some(called.map_err(|e| {
-        format!("the script of “{}” failed, {e}", a.title)
-    })))
+    Ok(Some(called.map_err(
+        |e| match e.strip_prefix(script::SAYS) {
+            Some(said) => format!("{}: {said}", a.title),
+            None => format!("the script of “{}” failed, {e}", a.title),
+        },
+    )))
 }
 
 /// Whether the script of an action offers it now: `Err` says why it
