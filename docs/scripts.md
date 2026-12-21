@@ -221,6 +221,11 @@ if run.state == "finance":
     return "Finance" in run.user.groups
 ```
 
+When a whole state belongs to one group, prefer giving the state an access
+policy of its own ([workflow.md](workflow.md#access-policies-of-states)): the
+designer then checks that somebody can act there, which it cannot do for a
+script. The leave request's *Payroll check* works that way.
+
 ### Count from the history, not from the form
 
 Whoever may write the main form could change any of its fields, but nobody
@@ -336,10 +341,17 @@ Draft ──Submit──▶ With the manager ──Approve──┬─approved�
   the hidden field *Working days* and shows it.
 - [`leave-approve.star`](../samples/scripts/leave-approve.star): managers
   approve; unpaid leave or more than 10 working days goes to Finance as well.
+- Access policies of its states: *Draft* puts a request under **Requests**,
+  wherever it was started; *Payroll check* puts it under **Payroll**, where
+  only Finance approves. In *Requests* the Approval authority may switch a
+  request to *Payroll*, in *Payroll* Finance may switch it back to
+  *Requests* (sending it back), and nothing else.
 
 Try it: as **peter**, submit *Leave peter January* and pick **mia**: 10
 working days. Make it *Unpaid* in a new request, and Finance has to approve
-too.
+too. A request may be started in *Production* too: it is listed there, but
+it is under *Requests*. In *Purchases*, whose policy lets nobody change
+policies, it cannot be started.
 
 ### Supplier invoice
 

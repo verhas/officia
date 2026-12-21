@@ -129,11 +129,25 @@ pub(crate) async fn remember<'e>(db: impl sqlx::PgExecutor<'e>, ids: &[Uuid]) ->
     Ok(())
 }
 
-/// Hand-over groups are written by name, as ids differ between
-/// installations.
+/// Hand-over groups and the policies of states are written by name, as ids
+/// differ between installations.
 async fn groups_to_names(db: &PgPool, mut v: Value) -> AppResult<Value> {
     if let Some(states) = v.get_mut("states").and_then(Value::as_array_mut) {
         for s in states {
+            if let Some(id) = s
+                .get("policy")
+                .and_then(Value::as_str)
+                .and_then(|p| p.parse::<Uuid>().ok())
+            {
+                let name: Option<String> =
+                    sqlx::query_scalar("select name from objects where id = $1 and kind = 'acl'")
+                        .bind(id)
+                        .fetch_optional(db)
+                        .await?;
+                if let Some(n) = name {
+                    s["policy"] = Value::String(n);
+                }
+            }
             let Some(id) = s.get("handover").and_then(Value::as_str) else {
                 continue;
             };
@@ -160,6 +174,20 @@ async fn names_to_groups(
 ) -> AppResult<Value> {
     if let Some(states) = v.get_mut("states").and_then(Value::as_array_mut) {
         for s in states {
+            if let Some(name) = s.get("policy").and_then(Value::as_str).map(str::to_string)
+                && name.parse::<Uuid>().is_err()
+            {
+                match policy_by_name(tx, &name).await? {
+                    Some(id) => s["policy"] = json!(id),
+                    None => {
+                        notes.push(format!(
+                            "there is no single access policy “{name}” here, so the state “{}” names no policy",
+                            s.get("title").and_then(Value::as_str).unwrap_or("?")
+                        ));
+                        s["policy"] = Value::Null;
+                    }
+                }
+            }
             let Some(name) = s
                 .get("handover")
                 .and_then(Value::as_str)

@@ -2009,8 +2009,8 @@ mod tests {
         .await;
         assert!(matches!(r, Err(AppError::Conflict(_))));
         // In the sample data everyone reads the policies, to choose from them.
-        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 16);
-        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 16);
+        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 17);
+        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 17);
         // Only an ACL can control something.
         let company = tree_root(&db, &admin, "Company").await;
         let readme = leaves(&db, &admin, company, false).await.unwrap().remove(0);
@@ -3992,8 +3992,79 @@ mod tests {
         assert_eq!(data(r).await["days"], 5);
         step(&db, &mia, r, "approve", None, None).await.unwrap();
         assert_eq!(state(r).await, "payroll");
+        // "Payroll check" put the run and its form under Payroll, where only
+        // Finance approves.
+        let policy_of = |id: Uuid| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "select a.name from objects o join objects a on a.id = o.acl_id where o.id = $1",
+                )
+                .bind(id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(policy_of(r).await, "Payroll");
+        assert_eq!(policy_of(f).await, "Payroll");
+        assert!(err(step(&db, &mia, r, "approve", None, None).await).contains("may not do"));
+        let steps = view(&db, &peter, r).await.unwrap().steps;
+        let last = steps.last().unwrap();
+        assert!(last.switched_policy);
+        assert_eq!(last.policy.as_deref(), Some("Payroll"));
         step(&db, &frank, r, "approve", None, None).await.unwrap();
         assert_eq!(state(r).await, "approved");
+
+        // Started elsewhere, a leave request is under Requests all the same,
+        // as Production lets its people change policies; its place in the
+        // folder keeps the folder's policy.
+        let production = id_of(node, "Production").await;
+        let r = start(&db, &peter, production, leave, "Elsewhere")
+            .await
+            .unwrap();
+        assert_eq!(policy_of(r.object_id).await, "Requests");
+        assert_eq!(policy_of(main(r.object_id).await).await, "Requests");
+        let leaf_policy: String = sqlx::query_scalar(
+            "select a.name from leaves l join objects a on a.id = l.acl_id where l.id = $1",
+        )
+        .bind(r.id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(leaf_policy, "Production public");
+        assert!(view(&db, &peter, r.object_id).await.unwrap().steps[0].switched_policy);
+        // Purchases lets nobody change policies: no leave request starts there.
+        let purchases = id_of(node, "Purchases").await;
+        let e = start(&db, &peter, purchases, leave, "Nope")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("starts under the policy “Requests”"), "{e}");
+
+        // A step whose policy switch is not allowed is refused, whole.
+        let r = r.object_id;
+        set_content(
+            &db,
+            &peter,
+            main(r).await,
+            json!({ "kind": "Unpaid", "first_day": "2027-03-01", "last_day": "2027-03-02" }),
+        )
+        .await
+        .unwrap();
+        step(&db, &peter, r, "submit", None, mia_id).await.unwrap();
+        sqlx::query(
+            "update aces set rights = array_remove(rights, 'change-policy'), policy_targets = null \
+             where acl_id = (select id from objects where name = 'Requests' and kind = 'acl') \
+             and 'approve' = any(rights)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let e = err(step(&db, &mia, r, "approve", None, None).await);
+        assert!(e.contains("puts the run under the policy “Payroll”"), "{e}");
+        assert_eq!(state(r).await, "manager");
+        assert_eq!(policy_of(r).await, "Requests");
 
         // ---- Supplier invoice
         let r = id_of(

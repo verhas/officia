@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Workflow run</title>
+<link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
 <style>
@@ -172,7 +173,7 @@ function drawHist(){
   $('#hist').innerHTML=`<h2>History</h2><ol class="hist">${V.steps.slice().reverse().map(s=>{
     const a=s.action&&ac(s.action),many=a&&a.results.length>1;
     const what=s.step===0?'Started':`${esc(a?.title||s.action)}${many?` (${esc(a.results.find(r=>r.key===s.result)?.title||s.result)})`:''}`;
-    return`<li${s.automatic?' class="auto"':''}><b>${what}</b> ${s.to_state===s.from_state?`stays in ${esc(st(s.to_state))}`:`→ ${esc(st(s.to_state))}`}<small>${s.automatic?'Automatic, when opened by ':''}${esc(s.by_name)}, ${when(s.at)} · ${esc(s.version)}</small>${s.handed_to?`<small>Handed to ${esc(s.handed_to)}</small>`:''}${answers(s)}</li>`}).join('')}</ol>`;
+    return`<li${s.automatic?' class="auto"':''}><b>${what}</b> ${s.to_state===s.from_state?`stays in ${esc(st(s.to_state))}`:`→ ${esc(st(s.to_state))}`}<small>${s.automatic?'Automatic, when opened by ':''}${esc(s.by_name)}, ${when(s.at)} · ${esc(s.version)}</small>${s.handed_to?`<small>Handed to ${esc(s.handed_to)}</small>`:''}${s.switched_policy?`<small>Access policy now ${s.policy?esc(s.policy):'one you may not read'}</small>`:''}${answers(s)}</li>`}).join('')}</ol>`;
 }
 
 /* ---------- dialogs ---------- */

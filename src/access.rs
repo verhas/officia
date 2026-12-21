@@ -188,6 +188,18 @@ impl Actor {
             .is_none_or(|p| p.contains(&ADMINISTRATORS))
     }
 
+    /// The actor as the owner of an object that is not made yet: entries for
+    /// Owner count for them, as they will once it exists.
+    pub fn as_owner(&self) -> Actor {
+        let mut a = self.clone();
+        if let Some(p) = &mut a.principals
+            && !p.contains(&OWNER_ROLE)
+        {
+            p.push(OWNER_ROLE);
+        }
+        a
+    }
+
     /// The value for the principals parameter of [`can!`] and [`rights!`].
     pub fn p(&self) -> Option<Vec<Uuid>> {
         self.principals.clone()
@@ -586,17 +598,22 @@ pub async fn switch_targets(
         return Ok(Switch::Any);
     }
     let named: Vec<Uuid> = rows.into_iter().flatten().flatten().collect();
-    let acls = sqlx::query_scalar(
+    Ok(Switch::Only(target_policies(db, &named).await?))
+}
+
+/// The policies a list of change-policy targets allows: the policies named,
+/// and those in and below the folders named.
+pub async fn target_policies(db: &PgPool, named: &[Uuid]) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
         "select o.id from objects o where o.kind = 'acl' and (o.id = any($1) or exists ( \
              with recursive sub as ( \
                  select id from nodes where id = any($1) \
                  union all select n.id from nodes n join sub on n.parent_id = sub.id \
              ) select 1 from leaves l join sub on sub.id = l.node_id where l.object_id = o.id))",
     )
-    .bind(&named)
+    .bind(named)
     .fetch_all(db)
-    .await?;
-    Ok(Switch::Only(acls))
+    .await?)
 }
 
 /// Why the actor may not switch something under `from` to `to`, or None
@@ -783,30 +800,34 @@ pub enum Target {
     Object,
 }
 
-/// Puts `target` under the ACL `acl_id`. Needs change-policy on the target and
-/// read on the new ACL. With `recursive`, a node's whole subtree (folders and
-/// leaves, not the objects) changes too, and every item in it needs
-/// change-policy.
-pub async fn set_acl(
+/// Whether the actor may put `target` under the ACL `acl_id` by hand, and
+/// the ACL it has now. Needs read and change-policy on the target, read on
+/// the new ACL, and the new ACL among those the entries giving change-policy
+/// allow. A workflow step that switches a policy is held to the same rule
+/// (see `runs.rs`), so a step can do nothing its user could not do by hand.
+pub async fn may_set_acl(
     db: &PgPool,
     who: &Actor,
     target: Target,
     id: Uuid,
     acl_id: Uuid,
-    recursive: bool,
-) -> AppResult<()> {
-    macro_rules! q {
-        ($t:literal, $r:expr) => {
-            (
-                concat!("select ", $r, ", t.acl_id from ", $t, " t where t.id = $1"),
-                concat!("update ", $t, " set acl_id = $2 where id = $1"),
-            )
-        };
-    }
-    let (read_q, update_q) = match target {
-        Target::Node => q!("nodes", rights!("t.acl_id", "$2")),
-        Target::Leaf => q!("leaves", rights!("t.acl_id", "$2")),
-        Target::Object => q!("objects", rights_obj!("t.acl_id", "$2", "t")),
+) -> AppResult<Uuid> {
+    let read_q = match target {
+        Target::Node => concat!(
+            "select ",
+            rights!("t.acl_id", "$2"),
+            ", t.acl_id from nodes t where t.id = $1"
+        ),
+        Target::Leaf => concat!(
+            "select ",
+            rights!("t.acl_id", "$2"),
+            ", t.acl_id from leaves t where t.id = $1"
+        ),
+        Target::Object => concat!(
+            "select ",
+            rights_obj!("t.acl_id", "$2", "t"),
+            ", t.acl_id from objects t where t.id = $1"
+        ),
     };
     let found: Option<(Vec<String>, Uuid)> = sqlx::query_as(read_q)
         .bind(id)
@@ -821,6 +842,68 @@ pub async fn set_acl(
     acl_rights(db, who, acl_id).await?;
     let object = matches!(target, Target::Object).then_some(id);
     need_switch(db, who, from, object, acl_id).await?;
+    Ok(from)
+}
+
+/// Whether the actor may read the policy `id`.
+pub async fn may_read_policy(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<bool> {
+    match acl_rights(db, who, id).await {
+        Ok(_) => Ok(true),
+        Err(AppError::NotFound(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// A policy's name in quotes, for a message; one the actor may not read is
+/// not named.
+pub async fn policy_label(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<String> {
+    Ok(match acl_rights(db, who, id).await {
+        Ok(_) => {
+            let n: String = sqlx::query_scalar("select name from objects where id = $1")
+                .bind(id)
+                .fetch_one(db)
+                .await?;
+            format!("“{n}”")
+        }
+        Err(AppError::NotFound(_)) => "that you may not read".into(),
+        Err(e) => return Err(e),
+    })
+}
+
+/// Like [`may_set_acl`], for an object the actor is about to make and own
+/// under the ACL `from`: whether they may then put it under `to`.
+pub async fn may_set_new_acl(db: &PgPool, who: &Actor, from: Uuid, to: Uuid) -> AppResult<()> {
+    if from == to {
+        return Ok(());
+    }
+    let owner = who.as_owner();
+    need(
+        &owner.rights_on(db, from).await?,
+        CHANGE_POLICY,
+        "change who has access to it",
+    )?;
+    acl_rights(db, who, to).await?;
+    need_switch(db, &owner, from, None, to).await
+}
+
+/// Puts `target` under the ACL `acl_id`. Needs change-policy on the target and
+/// read on the new ACL. With `recursive`, a node's whole subtree (folders and
+/// leaves, not the objects) changes too, and every item in it needs
+/// change-policy.
+pub async fn set_acl(
+    db: &PgPool,
+    who: &Actor,
+    target: Target,
+    id: Uuid,
+    acl_id: Uuid,
+    recursive: bool,
+) -> AppResult<()> {
+    let update_q = match target {
+        Target::Node => "update nodes set acl_id = $2 where id = $1",
+        Target::Leaf => "update leaves set acl_id = $2 where id = $1",
+        Target::Object => "update objects set acl_id = $2 where id = $1",
+    };
+    may_set_acl(db, who, target, id, acl_id).await?;
 
     let mut tx = db.begin().await?;
     if recursive && matches!(target, Target::Node) {

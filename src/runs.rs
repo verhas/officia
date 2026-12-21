@@ -86,6 +86,9 @@ struct NewStep<'a> {
     input_form: Option<&'a Value>,
     automatic: bool,
     handed_to: Option<&'a str>,
+    /// The policy the state entered names, and the objects (of the run and
+    /// its main form) not under it yet, which the step puts under it.
+    policy: Option<(Uuid, Vec<Uuid>)>,
 }
 
 /// Moves the run on and records the step, if the run is still where `run`
@@ -117,8 +120,8 @@ async fn advance(
         .await?;
     sqlx::query(
         "insert into workflow_steps (run_id, step, user_id, by_name, version, from_state, \
-         action, result, to_state, input, input_form, automatic, handed_to) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+         action, result, to_state, input, input_form, automatic, handed_to, policy_id) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(run.id)
     .bind(run.step + 1)
@@ -133,13 +136,67 @@ async fn advance(
     .bind(s.input_form)
     .bind(s.automatic)
     .bind(s.handed_to)
+    .bind(s.policy.as_ref().map(|(p, _)| *p))
     .execute(&mut **tx)
     .await?;
+    if let Some((policy, objects)) = &s.policy {
+        sqlx::query("update objects set acl_id = $2 where id = any($1)")
+            .bind(objects)
+            .bind(policy)
+            .execute(&mut **tx)
+            .await?;
+    }
     sqlx::query("update objects set updated_at = now() where id = $1")
         .bind(run.id)
         .execute(&mut **tx)
         .await?;
     Ok(true)
+}
+
+/// The policy a step of `action` into `to` gives the run and its main form,
+/// with those of the two not under it yet; refused unless the user could
+/// put each of them under it by hand. Staying in a state changes nothing.
+async fn policy_switch(
+    db: &PgPool,
+    who: &Actor,
+    run: &Run,
+    to: &str,
+    action: &str,
+) -> AppResult<Option<(Uuid, Vec<Uuid>)>> {
+    let Some(policy) = run.def.policy(to).filter(|_| to != run.state) else {
+        return Ok(None);
+    };
+    let now: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("select id, acl_id from objects where id = any($1)")
+            .bind([run.id, run.main_form])
+            .fetch_all(db)
+            .await?;
+    let mut change = Vec::new();
+    for (object, acl) in now {
+        if acl == policy {
+            continue;
+        }
+        if let Err(e) = access::may_set_acl(db, who, access::Target::Object, object, policy).await {
+            return Err(AppError::Forbidden(format!(
+                "“{action}” leads to “{}”, which puts the run under the policy {}; {}",
+                run.def.state_title(to),
+                access::policy_label(db, who, policy).await?,
+                switch_reason(&e)
+            )));
+        }
+        change.push(object);
+    }
+    Ok((!change.is_empty()).then_some((policy, change)))
+}
+
+/// Why a policy may not be switched, as the end of a sentence.
+fn switch_reason(e: &AppError) -> String {
+    match e {
+        AppError::NotFound(m) if m.contains("policy") => "you may not read that policy".into(),
+        AppError::NotFound(_) => "you may not see the run or its form".into(),
+        AppError::Forbidden(m) => m.clone(),
+        e => e.to_string(),
+    }
 }
 
 /// Loads a run, first performing a due epsilon action in a transaction of
@@ -153,6 +210,11 @@ async fn settled(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Run> {
     let Some(to) = run.def.next(&run.state, &e.key, result) else {
         return Ok(run);
     };
+    // An automatic step switches the policy like any other, on behalf of
+    // the user it happens for; one who may not waits for one who may.
+    let Ok(policy) = policy_switch(db, who, &run, to, &e.title).await else {
+        return Ok(run);
+    };
     let by = who.signature(db).await?;
     let mut tx = db.begin().await?;
     let step = NewStep {
@@ -160,6 +222,7 @@ async fn settled(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Run> {
         result,
         to,
         automatic: true,
+        policy,
         ..Default::default()
     };
     // When someone else was faster, they did the same.
@@ -173,7 +236,9 @@ async fn settled(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Run> {
 
 /// Starts a run of a workflow in a folder: the run and its empty main form
 /// are placed there, with the folder's policy. Needs write on the folder and
-/// read on the workflow.
+/// read on the workflow. When the start state names a policy, the run and
+/// its form get that one instead, which the starter must be allowed to do
+/// under the folder's policy, as the owner they become.
 pub async fn start(
     db: &PgPool,
     who: &Actor,
@@ -213,6 +278,17 @@ pub async fn start(
     let title: String = form_title.chars().take(120).collect();
     let form_name = tree::clean_name(&format!("{short}: {title}"))?;
     let by = who.signature(db).await?;
+    let policy = def.policy(state).filter(|p| *p != n.acl_id);
+    if let Some(p) = policy
+        && let Err(e) = access::may_set_new_acl(db, who, n.acl_id, p).await
+    {
+        return Err(AppError::Forbidden(format!(
+            "a run of this workflow starts under the policy {}; {} in this folder",
+            access::policy_label(db, who, p).await?,
+            switch_reason(&e)
+        )));
+    }
+    let object_acl = policy.unwrap_or(n.acl_id);
 
     let mut tx = db.begin().await?;
     let mut place = async |ty: &str, name: &str, schema: Uuid| -> AppResult<(Uuid, Uuid)> {
@@ -224,7 +300,7 @@ pub async fn start(
         .bind(name)
         .bind(who.user_id)
         .bind(schema)
-        .bind(n.acl_id)
+        .bind(object_acl)
         .fetch_one(&mut *tx)
         .await?;
         let leaf: Uuid = sqlx::query_scalar(
@@ -252,14 +328,15 @@ pub async fn start(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "insert into workflow_steps (run_id, step, user_id, by_name, version, to_state) \
-         values ($1, 0, $2, $3, $4, $5)",
+        "insert into workflow_steps (run_id, step, user_id, by_name, version, to_state, policy_id) \
+         values ($1, 0, $2, $3, $4, $5, $6)",
     )
     .bind(run_id)
     .bind(who.user_id)
     .bind(by)
     .bind(version.to_string())
     .bind(state)
+    .bind(policy)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -676,6 +753,9 @@ pub async fn step(
         // when the result leads where a person is chosen.
         let several = run.def.targets(&run.state, a).len() > 1;
         let hand_to = hand_to.filter(|_| !several || run.def.handover(to).is_some_and(|h| !h.all));
+        // Entering a state that names a policy switches to it: part of the
+        // step, so a switch the user may not make refuses the step.
+        let policy = policy_switch(db, who, &run, to, &a.title).await?;
 
         let mut next = Next::Stays;
         match (run.def.handover(to), hand_to) {
@@ -737,6 +817,7 @@ pub async fn step(
                 Next::Person(c) => Some(&c.name),
                 Next::Group(_, name) => Some(name),
             },
+            policy,
         };
         if !advance(&mut tx, who, &by, &run, new).await? {
             tx.rollback().await?;
@@ -852,6 +933,10 @@ pub struct StepInfo {
     pub input_form: Option<Value>,
     pub automatic: bool,
     pub handed_to: Option<String>,
+    /// The step put the run under the policy its new state names.
+    pub switched_policy: bool,
+    /// That policy's name, when the user may read it.
+    pub policy: Option<String>,
 }
 
 #[derive(Debug, FromRow)]
@@ -1029,11 +1114,15 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
             by_name: a.by_name,
         });
     }
-    let steps = sqlx::query_as(
+    let steps = sqlx::query_as(concat!(
         "select step, at, by_name, version, from_state, action, result, to_state, input, \
-         input_form, automatic, handed_to from workflow_steps where run_id = $1 order by step",
-    )
+         input_form, automatic, handed_to, policy_id is not null as switched_policy, \
+         (select o.name from objects o where o.id = policy_id and ",
+        crate::can!("o.acl_id", "read", "$2"),
+        ") as policy from workflow_steps where run_id = $1 order by step"
+    ))
     .bind(id)
+    .bind(who.p())
     .fetch_all(db)
     .await?;
     let readable = has(&rights_or_none(db, who, run.workflow).await?, READ);

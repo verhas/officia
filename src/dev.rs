@@ -236,6 +236,9 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         ],
     )
     .await?;
+    // Policies a workflow's states name must be readable when it is
+    // published: everyone may read them (as all policies, further down).
+    let readable = |id| access::set_acl(db, sys, Target::Object, id, everyone_reads, false);
     // New folders and items take their folder's ACL, so setting a folder's ACL
     // before filling it is enough.
     let set = |id, acl| access::set_acl(db, sys, Target::Node, id, acl, false);
@@ -374,18 +377,6 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         })),
     )
     .await?;
-    let purchase = add(
-        workflows,
-        "workflow-definition",
-        "Purchase approval",
-        Content::Form(sample_workflow(
-            purchase_form.object_id,
-            reason_form.object_id,
-            approval,
-        )),
-    )
-    .await?;
-    crate::workflow::publish(db, sys, purchase.object_id, "1.0.0").await?;
     // Anyone may ask for a purchase, the Approval authority (Finance and
     // Managers) approves. The folder takes runs and their forms only, and
     // offers a run first.
@@ -399,6 +390,20 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         ],
     )
     .await?;
+    readable(purchases_acl).await?;
+    // A run is under it from the start, wherever it is started.
+    let purchase = add(
+        workflows,
+        "workflow-definition",
+        "Purchase approval",
+        Content::Form(name_policy(
+            sample_workflow(purchase_form.object_id, reason_form.object_id, approval),
+            "draft",
+            purchases_acl,
+        )),
+    )
+    .await?;
+    crate::workflow::publish(db, sys, purchase.object_id, "1.0.0").await?;
     let purchases = tree::create_node(db, sys, root, "Purchases").await?.id;
     set(purchases, purchases_acl).await?;
     let takes = ["workflow-instance".to_string(), "form-data".to_string()];
@@ -428,15 +433,47 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
             .map(|l| l.object_id)
     };
     let not_own = script("Not on your own request", NOT_OWN).await?;
+    // Requests: anyone files one, the Approval authority decides. A leave
+    // request that needs the payroll moves under "Payroll", where Finance
+    // decides; each side may switch to the other policy and to no other.
+    let payroll_acl = acl(
+        "Payroll",
+        vec![
+            ace(EVERYONE, &["read"]),
+            ace(
+                finance_g,
+                &["read", "write", "approve", "accept-ownership", "hand-over"],
+            ),
+            ace(OWNER_ROLE, &["read"]),
+            ace(ADMINISTRATORS, ALL),
+        ],
+    )
+    .await?;
+    readable(payroll_acl).await?;
     let requests_acl = acl(
         "Requests",
         vec![
             ace(EVERYONE, &["read", "write"]),
-            ace(approval, &["approve", "accept-ownership", "hand-over"]),
+            ace_to(
+                approval,
+                &["approve", "accept-ownership", "hand-over", "change-policy"],
+                &[payroll_acl],
+            ),
             ace(OWNER_ROLE, OWN),
             ace(ADMINISTRATORS, ALL),
         ],
     )
+    .await?;
+    readable(requests_acl).await?;
+    // Sent back from the payroll, a request is a draft under Requests again.
+    sqlx::query(
+        "update aces set rights = array_append(rights, 'change-policy'), policy_targets = array[$3::uuid] \
+         where acl_id = $1 and principal_id = $2",
+    )
+    .bind(payroll_acl)
+    .bind(finance_g)
+    .bind(requests_acl)
+    .execute(db)
     .await?;
     let requests = tree::create_node(db, sys, root, "Requests").await?.id;
     set(requests, requests_acl).await?;
@@ -466,14 +503,18 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         workflows,
         "workflow-definition",
         "Expense claim",
-        Content::Form(expense_workflow(
-            expense_form.object_id,
-            reason_form.object_id,
-            script("Expense claim: submit", EXPENSE_SUBMIT).await?,
-            script("Expense claim: approve", EXPENSE_APPROVE).await?,
-            not_own,
-            approval,
-            finance_g,
+        Content::Form(name_policy(
+            expense_workflow(
+                expense_form.object_id,
+                reason_form.object_id,
+                script("Expense claim: submit", EXPENSE_SUBMIT).await?,
+                script("Expense claim: approve", EXPENSE_APPROVE).await?,
+                not_own,
+                approval,
+                finance_g,
+            ),
+            "draft",
+            requests_acl,
         )),
     )
     .await?;
@@ -503,14 +544,22 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         workflows,
         "workflow-definition",
         "Leave request",
-        Content::Form(leave_workflow(
-            leave_form.object_id,
-            reason_form.object_id,
-            script("Leave request: submit", LEAVE_SUBMIT).await?,
-            script("Leave request: approve", LEAVE_APPROVE).await?,
-            not_own,
-            managers,
-            finance_g,
+        Content::Form(name_policy(
+            name_policy(
+                leave_workflow(
+                    leave_form.object_id,
+                    reason_form.object_id,
+                    script("Leave request: submit", LEAVE_SUBMIT).await?,
+                    script("Leave request: approve", LEAVE_APPROVE).await?,
+                    not_own,
+                    managers,
+                    finance_g,
+                ),
+                "draft",
+                requests_acl,
+            ),
+            "payroll",
+            payroll_acl,
         )),
     )
     .await?;
@@ -536,23 +585,6 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         )),
     )
     .await?;
-    let invoice_wf = add(
-        workflows,
-        "workflow-definition",
-        "Supplier invoice",
-        Content::Form(invoice_workflow(
-            invoice_form.object_id,
-            reason_form.object_id,
-            script("Supplier invoice: match", INVOICE_MATCH).await?,
-            script("Supplier invoice: clarified", INVOICE_CLARIFIED).await?,
-            script("Supplier invoice: approve", INVOICE_APPROVE).await?,
-            not_own,
-            approval,
-            managers,
-        )),
-    )
-    .await?;
-    crate::workflow::publish(db, sys, invoice_wf.object_id, "1.0.0").await?;
     let invoices_acl = acl(
         "Supplier invoices",
         vec![
@@ -570,6 +602,28 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         ],
     )
     .await?;
+    readable(invoices_acl).await?;
+    let invoice_wf = add(
+        workflows,
+        "workflow-definition",
+        "Supplier invoice",
+        Content::Form(name_policy(
+            invoice_workflow(
+                invoice_form.object_id,
+                reason_form.object_id,
+                script("Supplier invoice: match", INVOICE_MATCH).await?,
+                script("Supplier invoice: clarified", INVOICE_CLARIFIED).await?,
+                script("Supplier invoice: approve", INVOICE_APPROVE).await?,
+                not_own,
+                approval,
+                managers,
+            ),
+            "received",
+            invoices_acl,
+        )),
+    )
+    .await?;
+    crate::workflow::publish(db, sys, invoice_wf.object_id, "1.0.0").await?;
     let supplier_invoices = tree::create_node(db, sys, finance, "Supplier invoices")
         .await?
         .id;
@@ -836,6 +890,23 @@ fn with_hidden(mut form: serde_json::Value, keys: &[&str]) -> serde_json::Value 
         });
     }
     form
+}
+
+/// An entry giving change-policy, towards the policies listed only.
+fn ace_to(principal: uuid::Uuid, rights: &[&str], targets: &[uuid::Uuid]) -> Ace {
+    let mut a = ace(principal, rights);
+    a.policy_targets = Some(targets.to_vec());
+    a
+}
+
+/// Makes a step into `state` put the run under `policy`.
+fn name_policy(mut wf: serde_json::Value, state: &str, policy: uuid::Uuid) -> serde_json::Value {
+    for s in wf["states"].as_array_mut().into_iter().flatten() {
+        if s["key"] == state {
+            s["policy"] = json!(policy);
+        }
+    }
+    wf
 }
 
 fn state(key: &str, title: &str, x: i32, y: i32) -> serde_json::Value {

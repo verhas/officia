@@ -63,6 +63,42 @@ anew.
 A state with no actions is an **end state**. A run that reaches one is
 finished and read only.
 
+### Access policies of states
+
+A state may name **an access policy**, a reference to a policy object
+(`"policy": "<policy id>"`). Entering that state puts the run and its main
+form under that policy. There is no policy for the workflow as a whole and no
+lock: like any object, the run and its form are governed by the policy they
+have, and whoever that policy lets change it may change it by hand, without
+god mode.
+
+- **The switch is part of the step**, in the same transaction. The user on
+  whose behalf the step runs must be allowed to make it by hand, under the
+  current policy of the run and of the main form: change-policy on each, read
+  on the new policy, and the new policy among those the entry's list of
+  allowed policies names, if it has one. The step calls the same check as the
+  policy dialog (`access::may_set_acl`), so a step can never do what its user
+  could not do by hand. If the switch is not allowed, **the whole step is
+  refused**, with a message naming the policy.
+- An object already under the policy is left alone; a step that stays in its
+  state switches nothing.
+- **Starting a run** works the same way. The run and its main form are made
+  in the folder, under the folder's policy; if the start state names a
+  policy, the starter must be allowed, under the folder's policy and as the
+  owner they become, to put them under it, or starting is refused. The
+  run's entry in the folder (its leaf) keeps the folder's policy: the folder
+  decides where a run is listed, the states decide who may act on it.
+- An **automatic step** switches like any other, on behalf of the user it
+  happens for; for one who may not, it waits for one who may.
+- The step's history records the policy it gave (`workflow_steps.policy_id`);
+  the run's screen shows it.
+- The policy is referenced, not copied into a published version: fixing a
+  policy fixes every open run under it.
+
+States before the first one that names a policy are under the policy of the
+folder the run was started in, which the designer cannot know. Naming a
+policy on the start state removes that uncertainty.
+
 ### Epsilon actions
 
 An **epsilon action** has one result, changes nothing but the state, and is
@@ -92,6 +128,29 @@ The editor refuses to publish a definition with:
 It warns about states nothing leads to (except retired ones with an epsilon
 action).
 
+It checks the access policies of states too, following the transitions to
+see which policies a run can be under in each state:
+
+- **error:** a state names a policy that does not exist or that the user may
+  not read; publishing needs read on every policy the definition names;
+- **error, a dead end:** in a state that is not an end state, the policy in
+  force gives nobody the right any of its actions needs;
+- **error, a blocked switch:** a transition enters a state with another
+  policy, and under the policy it leaves nobody who may do the action also
+  holds change-policy towards the new policy and read on it;
+- **warning:** only a role, such as Owner, may do a state's actions, so a
+  hand-over must bring the run to the right person;
+- **warning:** states whose policy depends on the folder a run is started in;
+- **warning:** the start state's policy gives neither Owner nor Everyone read,
+  so whoever starts a run may not see it.
+
+"Nobody" is judged on the users of the groups as they are when checking:
+groups are expanded to their members, nested ones too, and a role counts as
+anyone. So it catches the plain mistakes, such as a run started in a folder
+whose policy lets nobody approve, not every possible one. A policy edited
+later, or changed by hand on a run, can still stop a run; the run's history
+and the activity log show who changed what.
+
 ### The stored definition
 
 The content of a `workflow-definition` object is the draft, JSON like this. It
@@ -102,7 +161,8 @@ may be incomplete; a wrong shape is refused when saving.
   "title": "Purchase approval", "description": "",
   "form": "<form definition id>",
   "start": "draft",
-  "states": [{ "key": "waiting", "title": "Waiting", "handover": "<group id>", "x": 310, "y": 160 }],
+  "states": [{ "key": "waiting", "title": "Waiting", "handover": "<group id>",
+               "policy": "<policy id>", "x": 310, "y": 160 }],
   "actions": [{ "key": "approve", "title": "Approve", "epsilon": false, "right": "approve",
                 "form": "<action form id>", "states": ["waiting"],
                 "results": [{ "key": "ok", "title": "OK" }] }],
@@ -164,8 +224,9 @@ reflexive or automatic step too.
 2. In one transaction: lock the run (`select … for update`); check that the
    action is offered in the run's **current** state, in the version the run
    uses, and that the user has its policy action on the run; run the result
-   script (later); write the changes; move the run to the next state; raise the
-   step number; record the step; do the hand-over.
+   script; check the policy switch of the next state, if it names a policy;
+   write the changes; move the run to the next state; raise the step number;
+   record the step; switch the policy; do the hand-over.
 
 Two users pressing at once is not a special case: one transaction wins, and
 the other is checked against the state the first one left. If that state does
@@ -179,7 +240,8 @@ stored data, never what the user saw.
 
 `POST /api/nodes/{id}/runs` starts a run of a published workflow, in one
 transaction with its main form. It needs write on the folder and read on the
-workflow; a folder that limits its types must take both workflow runs and
+workflow, and, when the start state names a policy, what switching to it
+needs (see *Access policies of states*); a folder that limits its types must take both workflow runs and
 filled forms. A run is not data: it is never created, saved, retyped or
 duplicated like other objects, only moved on by `POST /api/objects/{id}/run/step`.
 Its main form keeps its type and form. `src/runs.rs` does all this.

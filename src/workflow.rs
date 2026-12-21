@@ -17,7 +17,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    access::{Actor, READ, need},
+    access::{self, Actor, EVERYONE, READ, need},
     error::{AppError, AppResult},
     script,
     tree::object_rights,
@@ -65,6 +65,10 @@ struct State {
     /// Otherwise the user who does the step picks a person from it.
     #[serde(default)]
     handover_all: bool,
+    /// A step into this state puts the run and its main form under this
+    /// access policy, if the user doing it could do so by hand.
+    #[serde(default)]
+    policy: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,6 +174,12 @@ impl Definition {
             }
         }
         out
+    }
+
+    /// The access policy a step into this state gives the run and its main
+    /// form, if the state names one.
+    pub fn policy(&self, state: &str) -> Option<Uuid> {
+        self.state(state)?.policy
     }
 
     /// The group a step into this state hands the run over to.
@@ -280,6 +290,30 @@ struct Known {
     /// The content of the action forms, to freeze.
     asks: HashMap<Uuid, Value>,
     scripts: HashMap<Uuid, KnownScript>,
+    /// The policies the states name that the user may read.
+    policies: HashMap<Uuid, KnownPolicy>,
+    /// The users each principal of those policies stands for: a user
+    /// itself, a group its members, nested ones too, and Everyone all users.
+    /// Roles are not here: who has one depends on the run.
+    users: HashMap<Uuid, HashSet<Uuid>>,
+}
+
+struct KnownPolicy {
+    name: String,
+    entries: Vec<KnownEntry>,
+    /// The principals that may read the policy itself.
+    readers: Vec<Uuid>,
+}
+
+struct KnownEntry {
+    principal: Uuid,
+    /// A role, such as Owner, rather than a user or group.
+    role: bool,
+    /// The role's or group's name, for messages.
+    name: String,
+    rights: Vec<String>,
+    /// For change-policy: the policies it may switch to; none means any.
+    targets: Option<Vec<Uuid>>,
 }
 
 struct KnownScript {
@@ -341,6 +375,81 @@ async fn known(db: &PgPool, who: &Actor, d: &Definition) -> AppResult<Known> {
     .fetch_all(db)
     .await?;
     k.rights = rows.into_iter().collect();
+
+    let named: HashSet<Uuid> = d.states.iter().filter_map(|s| s.policy).collect();
+    let mut principals = HashSet::new();
+    for id in named {
+        // A policy the user may not read counts as missing.
+        if access::may_read_policy(db, who, id).await? {
+            let name: String = sqlx::query_scalar("select name from objects where id = $1")
+                .bind(id)
+                .fetch_one(db)
+                .await?;
+            type Row = (Uuid, bool, String, Vec<String>, Option<Vec<Uuid>>);
+            let rows: Vec<Row> = sqlx::query_as(
+                "select a.principal_id, p.kind = 'role', p.name, a.rights, a.policy_targets \
+                 from aces a join principals p on p.id = a.principal_id \
+                 where a.acl_id = $1 order by a.position",
+            )
+            .bind(id)
+            .fetch_all(db)
+            .await?;
+            let mut entries = Vec::new();
+            for (principal, role, name, rights, targets) in rows {
+                let targets = match targets {
+                    Some(t) => Some(access::target_policies(db, &t).await?),
+                    None => None,
+                };
+                principals.insert(principal);
+                entries.push(KnownEntry {
+                    principal,
+                    role,
+                    name,
+                    rights,
+                    targets,
+                });
+            }
+            let readers: Vec<Uuid> = sqlx::query_scalar(
+                "select a.principal_id from objects o join aces a on a.acl_id = o.acl_id \
+                 where o.id = $1 and 'read' = any(a.rights)",
+            )
+            .bind(id)
+            .fetch_all(db)
+            .await?;
+            principals.extend(readers.iter().copied());
+            k.policies.insert(
+                id,
+                KnownPolicy {
+                    name,
+                    entries,
+                    readers,
+                },
+            );
+        }
+    }
+    let all_users: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>("select id from users")
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .collect();
+    for p in principals {
+        let users: HashSet<Uuid> = if p == EVERYONE {
+            all_users.clone()
+        } else {
+            sqlx::query_scalar::<_, Uuid>(
+                "with recursive m as ( \
+                     select $1::uuid as id \
+                     union select ms.member_id from memberships ms join m on ms.group_id = m.id \
+                 ) select id from m where id in (select id from users)",
+            )
+            .bind(p)
+            .fetch_all(db)
+            .await?
+            .into_iter()
+            .collect()
+        };
+        k.users.insert(p, users);
+    }
     Ok(k)
 }
 
@@ -759,7 +868,322 @@ fn check(d: &Definition, k: &Known) -> Findings {
             None,
         );
     }
+    check_policies(d, k, &reached, &mut f);
     f
+}
+
+/// Where the policy of a run in a state comes from: the folder it was
+/// started in, or a state that names one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Source {
+    Folder,
+    Policy(Uuid),
+}
+
+/// The users that may be someone: those of groups and users, and, with a
+/// role in play, anyone, as who has a role depends on the run.
+#[derive(Clone, Debug, Default)]
+struct Someone {
+    users: HashSet<Uuid>,
+    role: bool,
+}
+
+impl Someone {
+    fn of<'a>(k: &Known, entries: impl Iterator<Item = &'a KnownEntry>) -> Self {
+        let mut s = Someone::default();
+        for e in entries {
+            if e.role {
+                s.role = true;
+            } else if let Some(u) = k.users.get(&e.principal) {
+                s.users.extend(u);
+            }
+        }
+        s
+    }
+
+    fn of_principals(k: &Known, principals: &[Uuid]) -> Self {
+        let mut s = Someone::default();
+        for p in principals {
+            match k.users.get(p) {
+                Some(u) => s.users.extend(u),
+                // Not a user or group: a role on the policy object.
+                None => s.role = true,
+            }
+        }
+        s
+    }
+
+    /// Someone who is in both.
+    fn and(&self, o: &Someone) -> Someone {
+        let mut users: HashSet<Uuid> = self.users.intersection(&o.users).copied().collect();
+        if self.role {
+            users.extend(&o.users);
+        }
+        if o.role {
+            users.extend(&self.users);
+        }
+        Someone {
+            users,
+            role: self.role && o.role,
+        }
+    }
+
+    fn nobody(&self) -> bool {
+        self.users.is_empty() && !self.role
+    }
+}
+
+impl KnownEntry {
+    fn grants(&self, right: &str) -> bool {
+        self.rights.iter().any(|r| r == right)
+    }
+
+    /// Whether it lets its holders switch to the policy `to`.
+    fn switches_to(&self, to: Uuid) -> bool {
+        self.grants(access::CHANGE_POLICY) && self.targets.as_ref().is_none_or(|t| t.contains(&to))
+    }
+}
+
+/// The policies of the states: that each exists and may be read, that a
+/// state's policy lets someone do its actions, and that a step into a state
+/// with a policy can be taken by someone who may also switch to it.
+fn check_policies<'a>(d: &'a Definition, k: &Known, reached: &HashSet<&str>, f: &mut Findings) {
+    let title = |key: &str| d.state_title(key);
+    for s in &d.states {
+        if let Some(p) = s.policy
+            && !k.policies.contains_key(&p)
+        {
+            f.error(
+                format!(
+                    "“{}” names an access policy that does not exist, or that you may not read.",
+                    title(&s.key)
+                ),
+                Some(&s.key),
+                None,
+            );
+        }
+    }
+
+    // The policies a run can have in each state, along the transitions.
+    let mut in_force: HashMap<&'a str, HashSet<Source>> = HashMap::new();
+    let mut todo: Vec<&'a str> = Vec::new();
+    fn add<'a>(
+        d: &'a Definition,
+        state: &str,
+        src: Source,
+        todo: &mut Vec<&'a str>,
+        in_force: &mut HashMap<&'a str, HashSet<Source>>,
+    ) {
+        let Some(s) = d.state(state) else { return };
+        let key = s.key.as_str();
+        if in_force.entry(key).or_default().insert(src) {
+            todo.push(key);
+        }
+    }
+    let entered = |state: &str, from: Source| match d.policy(state) {
+        Some(p) => Source::Policy(p),
+        None => from,
+    };
+    // A run starts in its folder; an old run in a retired state may be
+    // under any policy.
+    for &s in reached {
+        let start = d.start.as_deref() == Some(s);
+        let retired = d.actions_in(s).any(|a| a.epsilon);
+        if start || retired {
+            add(d, s, entered(s, Source::Folder), &mut todo, &mut in_force);
+        }
+    }
+    while let Some(s) = todo.pop() {
+        let here: Vec<Source> = in_force[s].iter().copied().collect();
+        for t in d.transitions.iter().filter(|t| t.state == s) {
+            for &src in &here {
+                let next = if t.to == s { src } else { entered(&t.to, src) };
+                add(d, &t.to, next, &mut todo, &mut in_force);
+            }
+        }
+    }
+
+    let mut folder_states = Vec::new();
+    for st in &d.states {
+        let key = st.key.as_str();
+        let acts: Vec<&Action> = d.actions_in(key).filter(|a| !a.epsilon).collect();
+        let Some(sources) = in_force.get(key) else {
+            continue;
+        };
+        if acts.is_empty() || d.actions_in(key).any(|a| a.epsilon) {
+            continue;
+        }
+        let mut sources: Vec<&Source> = sources.iter().collect();
+        sources.sort_by_key(|s| match s {
+            Source::Folder => String::new(),
+            Source::Policy(p) => k.policies.get(p).map_or(String::new(), |p| p.name.clone()),
+        });
+        for src in sources {
+            let Source::Policy(p) = src else {
+                folder_states.push(title(key));
+                continue;
+            };
+            let Some(pol) = k.policies.get(p) else {
+                continue;
+            };
+            let holders = Someone::of(
+                k,
+                pol.entries.iter().filter(|e| {
+                    acts.iter()
+                        .any(|a| e.grants(a.right.as_deref().unwrap_or("write")))
+                }),
+            );
+            if holders.nobody() {
+                let mut rights: Vec<&str> =
+                    acts.iter().filter_map(|a| a.right.as_deref()).collect();
+                rights.sort();
+                rights.dedup();
+                f.error(
+                    format!(
+                        "In “{}” the run is under “{}”, which gives nobody the right its actions need ({}): the run would stop there.",
+                        title(key),
+                        pol.name,
+                        rights.iter().map(|r| format!("“{r}”")).collect::<Vec<_>>().join(", ")
+                    ),
+                    Some(key),
+                    None,
+                );
+            } else if holders.users.is_empty() {
+                let roles: Vec<&str> = pol
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        e.role
+                            && acts
+                                .iter()
+                                .any(|a| e.grants(a.right.as_deref().unwrap_or("write")))
+                    })
+                    .map(|e| e.name.as_str())
+                    .collect();
+                f.warn(
+                    format!(
+                        "In “{}”, under “{}”, only {} may do its actions: a hand-over must bring the run to the right person.",
+                        title(key),
+                        pol.name,
+                        roles.join(" and ")
+                    ),
+                    Some(key),
+                    None,
+                );
+            }
+        }
+    }
+    if !folder_states.is_empty() {
+        if d.states.iter().all(|s| s.policy.is_none()) {
+            f.warn(
+                "No state names an access policy, so who may act depends on the folder each run is started in.",
+                None,
+                None,
+            );
+        } else {
+            f.warn(
+                format!(
+                    "Until a state names an access policy, who may act depends on the folder a run is started in: {}.",
+                    folder_states.iter().map(|t| format!("“{t}”")).collect::<Vec<_>>().join(", ")
+                ),
+                None,
+                None,
+            );
+        }
+    }
+
+    // Steps into a state with a policy: someone who may take the step may
+    // also switch to that policy, and read it.
+    let mut said = HashSet::new();
+    for t in &d.transitions {
+        let (Some(q), true) = (d.policy(&t.to), t.to != t.state) else {
+            continue;
+        };
+        let Some(a) = d.actions.iter().find(|a| a.key == t.action) else {
+            continue;
+        };
+        let Some(qp) = k.policies.get(&q) else {
+            continue;
+        };
+        let readers = Someone::of_principals(k, &qp.readers);
+        for src in in_force.get(t.state.as_str()).into_iter().flatten() {
+            let Source::Policy(p) = *src else { continue };
+            let Some(pol) = k.policies.get(&p) else {
+                continue;
+            };
+            if p == q || !said.insert((t.state.as_str(), a.key.as_str(), t.to.as_str(), p)) {
+                continue;
+            }
+            // An automatic step is taken for whoever opens the run.
+            let doers = if a.epsilon {
+                Someone {
+                    users: HashSet::new(),
+                    role: true,
+                }
+            } else {
+                Someone::of(
+                    k,
+                    pol.entries
+                        .iter()
+                        .filter(|e| e.grants(a.right.as_deref().unwrap_or("write"))),
+                )
+            };
+            if doers.nobody() {
+                continue; // said above
+            }
+            let switchers = Someone::of(k, pol.entries.iter().filter(|e| e.switches_to(q)));
+            let why = if switchers.nobody() {
+                Some(format!(
+                    "“{}” lets nobody put it under “{}”",
+                    pol.name, qp.name
+                ))
+            } else if switchers.and(&readers).nobody() {
+                Some(format!(
+                    "nobody “{}” lets put it under “{}” may read that policy",
+                    pol.name, qp.name
+                ))
+            } else if doers.and(&switchers).and(&readers).nobody() {
+                Some(format!(
+                    "under “{}”, nobody who may do “{}” may also put it under “{}” and read that policy",
+                    pol.name, a.title, qp.name
+                ))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                let m = format!(
+                    "“{}” in “{}” leads to “{}”, which puts the run under “{}”, but {why}: nobody could take that step.",
+                    a.title,
+                    title(&t.state),
+                    title(&t.to),
+                    qp.name
+                );
+                if a.epsilon {
+                    f.warn(m, Some(&t.state), Some(&a.key));
+                } else {
+                    f.error(m, Some(&t.state), Some(&a.key));
+                }
+            }
+        }
+    }
+
+    // Whoever starts a run owns it; they should be able to see it.
+    if let Some(start) = d.start.as_deref()
+        && let Some(p) = d.policy(start)
+        && let Some(pol) = k.policies.get(&p)
+        && !pol.entries.iter().any(|e| {
+            e.grants(READ) && (e.principal == EVERYONE || e.principal == access::OWNER_ROLE)
+        })
+    {
+        f.warn(
+            format!(
+                "“{}” gives neither Owner nor Everyone “read”: whoever starts a run may not see it.",
+                pol.name
+            ),
+            Some(start),
+            None,
+        );
+    }
 }
 
 /// A published version with its definition.
@@ -1122,6 +1546,34 @@ mod tests {
     const ASK: Uuid = Uuid::from_u128(0xf2);
     const GROUP: Uuid = Uuid::from_u128(0xf3);
     const SCRIPT: Uuid = Uuid::from_u128(0xf4);
+    const REQUESTS: Uuid = Uuid::from_u128(0xf5);
+    const PAYROLL: Uuid = Uuid::from_u128(0xf6);
+    const ANN: Uuid = Uuid::from_u128(0xa1);
+    const BOB: Uuid = Uuid::from_u128(0xa2);
+    const NOBODY: Uuid = Uuid::from_u128(0xf7);
+
+    fn entry(principal: Uuid, rights: &[&str], targets: Option<&[Uuid]>) -> KnownEntry {
+        KnownEntry {
+            principal,
+            role: principal == access::OWNER_ROLE,
+            name: if principal == access::OWNER_ROLE {
+                "Owner"
+            } else {
+                "a group"
+            }
+            .into(),
+            rights: rights.iter().map(|r| r.to_string()).collect(),
+            targets: targets.map(<[Uuid]>::to_vec),
+        }
+    }
+
+    fn policy(name: &str, entries: Vec<KnownEntry>, readers: &[Uuid]) -> KnownPolicy {
+        KnownPolicy {
+            name: name.into(),
+            entries,
+            readers: readers.to_vec(),
+        }
+    }
 
     fn all_known() -> Known {
         Known {
@@ -1133,6 +1585,25 @@ mod tests {
             principals: [(GROUP, "group".to_string())].into(),
             rights: [("write".to_string(), true), ("approve".to_string(), true)].into(),
             scripts: [(SCRIPT, script_with(&[]))].into(),
+            // Everyone writes a request, GROUP (Bob) approves it.
+            policies: [(
+                REQUESTS,
+                policy(
+                    "Requests",
+                    vec![
+                        entry(EVERYONE, &["read", "write"], None),
+                        entry(GROUP, &["approve"], None),
+                    ],
+                    &[EVERYONE],
+                ),
+            )]
+            .into(),
+            users: [
+                (EVERYONE, [ANN, BOB].into()),
+                (GROUP, [BOB].into()),
+                (NOBODY, HashSet::new()),
+            ]
+            .into(),
             ..Default::default()
         }
     }
@@ -1159,7 +1630,7 @@ mod tests {
         json!({
             "title": "Purchase", "form": FORM, "start": "draft",
             "states": [
-                {"key": "draft", "title": "Draft"},
+                {"key": "draft", "title": "Draft", "policy": REQUESTS},
                 {"key": "waiting", "title": "Waiting", "handover": GROUP},
                 {"key": "approved", "title": "Approved"}
             ],
@@ -1325,6 +1796,112 @@ mod tests {
             .unwrap()
             .push(json!({"state": "approved", "action": "submit", "result": "ok", "to": "draft"}));
         assert!(found(&v).1[0].contains("never finishes"));
+    }
+
+    #[test]
+    fn state_policies_are_checked() {
+        let mut v = sample();
+        // Waiting puts the run under Payroll.
+        v["states"][1]["policy"] = json!(PAYROLL);
+        let (errors, _) = found(&v);
+        assert_eq!(
+            errors,
+            ["“Waiting” names an access policy that does not exist, or that you may not read."]
+        );
+
+        // Payroll lets nobody approve, and Requests lets nobody switch to it.
+        let mut k = all_known();
+        k.policies.insert(
+            PAYROLL,
+            policy(
+                "Payroll",
+                vec![entry(EVERYONE, &["read"], None)],
+                &[EVERYONE],
+            ),
+        );
+        let (errors, _) = found_with(&v, &k);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains("gives nobody the right its actions need (“approve”)"));
+        assert!(errors[1].contains("“Requests” lets nobody put it under “Payroll”"));
+
+        // Bob approves under Payroll; under Requests only Bob may switch to
+        // it, but Ann submits: nobody may do both.
+        k.policies.insert(
+            PAYROLL,
+            policy(
+                "Payroll",
+                vec![entry(GROUP, &["read", "approve"], None)],
+                &[EVERYONE],
+            ),
+        );
+        let requests = k.policies.get_mut(&REQUESTS).unwrap();
+        requests
+            .entries
+            .push(entry(GROUP, &["change-policy"], Some(&[PAYROLL])));
+        requests.entries[0].rights = vec!["read".into()];
+        requests.entries.push(entry(ANN, &["write"], None));
+        k.users.insert(ANN, [ANN].into());
+        let (errors, _) = found_with(&v, &k);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("nobody who may do “Submit” may also put it under “Payroll”"));
+
+        // Everyone may switch, but only towards another policy.
+        let requests = k.policies.get_mut(&REQUESTS).unwrap();
+        requests
+            .entries
+            .push(entry(EVERYONE, &["change-policy"], Some(&[FORM])));
+        assert_eq!(found_with(&v, &k).0.len(), 1);
+        // Towards Payroll: fine, as long as they may read it.
+        let requests = k.policies.get_mut(&REQUESTS).unwrap();
+        requests.entries.last_mut().unwrap().targets = Some(vec![PAYROLL]);
+        assert_eq!(found_with(&v, &k), (vec![], vec![]));
+        k.policies.get_mut(&PAYROLL).unwrap().readers = vec![NOBODY];
+        let (errors, _) = found_with(&v, &k);
+        assert!(errors[0].contains("may read that policy"), "{errors:?}");
+        k.policies.get_mut(&PAYROLL).unwrap().readers = vec![EVERYONE];
+
+        // Only the owner approves: a warning, a hand-over must see to it.
+        k.policies.get_mut(&PAYROLL).unwrap().entries =
+            vec![entry(access::OWNER_ROLE, &["read", "approve"], None)];
+        let (errors, warnings) = found_with(&v, &k);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            warnings,
+            [
+                "In “Waiting”, under “Payroll”, only Owner may do its actions: a hand-over must bring the run to the right person."
+            ]
+        );
+
+        // Without a policy on the start state, the folder decides at first.
+        let mut v = sample();
+        v["states"][0]["policy"] = Value::Null;
+        v["states"][1]["policy"] = json!(REQUESTS);
+        let (_, warnings) = found(&v);
+        assert_eq!(
+            warnings,
+            [
+                "Until a state names an access policy, who may act depends on the folder a run is started in: “Draft”."
+            ]
+        );
+        v["states"][1]["policy"] = Value::Null;
+        let (_, warnings) = found(&v);
+        assert_eq!(
+            warnings,
+            [
+                "No state names an access policy, so who may act depends on the folder each run is started in."
+            ]
+        );
+
+        // Whoever starts a run should see it.
+        let mut k = all_known();
+        k.policies.get_mut(&REQUESTS).unwrap().entries[0] = entry(EVERYONE, &["write"], None);
+        let (_, warnings) = found_with(&sample(), &k);
+        assert_eq!(
+            warnings,
+            [
+                "“Requests” gives neither Owner nor Everyone “read”: whoever starts a run may not see it."
+            ]
+        );
     }
 
     #[test]

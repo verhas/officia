@@ -1,8 +1,9 @@
 # Approve a leave request.
 #
 # A manager approves. Unpaid leave, and leave of more than 10 working days,
-# then also goes to Finance for the payroll ("payroll"); in that state only
-# Finance approves. Nobody approves their own leave.
+# then also goes to Finance for the payroll ("payroll"). That state puts the
+# run under the policy "Payroll", which lets only Finance approve, so the
+# script need not check. Nobody approves their own leave.
 
 PAYROLL_DAYS = 10
 
@@ -16,7 +17,7 @@ def offered(run):
     if run.form and run.form.get("employee") == me:
         return False
     if run.state == "payroll":
-        return "Finance" in run.user.groups
+        return True
     return "Managers" in run.user.groups
 
 def result(run, input):
