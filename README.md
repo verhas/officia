@@ -422,6 +422,7 @@ web/trees/                tree browser
 web/login/, web/account/  logging in; one's password and two-factor setup
 docs/                     design documents; docs/scripts.md on writing workflow scripts
 samples/scripts/          the scripts of the sample workflows
+tools/codemirror/         builds web/common/codemirror.js (`just codemirror`; needs Node)
 compose.yaml              development database
 justfile                  development commands
 ```

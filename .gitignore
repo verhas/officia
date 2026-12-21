@@ -4,3 +4,4 @@
 .idea/
 .vscode/
 .env
+/tools/codemirror/node_modules/

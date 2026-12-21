@@ -482,4 +482,25 @@ mod tests {
         assert!(!check(s).await.unwrap().problems.is_empty());
         assert_eq!(messages(&"#".repeat(MAX_SIZE + 1)).await.len(), 1);
     }
+
+    /// The script editor's completions name only built-ins that exist.
+    #[test]
+    fn the_editor_knows_the_built_ins() {
+        let api: serde_json::Value =
+            serde_json::from_str(include_str!("../web/common/script-api.json")).unwrap();
+        let have: HashSet<String> = Globals::standard()
+            .names()
+            .map(|n| n.as_str().to_string())
+            .collect();
+        let missing: Vec<&String> = api["builtins"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| !["True", "False", "None"].contains(&k.as_str()) && !have.contains(*k))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "not in Starlark: {missing:?}; it has {have:?}"
+        );
+    }
 }

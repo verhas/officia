@@ -31,3 +31,7 @@ check:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
+
+# Rebuild web/common/codemirror.js, the script editor's editor (needs Node)
+codemirror:
+    cd tools/codemirror && npm ci && npm run build

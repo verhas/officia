@@ -43,6 +43,13 @@ what that user may do. The workflow's policy actions (who may *approve*, who
 may *write*) are the coarse rule; a script narrows them down, it never
 widens them.
 
+**Scripts stay small.** A script decides one step: whether an action is
+offered, which result it has, a few fields it fills in. A dozen lines is
+typical, a hundred is a lot. A script that keeps growing is doing work that
+belongs elsewhere: in the server as a feature, in a form's own rules, or in
+a workflow with more states. That is also why the editor has no language
+server, only what a short text needs.
+
 ## What a script sees
 
 ### `run`
@@ -163,8 +170,20 @@ files, no network, no clock. What a script knows comes from `run` and
 - Limits of one call: 3 seconds, a million loop rounds and calls, 64 MiB.
 
 The script editor checks the syntax, names that do not exist and the two
-functions while you type; publishing refuses a script that does not compile.
-Errors when it runs say the line.
+functions while you type, and underlines what is wrong; publishing refuses a
+script that does not compile. Errors when it runs say the line.
+
+The editor is [CodeMirror 6](https://codemirror.net) with Python's
+highlighting, which fits Starlark. **Ctrl+Space** offers what fits where the
+cursor is: after `run.` the fields of the run, after `run.user.` those of the
+user, and after a name that loops over `run.history` or `run.attachments`
+those of a step or an attachment; elsewhere `run`, `input`, the built-ins and
+the script's own names, and `def offered`/`def result` when they are missing.
+Hovering over a name explains it. The explanations are in
+[`web/common/script-api.json`](../web/common/script-api.json); keep them in
+step with this guide. CodeMirror is bundled into one file,
+`web/common/codemirror.js`; `just codemirror` rebuilds it from
+[`tools/codemirror/`](../tools/codemirror).
 
 ## Patterns
 

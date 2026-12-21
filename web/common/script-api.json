@@ -1,0 +1,102 @@
+{
+  "_": "What the script editor offers to complete and explains on hover. Keep it in step with docs/scripts.md; a test in src/script.rs checks the built-in names.",
+  "functions": {
+    "offered": {"sig": "def offered(run):", "doc": "Whether the action is offered now: return True or False. Leave it out to always offer it."},
+    "result": {"sig": "def result(run, input):", "doc": "The key of the result of the step, which decides the next state. May change run.form, or refuse with fail(\"…\"). Leave it out to take the first result."}
+  },
+  "params": {
+    "run": {"doc": "The run as the acting user may see it: run.state, run.form, run.history, run.attachments, run.user…"},
+    "input": {"doc": "What was filled in for this step: a dictionary of the action form's fields, or None when the action has no form."}
+  },
+  "run": {
+    "id": {"type": "string", "doc": "The run's id."},
+    "name": {"type": "string", "doc": "The run's name, as in the tree."},
+    "state": {"type": "string", "doc": "The state the run is in now, before this step."},
+    "step": {"type": "int", "doc": "How many steps were taken; 0 right after the start."},
+    "version": {"type": "string", "doc": "The published version of the workflow the run follows, such as \"1.0.0\"."},
+    "form": {"type": "dict | None", "doc": "The main form's data. result() may change it (it needs write on the form; fields must exist in its schema). None when the user may not read it."},
+    "history": {"type": "list", "doc": "The steps taken, oldest first. Each has step, at, by, from_state, action, result, to_state, input and automatic."},
+    "attachments": {"type": "list", "doc": "The attached objects the user may read. Each has id, name, type and data."},
+    "user": {"type": "struct", "doc": "Who acts: user.name and user.groups."}
+  },
+  "user": {
+    "name": {"type": "string", "doc": "The acting user's name; \"login/user\" style names appear only in history.by."},
+    "groups": {"type": "list", "doc": "The groups and roles the user is in, nested ones included, sorted by name."}
+  },
+  "history": {
+    "step": {"type": "int", "doc": "The step's number; 0 is the start."},
+    "at": {"type": "string", "doc": "When, in UTC, such as \"2026-12-21T09:30:00Z\"."},
+    "by": {"type": "string", "doc": "Who took the step: a user name, or \"login/user\" when someone acted in another's name."},
+    "from_state": {"type": "string", "doc": "The state before the step."},
+    "action": {"type": "string", "doc": "The action's key."},
+    "result": {"type": "string", "doc": "The result's key."},
+    "to_state": {"type": "string", "doc": "The state after the step."},
+    "input": {"type": "dict | None", "doc": "What was filled in for the step."},
+    "automatic": {"type": "bool", "doc": "Taken by the workflow itself, not by a person."}
+  },
+  "attachment": {
+    "id": {"type": "string", "doc": "The attached object's id."},
+    "name": {"type": "string", "doc": "Its name."},
+    "type": {"type": "string", "doc": "Its type, such as \"form-data\"."},
+    "data": {"type": "dict | string | None", "doc": "Its content: a filled form as a dictionary, or text."}
+  },
+  "builtins": {
+    "fail": "fail(msg): stops the script; the user sees msg, as \"<Action>: msg\".",
+    "len": "len(x): the number of items, or of characters of a string.",
+    "str": "str(x): x as a string.",
+    "int": "int(x): x as a whole number; int(\"12\") or int(12.7) == 12.",
+    "float": "float(x): x as a number with a fraction.",
+    "bool": "bool(x): whether x is true; empty things and 0 are false.",
+    "list": "list(x): a list of the items of x.",
+    "dict": "dict(…): a dictionary.",
+    "tuple": "tuple(x): a tuple of the items of x.",
+    "range": "range(n) or range(start, stop, step): numbers to loop over.",
+    "enumerate": "enumerate(x): pairs (index, item).",
+    "zip": "zip(a, b, …): items of each, side by side.",
+    "sorted": "sorted(x, key=None, reverse=False): the items in order.",
+    "reversed": "reversed(x): the items backwards.",
+    "min": "min(x) or min(a, b, …): the smallest.",
+    "max": "max(x) or max(a, b, …): the largest.",
+    "abs": "abs(x): x without its sign.",
+    "any": "any(x): whether some item is true.",
+    "all": "all(x): whether every item is true.",
+    "type": "type(x): the name of x's type, such as \"dict\" or \"string\".",
+    "hasattr": "hasattr(x, name): whether x has that field.",
+    "getattr": "getattr(x, name, default): a field by its name.",
+    "dir": "dir(x): the names of x's fields and methods.",
+    "repr": "repr(x): x as Starlark would write it.",
+    "hash": "hash(s): a number for a string.",
+    "chr": "chr(n): the character with that code.",
+    "ord": "ord(c): the code of a character.",
+    "True": "The true value.",
+    "False": "The false value.",
+    "None": "No value."
+  },
+  "keywords": ["def", "return", "if", "elif", "else", "for", "in", "not", "and", "or", "pass", "break", "continue", "lambda"],
+  "methods": {
+    "get": "d.get(key, default=None): the value, or default when the key is missing.",
+    "keys": "d.keys(): the keys of a dictionary.",
+    "values": "d.values(): the values of a dictionary.",
+    "items": "d.items(): (key, value) pairs.",
+    "pop": "d.pop(key) or l.pop(): remove and return.",
+    "setdefault": "d.setdefault(key, default): the value, set to default when missing.",
+    "update": "d.update(other): copy other's keys in.",
+    "append": "l.append(x): add to the end of a list.",
+    "extend": "l.extend(x): add every item of x.",
+    "insert": "l.insert(i, x): add x at position i.",
+    "remove": "l.remove(x): remove the first x.",
+    "index": "l.index(x) or s.index(sub): where it first is; an error when missing.",
+    "count": "s.count(sub): how many times it appears.",
+    "startswith": "s.startswith(prefix): whether s starts with it.",
+    "endswith": "s.endswith(suffix): whether s ends with it.",
+    "split": "s.split(sep=None, maxsplit): the parts between separators.",
+    "join": "sep.join(list): the strings, with sep between them.",
+    "strip": "s.strip(): without spaces at both ends.",
+    "lower": "s.lower(): in lower case.",
+    "upper": "s.upper(): in upper case.",
+    "replace": "s.replace(old, new): with every old replaced.",
+    "find": "s.find(sub): where sub first is, or -1.",
+    "format": "s.format(…): fills {} in s. f\"…\" strings work too.",
+    "isdigit": "s.isdigit(): whether every character is a digit."
+  }
+}
