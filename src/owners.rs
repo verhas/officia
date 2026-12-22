@@ -9,6 +9,10 @@
 //! An object can also be offered to a group (`group_offers`). It is then in
 //! the inbox of every member who may accept it, and the first to take it
 //! over owns it.
+//!
+//! Until someone takes it over, a hand over can be rolled back: the offer
+//! ends and leaves the inbox it was in. Putting an object into the Trash
+//! rolls back its hand over, and what is in the Trash is not handed over.
 
 use serde::Serialize;
 use sqlx::{FromRow, PgPool};
@@ -58,6 +62,7 @@ pub struct UserRef {
 /// over offers. Needs hand-over.
 pub async fn candidates(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Vec<UserRef>> {
     need(&visible(db, who, id).await?, HAND_OVER, "hand this over")?;
+    not_in_trash(db, id).await?;
     let owner: Option<Uuid> = sqlx::query_scalar("select owner_id from objects where id = $1")
         .bind(id)
         .fetch_one(db)
@@ -121,9 +126,20 @@ pub async fn may_accept(db: &PgPool, user: Uuid, id: Uuid) -> AppResult<bool> {
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
+/// Refuses what is in the Trash: it is not handed over.
+async fn not_in_trash(db: impl sqlx::PgExecutor<'_>, id: Uuid) -> AppResult<()> {
+    if crate::trash::contains(db, id).await? {
+        return Err(AppError::Conflict(
+            "it is in the Trash: put it back into a folder before handing it over".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Offers an object to a user and tells them in their inbox. The caller has
 /// checked the rights of both.
 pub async fn propose(tx: &mut Tx<'_>, who: &Actor, id: Uuid, to: Uuid) -> AppResult<()> {
+    not_in_trash(&mut **tx, id).await?;
     withdraw(tx, id).await?;
     sqlx::query(
         "update objects set proposed_owner = $2, proposed_by = $3, proposed_at = now() where id = $1",
@@ -158,6 +174,7 @@ async fn notice(tx: &mut Tx<'_>, to: Uuid, id: Uuid, by: Option<Uuid>) -> AppRes
 
 /// Offers an object to a group. The caller has checked the rights.
 pub async fn propose_group(tx: &mut Tx<'_>, who: &Actor, id: Uuid, group: Uuid) -> AppResult<()> {
+    not_in_trash(&mut **tx, id).await?;
     withdraw(tx, id).await?;
     sqlx::query("insert into group_offers (object_id, group_id, by_user) values ($1, $2, $3)")
         .bind(id)
@@ -168,8 +185,24 @@ pub async fn propose_group(tx: &mut Tx<'_>, who: &Actor, id: Uuid, group: Uuid) 
     Ok(())
 }
 
-/// Ends an offer to a user or a group, if there is one.
+/// Rolls back the hand over of an object, if one waits: the offer ends, and
+/// the user it was offered to loses its entry in their inbox. Offers to a
+/// group leave the members' inboxes with the offer.
 pub async fn withdraw(tx: &mut Tx<'_>, id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "delete from inbox_notices i using objects o \
+         where o.id = $1 and i.object_id = o.id and i.user_id = o.proposed_owner \
+         and i.kind = 'handover'",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    end_offer(tx, id).await
+}
+
+/// Ends an offer to a user or a group, if there is one. The entry in the
+/// inbox stays: for taking over.
+async fn end_offer(tx: &mut Tx<'_>, id: Uuid) -> AppResult<()> {
     sqlx::query(
         "update objects set proposed_owner = null, proposed_by = null, proposed_at = null \
          where id = $1 and proposed_owner is not null",
@@ -213,8 +246,9 @@ pub async fn hand_to_group(db: &PgPool, who: &Actor, id: Uuid, group: Uuid) -> A
     Ok(())
 }
 
-/// Ends a hand over without a new owner. Whoever may hand the object over
-/// cancels; the proposed owner declines.
+/// Rolls back a hand over that nobody has taken yet. Whoever may hand the
+/// object over cancels; the proposed owner declines. Either way the offer
+/// leaves the inbox.
 pub async fn cancel(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
     let r = rights_of(db, who, id)
         .await?
@@ -238,7 +272,7 @@ pub async fn cancel(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
 
 /// A run and its main form are handed over together, so they are taken over
 /// together: the other of the two, if this is one of them.
-async fn companions(db: &PgPool, id: Uuid) -> AppResult<Vec<Uuid>> {
+pub async fn companions(db: impl sqlx::PgExecutor<'_>, id: Uuid) -> AppResult<Vec<Uuid>> {
     Ok(sqlx::query_scalar(
         "select main_form from workflow_runs where run_id = $1 \
          union select run_id from workflow_runs where main_form = $1",
@@ -307,7 +341,7 @@ pub async fn take_over(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
                 "you no longer have the right to accept ownership of this".into(),
             ));
         }
-        withdraw(&mut tx, object).await?;
+        end_offer(&mut tx, object).await?;
         sqlx::query("update objects set owner_id = $2, updated_at = now() where id = $1")
             .bind(object)
             .bind(me)
@@ -342,15 +376,12 @@ pub async fn set_owner(db: &PgPool, who: &Actor, id: Uuid, owner: Uuid) -> AppRe
         .fetch_one(db)
         .await?;
     let mut tx = db.begin().await?;
-    sqlx::query(
-        "update objects set owner_id = $2, proposed_owner = null, proposed_by = null, \
-         proposed_at = null, updated_at = now() where id = $1",
-    )
-    .bind(id)
-    .bind(owner)
-    .execute(&mut *tx)
-    .await?;
     withdraw(&mut tx, id).await?;
+    sqlx::query("update objects set owner_id = $2, updated_at = now() where id = $1")
+        .bind(id)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
     // The new owner learns of it in their inbox, unless they set it themselves.
     if old != Some(owner) && who.user_id.is_some() && who.user_id != Some(owner) {
         sqlx::query(

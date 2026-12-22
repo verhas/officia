@@ -14,6 +14,7 @@ mod link;
 mod owners;
 mod runs;
 mod script;
+mod trash;
 mod tree;
 mod types;
 mod users;

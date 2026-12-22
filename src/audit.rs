@@ -62,6 +62,7 @@ fn action(method: &Method, route: &str) -> String {
         ("PUT", "/api/objects/{id}/owner") => "set owner",
         ("DELETE", "/api/inbox/{id}") => "dismiss inbox notice",
         ("POST", "/api/inbox/{id}/move") => "move from inbox",
+        ("POST", "/api/trash/{id}/restore") => "put back from the Trash",
         ("POST", "/api/nodes/{id}/export") => "export definitions",
         ("POST", "/api/nodes/{id}/import") => "import definitions",
         ("POST", "/api/link/import") => "import the linked directory",

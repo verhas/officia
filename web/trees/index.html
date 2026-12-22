@@ -325,11 +325,12 @@ async function toggle(id,ctx){
   if(ctx.open.has(id)){ctx.open.delete(id);return}
   ctx.open.add(id);if(!S.kids.has(id))await loadKids(id);
 }
-function renderForest(){const n=(S.inbox||[]).length;$('#forest').innerHTML=`<div class="tn root${S.view==='inbox'?' cur':''}" id="inboxtn" data-inbox style="--d:0" role="button" tabindex="0">📥 <span class="nm">Inbox</span><span id="inboxn" class="badge"${n?'':' hidden'}>${n}</span></div>`+forestHTML({open:S.open,sel:S.view==='inbox'?null:S.cur,main:true})}
+function renderForest(){const n=(S.inbox||[]).length,side=S.view==='inbox'||S.view==='trash';$('#forest').innerHTML=`<div class="tn root${S.view==='inbox'?' cur':''}" id="inboxtn" data-inbox style="--d:0" role="button" tabindex="0">📥 <span class="nm">Inbox</span><span id="inboxn" class="badge"${n?'':' hidden'}>${n}</span></div><div class="tn root${S.view==='trash'?' cur':''}" data-trash style="--d:0" role="button" tabindex="0">🗑 <span class="nm">Trash</span></div>`+forestHTML({open:S.open,sel:side?null:S.cur,main:true})}
 $('#forest').addEventListener('click',async e=>{
   const tg=e.target.closest('[data-toggle]');
   if(tg){try{await toggle(tg.dataset.toggle,{open:S.open});saveOpen();renderForest()}catch(x){fail(x)}return}
   if(e.target.closest('[data-inbox]'))return showInbox();
+  if(e.target.closest('[data-trash]'))return showTrash();
   const n=e.target.closest('.tn');if(n)navigate(n.dataset.node);
 });
 
@@ -351,6 +352,7 @@ const cutKeys=()=>new Set(S.clip?.mode==='move'?[...S.clip.nodes.map(i=>'n:'+i),
 function renderList(){
   const el=$('#list');
   if(S.view==='inbox'){el.innerHTML=inboxHTML();return}
+  if(S.view==='trash'){el.innerHTML=trashHTML();return}
   if(S.view==='log'){el.innerHTML=logHTML();return}
   if(!S.listing){el.innerHTML='<div class="empty">Nothing to show.</div>';return}
   const R=rows(),cut=cutKeys(),{by,dir}=S.sort;
@@ -365,12 +367,14 @@ function renderList(){
 function paintSel(){for(const tr of list.querySelectorAll('tr[data-k]'))tr.classList.toggle('sel',S.sel.has(tr.dataset.k));renderStatus();renderButtons();renderInfo()}
 function renderCrumbs(){
   if(S.view==='inbox'){$('#crumbs').innerHTML='<span>Inbox</span>';return}
+  if(S.view==='trash'){$('#crumbs').innerHTML='<span>Trash</span>';return}
   if(S.view==='log'){$('#crumbs').innerHTML='<span>Activity log</span>';return}
   const P=S.listing?.path||[];
   $('#crumbs').innerHTML=P.map((c,i)=>(i?'<span class="sl">/</span>':'')+(c.readable===false?`<span class="sl" title="A folder you may not see">${esc(c.name)}</span>`:`<a href="#${c.id}" data-drop="${c.id}">${esc(c.name)}</a>`)).join('');
 }
 function renderStatus(){
   if(S.view==='inbox'){const n=(S.inbox||[]).length;$('#status').innerHTML=`<span>${n} waiting</span>`;return}
+  if(S.view==='trash'){const n=(S.trash||[]).length;$('#status').innerHTML=`<span>${n} in the Trash</span>`;return}
   if(S.view==='log'){$('#status').innerHTML=`<span>${S.log?.entries.length||0} entries shown</span>`;return}
   const L=S.listing;if(!L){$('#status').textContent='';return}
   const n=L.nodes.length,l=L.leaves.length;
@@ -386,7 +390,7 @@ function selected(){
   return s;
 }
 function renderButtons(){
-  if(S.view==='inbox'||S.view==='log'){for(const b of document.querySelectorAll('.bar button'))b.disabled=true;return}
+  if(S.view==='inbox'||S.view==='trash'||S.view==='log'){for(const b of document.querySelectorAll('.bar button'))b.disabled=true;return}
   const s=selected(),any=s.nodes.length+s.leaves.length,has=!!S.listing;
   $('#up').disabled=!S.listing||S.listing.path.length<2;
   const w=can(S.listing?.node,'write'),dels=any&&s.items.every(i=>can(i,'delete'));
@@ -401,6 +405,7 @@ function render(){renderForest();renderCrumbs();renderList();renderStatus();rend
 /* ---------- details ---------- */
 async function renderInfo(){
   if(S.view==='log'){$('#info').innerHTML='<h2>Activity log</h2><p class="hint">Every change, newest first: who was logged in and in whose name they acted, what they did, and what it involved. Click a name to go to it and open it; Alt-click an object to see only what involves it. Refused attempts show their error code.</p>';return}
+  if(S.view==='trash'){$('#info').innerHTML='<h2>Trash</h2><p class="hint">What lost its last place in the folders: what you deleted, and what you own that someone deleted. A hand over nobody had taken yet was rolled back when it came here, and nothing here can be handed over. Put it back, or drag it onto a folder on the left.</p>';return}
   if(S.view==='inbox'){$('#info').innerHTML='<svg class="ic big"><use href="#i-folder"/></svg><h2>Inbox</h2><p class="hint">Objects waiting for you: hand overs to take over or decline, and objects an administrator made you the owner of. An object stays in its folders too; Show goes there.</p>';return}
   const el=$('#info'),token=++S.infoToken,L=S.listing;
   if(!L){el.innerHTML='';return}
@@ -605,6 +610,37 @@ $('#list').addEventListener('click',async e=>{
   }catch(x){fail(x)}
   await loadInbox();render();
 },true);
+/* ---------- Trash ---------- */
+async function loadTrash(){S.trash=await api('GET','/trash').catch(()=>[])}
+function trashHTML(){
+  const L=S.trash||[];
+  const li=i=>{
+    const by=i.deleted_by_name?`${esc(i.deleted_by_name)} deleted it`:'Deleted';
+    const from=i.node_name?` from ${esc(i.node_name)}`:'';
+    const own=i.is_owner?'':` · owner ${esc(i.owner_name||'nobody')}`;
+    const b=[];
+    if(i.can_put_back)b.push(`<button type="button" class="btn pri" data-back="${i.object_id}" data-node="${i.node_id}">Put back</button>`);
+    b.push(`<button type="button" class="btn" data-tmv="${i.object_id}">Move to folder…</button>`);
+    return`<li draggable="true" data-trash-item="${i.object_id}" data-name="${esc(i.name)}" title="Drag onto a folder on the left to put it there"><span class="what"><b>${esc(i.name)}</b> <span class="hint">${esc(tlabel(i.object_type))}</span><br><span class="hint">${by}${from} · ${when(i.deleted_at)}${own}</span></span>${b.join('')}</li>`;
+  };
+  return (L.length?`<ul class="inbox" style="padding:0 14px">${L.map(li).join('')}</ul>`:'<div class="empty">The Trash is empty.</div>')+'<p class="hint" style="padding:8px 14px">Something gets here when its last place in the folders is deleted. Putting it into any folder takes it out of the Trash; it keeps its own access policy.</p>';
+}
+async function restoreTo(object,dest){
+  let l;try{l=await api('POST',`/trash/${object}/restore`,{node_id:dest})}catch(x){return fail(x)}
+  toast('Put back.');S.pendingSel='l:'+l.id;S.kids.delete(dest);await refresh();return navigate(dest);
+}
+async function showTrash(){
+  S.view='trash';S.sel.clear();if(location.hash!=='#trash')history.replaceState(null,'','#trash');
+  await loadTrash();render();
+}
+$('#list').addEventListener('click',async e=>{
+  if(S.view!=='trash')return;
+  const t=e.target.closest('[data-back],[data-tmv]');if(!t)return;e.preventDefault();e.stopPropagation();
+  if(t.dataset.back)return restoreTo(t.dataset.back,t.dataset.node);
+  const dest=await pick('Move to folder…','Put it here',null,'It keeps its own access policy; its place gets the folder\'s. You need write on the folder.');
+  if(dest)return restoreTo(t.dataset.tmv,dest);
+},true);
+
 /* ---------- activity log (administrators) ---------- */
 async function showLog(more){
   const q=new URLSearchParams({limit:'100'});if(S.logUser)q.set('user',S.logUser);if(S.logObj)q.set('object',S.logObj);
@@ -1222,7 +1258,7 @@ async function renameCurrent(){
 async function deleteTree(){
   const n=S.listing?.node;if(!n||n.parent_id)return;
   const st=await api('GET',`/nodes/${n.id}/stats`).catch(fail);if(!st)return;
-  const ok=await confirmBox('Delete tree',`<p>Delete the tree <b>${esc(n.name)}</b> with its ${st.nodes} folder${st.nodes===1?'':'s'} and ${st.leaves} item${st.leaves===1?'':'s'}?</p><p class="hint">Only the tree is removed. The documents, files and forms stay in the system and in other trees.</p>`,'Delete tree');
+  const ok=await confirmBox('Delete tree',`<p>Delete the tree <b>${esc(n.name)}</b> with its ${st.nodes} folder${st.nodes===1?'':'s'} and ${st.leaves} item${st.leaves===1?'':'s'}?</p><p class="hint">Only the tree is removed. The documents, files and forms stay in other trees; what has no other place goes to the Trash.</p>`,'Delete tree');
   if(!ok)return;S.cur=null;S.listing=null;
   await act(()=>api('DELETE',`/trees/${n.tree_id}`),'Tree deleted.');
 }
@@ -1233,7 +1269,7 @@ async function del(){
   const what=[s.nodes.length?`${s.nodes.length} folder${s.nodes.length===1?'':'s'}`:'',s.leaves.length?`${s.leaves.length} item${s.leaves.length===1?'':'s'}`:''].filter(Boolean).join(' and ');
   const name=s.items.length===1?`<b>${esc(s.items[0].name)}</b>`:what;
   const inside=inner.nodes+inner.leaves?` The folders contain ${inner.nodes} subfolder${inner.nodes===1?'':'s'} and ${inner.leaves} item${inner.leaves===1?'':'s'}, which go too.`:'';
-  const ok=await confirmBox('Delete',`<p>Delete ${name} from this tree?${inside}</p><p class="hint">Items are only removed from this folder. The documents, files and forms themselves stay in the system and in any other place they appear.</p>`,'Delete');
+  const ok=await confirmBox('Delete',`<p>Delete ${name} from this tree?${inside}</p><p class="hint">Items are only removed from this folder. The documents, files and forms themselves stay in any other place they appear; what has no other place goes to the Trash, and a hand over of it that nobody has taken yet is rolled back.</p>`,'Delete');
   if(!ok)return;
   await act(async()=>{for(const id of s.nodes)await api('DELETE',`/nodes/${id}`);for(const id of s.leaves)await api('DELETE',`/leaves/${id}`);S.sel.clear()},'Deleted.');
 }
@@ -1310,6 +1346,8 @@ const clearOver=()=>document.querySelectorAll('.over').forEach(x=>x.classList.re
 document.addEventListener('dragstart',e=>{
   const tr=e.target.closest?.('tr[data-k]'),tn=e.target.closest?.('#forest .tn[draggable]');
   const ib=e.target.closest?.('#list li[data-inbox]');
+  const tb=e.target.closest?.('#list li[data-trash-item]');
+  if(tb){S.drag={nodes:[],leaves:[],trash:tb.dataset.trashItem};e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',tb.dataset.name);return}
   if(ib){S.drag={nodes:[],leaves:[],inbox:{notice:ib.dataset.inbox,pol:!!ib.dataset.pol,name:ib.dataset.name}};e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',ib.dataset.name);return}
   if(tr){if(!S.sel.has(tr.dataset.k)){S.sel=new Set([tr.dataset.k]);S.anchor=tr.dataset.k;paintSel()}const s=selected();S.drag={nodes:s.nodes,leaves:s.leaves,tree:treeOf()}}
   else if(tn)S.drag={nodes:[tn.dataset.node],leaves:[],tree:tn.dataset.tree};
@@ -1320,7 +1358,7 @@ document.addEventListener('dragend',()=>{S.drag=null;clearOver()});
 document.addEventListener('dragover',e=>{
   const t=dropTarget(e);const files=isFiles(e)&&!S.drag;
   if(!t||(!S.drag&&!files)){clearOver();return}
-  if(S.drag?.inbox){if(!t.el.closest('#forest')){clearOver();return}e.preventDefault();e.dataTransfer.dropEffect='move';if(!t.el.classList.contains('over')){clearOver();t.el.classList.add('over')}return}
+  if(S.drag?.inbox||S.drag?.trash){if(!t.el.closest('#forest')){clearOver();return}e.preventDefault();e.dataTransfer.dropEffect='move';if(!t.el.classList.contains('over')){clearOver();t.el.classList.add('over')}return}
   if(S.drag&&(S.drag.nodes.includes(t.id)||(S.drag.nodes.length&&t.tree!==S.drag.tree&&!e.altKey))){clearOver();return}
   e.preventDefault();e.dataTransfer.dropEffect=files?'copy':e.altKey?'link':'move';
   if(!t.el.classList.contains('over')){clearOver();t.el.classList.add('over')}
@@ -1330,6 +1368,7 @@ document.addEventListener('drop',async e=>{
   const t=dropTarget(e);clearOver();if(!t)return;
   if(isFiles(e)&&!S.drag){e.preventDefault();await upload(t.id,[...e.dataTransfer.files]);return}
   const d=S.drag;S.drag=null;if(!d)return;
+  if(d.trash){if(!t.el.closest('#forest'))return;e.preventDefault();return restoreTo(d.trash,t.id)}
   if(d.inbox){if(!t.el.closest('#forest'))return;e.preventDefault();return dropFromInbox(d.inbox,t.id,t.el.querySelector('.nm')?.textContent||'this folder')}
   if(d.nodes.includes(t.id)||(d.nodes.length&&t.tree!==d.tree&&!e.altKey))return;
   e.preventDefault();
@@ -1337,7 +1376,7 @@ document.addEventListener('drop',async e=>{
 });
 
 /* ---------- start ---------- */
-window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id==='inbox'){if(S.view!=='inbox')showInbox();return}if(id==='log'){if(S.view!=='log')showLog();return}if(id&&(id!==S.cur||S.view))navigate(id)});
+window.addEventListener('hashchange',()=>{const id=location.hash.slice(1);if(id==='inbox'){if(S.view!=='inbox')showInbox();return}if(id==='trash'){if(S.view!=='trash')showTrash();return}if(id==='log'){if(S.view!=='log')showLog();return}if(id&&(id!==S.cur||S.view))navigate(id)});
 /* God mode: an administrator passes every policy while it is on. */
 function setGod(on){S.god=on;localStorage.setItem('officia.god',on?'1':'');document.body.classList.toggle('god',on);$('#god').checked=on}
 $('#god').addEventListener('change',async e=>{setGod(e.target.checked);S.kids.clear();await loadMe();const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id)));await refresh();toast(e.target.checked?'God mode is on: every access policy is ignored for you.':'God mode is off.')});
@@ -1361,8 +1400,9 @@ $('#who').addEventListener('change',async e=>{
   await loadMe();
   try{S.trees=await api('GET','/trees')}catch(e){$('#list').innerHTML=`<div class="empty">The tree API is not available: ${esc(e.message)}.</div>`;return}
   const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id).catch(()=>S.open.delete(id))));
-  const h=location.hash.slice(1);S.cur=(h!=='inbox'&&h!=='log'&&h)||S.trees[0]?.root_id||null;
+  const h=location.hash.slice(1);S.cur=(h!=='inbox'&&h!=='trash'&&h!=='log'&&h)||S.trees[0]?.root_id||null;
   if(h==='inbox')S.view='inbox';
+  if(h==='trash'){S.view='trash';await loadTrash()}
   // ?open=<object>: go to it and, when it opens in a dialog, open it.
   const want=new URLSearchParams(location.search).get('open');let at=null;
   if(want){history.replaceState(null,'',location.pathname);at=(await api('GET',`/objects/${want}/placements`).catch(()=>[]))[0];if(at){S.cur=at.node_id;S.pendingSel='l:'+at.leaf_id}else toast('You may open this object, but not the folder it is in.',true)}

@@ -287,8 +287,9 @@ pub async fn create_tree(db: &PgPool, who: &Actor, name: &str) -> AppResult<Tree
     })
 }
 
-/// Deletes a tree with all its nodes and leaves. Objects stay. Needs write on
-/// the forest and delete on the root and on everything in the tree.
+/// Deletes a tree with all its nodes and leaves. Objects that have no place
+/// left go into the Trash. Needs write on the forest and delete on the root
+/// and on everything in the tree.
 pub async fn delete_tree(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
     let root: Uuid =
         sqlx::query_scalar("select id from nodes where tree_id = $1 and parent_id is null")
@@ -303,10 +304,20 @@ pub async fn delete_tree(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
     let forest = access::forest_acl(db).await?;
     need(&who.rights_on(db, forest).await?, WRITE, "delete trees")?;
     check_subtree_deletable(db, who, root).await?;
+    let mut tx = db.begin().await?;
+    let gone: Vec<crate::trash::Gone> = sqlx::query_as(
+        "select l.object_id, l.name, l.node_id from leaves l \
+         join nodes n on n.id = l.node_id where n.tree_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     sqlx::query("delete from trees where id = $1")
         .bind(id)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
+    crate::trash::collect(&mut tx, who, gone).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -557,8 +568,9 @@ async fn need_parent_write(db: &PgPool, who: &Actor, n: &Node, what: &str) -> Ap
     need(&r, WRITE, what)
 }
 
-/// Deletes a node with its subtree and leaves. Objects stay. Needs delete on
-/// the node and everything below it, and write on its parent.
+/// Deletes a node with its subtree and leaves. Objects that have no place
+/// left go into the Trash. Needs delete on the node and everything below it,
+/// and write on its parent.
 pub async fn delete_node(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
     let n = node(db, who, id).await?;
     if n.parent_id.is_none() {
@@ -573,10 +585,21 @@ pub async fn delete_node(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
     )?;
     need_parent_write(db, who, &n, "remove folders from here").await?;
     check_subtree_deletable(db, who, id).await?;
+    let mut tx = db.begin().await?;
+    let gone: Vec<crate::trash::Gone> = sqlx::query_as(
+        "with recursive s(id) as ( \
+             select $1::uuid union all select n.id from nodes n join s on n.parent_id = s.id) \
+         select l.object_id, l.name, l.node_id from leaves l where l.node_id in (select id from s)",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     sqlx::query("delete from nodes where id = $1")
         .bind(id)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
+    crate::trash::collect(&mut tx, who, gone).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1320,16 +1343,20 @@ pub async fn rename_leaf(db: &PgPool, who: &Actor, id: Uuid, name: &str) -> AppR
     leaf(db, who, id).await
 }
 
-/// Removes a leaf from its node. The object stays, even if no other leaf
-/// points at it. Needs delete on the leaf and write on the node.
+/// Removes a leaf from its node. An object with no other place goes into the
+/// Trash. Needs delete on the leaf and write on the node.
 pub async fn delete_leaf(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
     let l = leaf_checks(db, who, &[id]).await?.remove(0);
     need(&l.rights, DELETE, &format!("remove “{}”", l.name))?;
     need(&l.node_rights, WRITE, "remove items from this folder")?;
-    sqlx::query("delete from leaves where id = $1")
-        .bind(id)
-        .execute(db)
-        .await?;
+    let mut tx = db.begin().await?;
+    let gone: Vec<crate::trash::Gone> =
+        sqlx::query_as("delete from leaves where id = $1 returning object_id, name, node_id")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    crate::trash::collect(&mut tx, who, gone).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -3921,14 +3948,18 @@ mod tests {
         assert_eq!(state(r).await, "approved");
         assert_eq!(data(r).await["approvals"], "mia, frank, francis");
         // The sample run: 1,840 EUR, the manager, then one of Finance.
+        // fmungo is both: who approved as the manager does not approve for
+        // Finance too.
         let r = id_of(
             "select id from objects where name = $1",
             "Trade fair Vienna",
         )
         .await;
         step(&db, &saul, r, "submit", None, None).await.unwrap();
-        step(&db, &mia, r, "approve", None, None).await.unwrap();
         step(&db, &fmungo, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "finance");
+        assert!(err(step(&db, &fmungo, r, "approve", None, None).await).contains("not offered"));
+        step(&db, &frank, r, "approve", None, None).await.unwrap();
         assert_eq!(state(r).await, "approved");
 
         // ---- Leave request
@@ -4013,6 +4044,28 @@ mod tests {
         let last = steps.last().unwrap();
         assert!(last.switched_policy);
         assert_eq!(last.policy.as_deref(), Some("Payroll"));
+        step(&db, &frank, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "approved");
+        // Four eyes: fmungo, a manager in Finance, approves as the manager
+        // and then may not approve the payroll check as well.
+        let r = start(&db, &peter, requests, leave, "Four eyes")
+            .await
+            .unwrap()
+            .object_id;
+        set_content(
+            &db,
+            &peter,
+            main(r).await,
+            json!({ "kind": "Unpaid", "first_day": "2027-04-05", "last_day": "2027-04-06" }),
+        )
+        .await
+        .unwrap();
+        step(&db, &peter, r, "submit", None, fmungo.user_id)
+            .await
+            .unwrap();
+        step(&db, &fmungo, r, "approve", None, None).await.unwrap();
+        assert_eq!(state(r).await, "payroll");
+        assert!(err(step(&db, &fmungo, r, "approve", None, None).await).contains("not offered"));
         step(&db, &frank, r, "approve", None, None).await.unwrap();
         assert_eq!(state(r).await, "approved");
 
@@ -4375,5 +4428,116 @@ mod tests {
         assert!(!r.applied && r.errors == 1);
         assert_eq!(r.missing.len(), 1);
         assert_eq!(r.missing[0].id, script);
+    }
+
+    #[sqlx::test]
+    async fn the_trash_rolls_back_hand_overs(db: PgPool) {
+        use crate::{owners, runs, trash};
+        seeded(&db).await;
+        let (peter, mia, admin) = (
+            as_user(&db, "peter").await,
+            as_user(&db, "mia").await,
+            as_user(&db, "admin").await,
+        );
+        let requests: Uuid = sqlx::query_scalar("select id from nodes where name = 'Requests'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let leave: Uuid = sqlx::query_scalar(
+            "select id from objects where type = 'workflow-definition' and name = 'Leave request'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let place = runs::start(&db, &peter, requests, leave, "Oops")
+            .await
+            .unwrap();
+        let run = place.object_id;
+        let form: Uuid =
+            sqlx::query_scalar("select main_form from workflow_runs where run_id = $1")
+                .bind(run)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        set_content(
+            &db,
+            &peter,
+            form,
+            serde_json::json!({ "kind": "Annual", "first_day": "2027-05-03", "last_day": "2027-05-04" }),
+        )
+        .await
+        .unwrap();
+        runs::step(&db, &peter, run, "submit", None, mia.user_id)
+            .await
+            .unwrap();
+        assert_eq!(owners::inbox(&db, &mia).await.unwrap().len(), 2);
+
+        // Deleting the run's only place puts it into the Trash and rolls
+        // back the hand over of the run and of its form.
+        delete_leaf(&db, &admin, place.id).await.unwrap();
+        assert!(trash::contains(&db, run).await.unwrap());
+        assert!(owners::inbox(&db, &mia).await.unwrap().is_empty());
+        assert!(owners::take_over(&db, &mia, run).await.is_err());
+        let t = trash::list(&db, &peter).await.unwrap();
+        assert_eq!(t.len(), 1);
+        assert_eq!((t[0].name.as_str(), t[0].node_id), ("Oops", Some(requests)));
+        assert!(t[0].can_put_back && t[0].is_owner);
+        // Not in the Trash of someone who neither deleted nor owns it.
+        assert!(trash::list(&db, &mia).await.unwrap().is_empty());
+        assert!(trash::put_back(&db, &mia, run, requests).await.is_err());
+        // What is in the Trash is not handed over.
+        assert!(is_conflict(
+            owners::hand_over(&db, &peter, run, mia.user_id.unwrap()).await
+        ));
+
+        // Put back, it can be handed over again; a hand over nobody took is
+        // rolled back with Cancel and leaves the inbox.
+        let back = trash::put_back(&db, &peter, run, requests).await.unwrap();
+        assert!(!trash::contains(&db, run).await.unwrap());
+        owners::hand_over(&db, &peter, run, mia.user_id.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(owners::inbox(&db, &mia).await.unwrap().len(), 1);
+        owners::cancel(&db, &peter, run).await.unwrap();
+        assert!(owners::inbox(&db, &mia).await.unwrap().is_empty());
+
+        // Once taken over, deleting changes nothing about the owner.
+        owners::hand_over(&db, &peter, run, mia.user_id.unwrap())
+            .await
+            .unwrap();
+        owners::take_over(&db, &mia, run).await.unwrap();
+        delete_leaf(&db, &admin, back.id).await.unwrap();
+        let owner: Option<Uuid> = sqlx::query_scalar("select owner_id from objects where id = $1")
+            .bind(run)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(owner, mia.user_id);
+        assert!(owners::inbox(&db, &mia).await.unwrap()[0].is_owner);
+        // In the Trash of whoever deleted it and of the owner.
+        assert_eq!(trash::list(&db, &mia).await.unwrap().len(), 1);
+        assert_eq!(trash::list(&db, &admin).await.unwrap().len(), 1);
+        assert!(trash::list(&db, &peter).await.unwrap().is_empty());
+
+        // A deleted folder sends what had no other place into the Trash; an
+        // object that has another place stays out of it.
+        let scratch = create_tree(&db, &sys(), "Scratch").await.unwrap().root_id;
+        let box_ = create_node(&db, &sys(), scratch, "Box").await.unwrap();
+        let only = note(&db, box_.id, "only here").await;
+        let twice = note(&db, box_.id, "also elsewhere").await;
+        link_leaves(&db, &sys(), scratch, &[twice.id])
+            .await
+            .unwrap();
+        delete_node(&db, &admin, box_.id).await.unwrap();
+        assert!(trash::contains(&db, only.object_id).await.unwrap());
+        assert!(!trash::contains(&db, twice.object_id).await.unwrap());
+        let t = trash::list(&db, &admin).await.unwrap();
+        let gone = t.iter().find(|i| i.object_id == only.object_id).unwrap();
+        assert_eq!(gone.node_id, None);
+        // Placed anywhere again, by any means, it leaves the Trash.
+        link_object(&db, &admin, scratch, only.object_id, None)
+            .await
+            .unwrap();
+        assert!(!trash::contains(&db, only.object_id).await.unwrap());
     }
 }

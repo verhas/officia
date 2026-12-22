@@ -102,8 +102,9 @@ trees ──< nodes ──< leaves >── objects
   ACME offer sits under *Company / Sales / Offers* and under
   *Customers / ACME Ltd*, and both are the same document.
 - **Deleting a leaf never deletes the object.** Deleting a leaf, a folder or a
-  whole tree removes places only. Deleting an object will be a separate
-  operation.
+  whole tree removes places only. An object left with no place goes into the
+  Trash, and a hand over of it that nobody has taken yet is rolled back.
+  Deleting an object will be a separate operation.
 - **Folders stay in their tree; items travel.** A folder moves only within its
   own tree. A leaf can move to any folder of any tree.
 - **The database guards the shape:** a parent in the same tree, one root per
@@ -262,7 +263,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT /api/objects/{id}/content` | Replace a text or form object's content; needs write |
 | `GET /api/objects?type=form-definition` | The objects of a type you may read, with a folder each is in |
 | `POST /api/leaves/{id}/duplicate` | Copy the item's object into the same folder as “Name Copy”, “Name Copy 1”, …; needs read on it and write on the folder |
-| `GET`, `POST`, `DELETE /api/objects/{id}/handover` | Who may accept it; offer it to `{user_id}` or `{group_id}`; cancel or decline |
+| `GET`, `POST`, `DELETE /api/objects/{id}/handover` | Who may accept it; offer it to `{user_id}` or `{group_id}`; roll back (cancel or decline) while nobody has taken it |
 | `POST /api/objects/{id}/takeover` | The proposed owner becomes the owner, if they may still accept ownership |
 | `PUT /api/objects/{id}/owner` | Administrators set the owner `{user_id}` |
 | `GET`, `POST /api/users` | Administrators: list users; add one `{username, password}` |
@@ -293,6 +294,8 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT`, `DELETE /api/objects/{id}/run/attachments/{object}` | Attaches an object to a run, or detaches it |
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Remove an entry from your inbox; the object stays |
+| `GET /api/trash` | What lost its last place: what you deleted and what you own |
+| `POST /api/trash/{id}/restore` | Put it back into a folder `{node_id}`; needs write on the folder |
 | `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; the entry takes that folder's policy, the object keeps its own unless `take_policy` is true (needs change-policy on it) |
 | `PUT /api/objects/{id}/type` | Change an object's type `{type}`; needs write, and the type must fit how the content is stored |
 | `GET`, `PUT /api/objects/{id}/form` | The form definition a filled form fills in; `PUT {form_schema}` links one |
@@ -392,9 +395,9 @@ is not kept; the designer and the form pages show fields in `x-order` order.
   new version of the form.
 - **Storage of forms.** Form definitions are likely objects themselves, kept in
   trees and protected by ACLs like everything else.
-- **Objects without a place.** Removing the last leaf of an object leaves the
-  object in the database with no way to reach it from the browser. It needs
-  either an "unfiled objects" view or a clean-up rule.
+- **Emptying the Trash.** Objects that lost their last place wait in the
+  Trash. Deleting them for good, by hand or by a clean-up rule, is not there
+  yet.
 - **Acting user.** Login decides who acts. In development an administrator may
   act as another user with the `X-Officia-User` header. Hardening the login,
   settings, and standing in for another user are planned in

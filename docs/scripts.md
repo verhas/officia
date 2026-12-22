@@ -318,7 +318,8 @@ Draft ──Submit──┬─ok──▶ Waiting for approval ──Approve─�
   person who started it submits; a receipt above 25 EUR (`fail` otherwise);
   up to 50 EUR approved at once; fills in the employee.
 - [`expense-approve.star`](../samples/scripts/expense-approve.star): not your
-  own claim, not twice; up to 1,000 EUR one approval, above that Finance too,
+  own claim, not twice, not in both states; up to 1,000 EUR one approval,
+  above that Finance too,
   above 5,000 EUR two different people of Finance. Writes who approved into
   the hidden field *Approved by*, and shows it.
 
@@ -340,7 +341,9 @@ Draft ──Submit──▶ With the manager ──Approve──┬─approved�
   dates, counts the working days without a date library, writes them into
   the hidden field *Working days* and shows it.
 - [`leave-approve.star`](../samples/scripts/leave-approve.star): managers
-  approve; unpaid leave or more than 10 working days goes to Finance as well.
+  approve; unpaid leave or more than 10 working days goes to Finance as well,
+  where someone other than the approving manager approves (four eyes: fmungo
+  is a manager and in Finance, and may approve one of the two, not both).
 - Access policies of its states: *Draft* puts a request under **Requests**,
   wherever it was started; *Payroll check* puts it under **Payroll**, where
   only Finance approves. In *Requests* the Approval authority may switch a

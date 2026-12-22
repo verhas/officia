@@ -333,7 +333,10 @@ turned roles that had members into groups.
 ### The inbox
 
 The inbox (`inbox_notices`) keeps an entry per hand over and per owner set by
-an administrator. Entries stay until the user removes them
+an administrator. A hand over rolled back before anyone took it (cancelled,
+declined, replaced by an offer to someone else, ended by a workflow step or
+by the Trash) takes its entry with it. Other entries stay until the user
+removes them
 (`DELETE /api/inbox/{id}`); removing one never touches the object. Once the
 user owns the object, `POST /api/inbox/{id}/move` `{node_id}` files it: the
 object leaves every folder it was in and is placed in that folder. It needs
@@ -482,8 +485,10 @@ one user or to one group, never both: a new offer replaces the old one.
 A workflow run and its main form that are offered to the same user or group
 are taken over together.
 
-`DELETE /api/objects/{id}/handover` cancels (whoever may hand over) or
-declines (the proposed owner). Administrators set the owner directly with
+`DELETE /api/objects/{id}/handover` rolls back a hand over nobody has taken
+yet: whoever may hand over cancels it, the proposed owner declines it. The
+offer leaves the inbox. Deleting the object's last place does the same
+([the Trash](#the-trash)). Administrators set the owner directly with
 `PUT /api/objects/{id}/owner` `{user_id}`. The new owner gets a notice in their
 inbox (table `inbox_notices`), which they dismiss with `DELETE /api/inbox/{id}`. Both are built-in actions, like
 read and write: they apply to every object and always show in the policy
@@ -606,8 +611,41 @@ Deleting in a tree removes **places**, never content:
 | A folder | The folder, its subfolders and all their leaves | The objects |
 | A tree | The tree, all its nodes and leaves | The objects |
 
-An object whose last leaf is gone still exists; nothing in a tree reaches it
-any more. Deleting an **object** is a separate operation, governed by delete
+An object whose last leaf is gone still exists, and goes into the **Trash**.
+
+### The Trash
+
+The Trash (table `trash`, `src/trash.rs`) holds the objects that lost their
+last place. It keeps the name of that place, its folder while the folder
+exists, who deleted it and when. Deleting a leaf, a folder or a tree puts
+there, in the same transaction, every object that has no leaf left.
+
+- **A hand over is rolled back.** A hand over of the object that nobody has
+  taken yet ends, and leaves the inbox of the user or the group it was
+  offered to. For a workflow run or its main form, the hand over of the
+  other one ends too: they are handed over and taken over together. Once
+  someone has taken the object over, nothing new happens: it goes into the
+  Trash with its new owner, and who may delete its places is up to their
+  policies, as always.
+- **Nothing in the Trash is handed over.** Offering it to a user or a group
+  is refused (409, "it is in the Trash"), and so is a workflow step
+  that would hand the run over. A hand over and a delete that meet are
+  serialised on the object's row: either the take over comes first and the
+  owner has changed, or the offer is gone when it is looked for.
+- **Who sees it.** `GET /api/trash` lists what the user deleted and what they
+  own, newest first; god mode sees all of it. The folder is shown only to
+  those who may read it.
+- **Putting it back.** `POST /api/trash/{id}/restore` `{node_id}` places it
+  into a folder, under its last name. It needs write on the folder, and the
+  user's Trash must hold it. The place takes the folder's policy; the object
+  keeps its own. Placing an object anywhere, by any means, takes it out of
+  the Trash (trigger `leaves_leave_trash`).
+
+On the tree page the Trash is under the Inbox: *Put back* returns an object to
+its folder, *Move to folder…* or a drag onto a folder puts it elsewhere. The
+Trash cannot be emptied yet; deleting objects for good is to come.
+
+Deleting an **object** is a separate operation, governed by delete
 on the object's own ACL. So far only groups and roles can be deleted that way.
 The `on delete cascade` from `objects` to `leaves` removes the object's leaves
 in every tree with it.

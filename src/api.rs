@@ -96,6 +96,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/users/{id}/password", axum::routing::put(set_password))
         .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
         .route("/api/inbox/{id}/move", post(move_from_inbox))
+        .route("/api/trash", get(trash_list))
+        .route("/api/trash/{id}/restore", post(trash_restore))
         .route("/api/scripts/check", post(check_script))
         .route("/api/nodes/{id}/export", post(export_folder))
         .route("/api/link", get(link_status))
@@ -1069,6 +1071,27 @@ async fn move_from_inbox(
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(
         owners::move_from_inbox(&s.db, &who, id, b.node_id, b.take_policy).await?,
+    ))
+}
+
+async fn trash_list(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(crate::trash::list(&s.db, &who).await?))
+}
+
+#[derive(Deserialize)]
+struct NodePick {
+    node_id: Uuid,
+}
+
+/// Puts an object from the Trash back into a folder.
+async fn trash_restore(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+    Json(b): Json<NodePick>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        crate::trash::put_back(&s.db, &who, id, b.node_id).await?,
     ))
 }
 

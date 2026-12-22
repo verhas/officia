@@ -7,7 +7,8 @@
 #   - above 5,000 EUR two different people of Finance approve. The first of
 #     them keeps the claim where it is ("more"), the second approves it.
 #
-# Nobody approves their own claim, nor the same claim twice in a state.
+# Nobody approves their own claim, nor the same claim twice: whoever
+# approved in Waiting for approval does not approve in Finance check too.
 # The approvals are counted from the history of the run, never from the
 # form: whoever may write the form could change a field, but nobody changes
 # the history.
@@ -35,7 +36,7 @@ def offered(run):
         return False
     if run.form and run.form.get("employee") == me:
         return False
-    if me in _approvals(run, run.state):
+    if me in _approvals(run):
         return False
     if run.state == "finance":
         return "Finance" in run.user.groups
