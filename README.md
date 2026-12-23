@@ -213,6 +213,8 @@ the right.
 | Manage a group's members | Open the group (double-click), or *Edit members* |
 | Add, rename or remove custom actions | *Actions* at the top |
 | Add | *New folder*, *New item*, *Upload*, or drop files from the desktop |
+| Get the toolbar's actions at hand | Right-click an item, or empty space for the folder; Shift+F10 or the menu key from the keyboard |
+| Put back what was deleted | *Trash*, under the Inbox: *Put back*, *Move to folder…*, or drag onto a folder |
 
 The details panel lists every place the selected item appears, in all trees,
 its access policies and what you may do with it. Buttons for actions you may

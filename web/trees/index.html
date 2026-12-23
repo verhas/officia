@@ -57,6 +57,12 @@ h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;l
 .crumbs .sl{color:var(--line)}
 .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 14px 10px;border-bottom:1px solid var(--line)}
 .bar .sep{width:1px;height:24px;background:var(--line);margin:0 4px}
+.cmenu{position:fixed;z-index:50;min-width:190px;padding:5px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 28px rgba(0,0,0,.25);display:flex;flex-direction:column}
+.cmenu button{all:unset;box-sizing:border-box;padding:7px 12px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between;gap:18px}
+.cmenu button:hover:not(:disabled),.cmenu button:focus-visible{background:var(--hover);outline:none}
+.cmenu button:disabled{color:var(--muted);cursor:default}
+.cmenu .k{color:var(--muted);font-size:12px}
+.cmenu hr{border:0;border-top:1px solid var(--line);margin:4px 2px}
 #flt{margin-left:auto;width:13em;padding:4px 8px;border:1px solid var(--line);border-radius:6px;font:inherit;font-size:14px;background:var(--panel);color:inherit}
 .chk{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--muted);cursor:pointer;white-space:nowrap}
 .chk input{width:17px;height:17px;accent-color:var(--mag)}
@@ -887,6 +893,57 @@ list.addEventListener('click',e=>{
   else{S.sel=new Set([k]);S.anchor=k}
   paintSel();
 });
+/* Right-click menu: the toolbar's actions, enabled as the toolbar is, for the
+   row clicked (selected first, unless it is already part of the selection)
+   or, on empty space, for the folder. Shift+F10 and the menu key open it too. */
+const CMENU=[['open','Open','Enter'],'-',['mkdir'],['mkitem'],['upbtn'],'-',['rename',null,'F2'],['dup',null,'Ctrl/⌘+D'],['moveto'],['linkto'],'-',['del',null,'Del']];
+function closeMenu(){const m=$('#cmenu');if(m){m.remove();if(S.menuFrom?.isConnected)S.menuFrom.focus()}}
+function openMenu(x,y){
+  closeMenu();if(S.view||!S.listing)return;
+  renderButtons();
+  const s=selected(),items=s.items.filter(i=>i.object_id&&i.object_readable);
+  const canOpen=(s.nodes.length===1&&!s.leaves.length)||(!s.nodes.length&&items.length===1);
+  const html=CMENU.filter((e,i,a)=>e!=='-'||(i&&a[i-1]!=='-')).map(e=>{
+    if(e==='-')return'<hr>';
+    const[id,label,key]=e;
+    if(id==='open')return canOpen?`<button type="button" role="menuitem" data-cm="open">${label}<span class="k">${key}</span></button>`:'';
+    const b=$('#'+id);
+    return`<button type="button" role="menuitem" data-cm="${id}"${b.disabled?' disabled':''}${b.title&&b.disabled?` title="${esc(b.title)}"`:''}>${esc(label||b.textContent)}${key?`<span class="k">${key}</span>`:''}</button>`;
+  }).join('').replace(/^<hr>/,'');
+  const m=document.createElement('div');m.id='cmenu';m.className='cmenu';m.setAttribute('role','menu');m.innerHTML=html;
+  document.body.append(m);
+  const r=m.getBoundingClientRect();
+  m.style.left=Math.max(4,Math.min(x,innerWidth-r.width-4))+'px';m.style.top=Math.max(4,Math.min(y,innerHeight-r.height-4))+'px';
+  S.menuFrom=document.activeElement;
+  (m.querySelector('button:not(:disabled)')||m).focus();
+  m.addEventListener('click',e=>{const b=e.target.closest('button[data-cm]');if(!b||b.disabled)return;closeMenu();if(b.dataset.cm==='open')openSel();else $('#'+b.dataset.cm).click()});
+  m.addEventListener('keydown',e=>{
+    e.stopPropagation();
+    const bs=[...m.querySelectorAll('button:not(:disabled)')],i=bs.indexOf(document.activeElement);
+    if(e.key==='Escape'||e.key==='Tab'){e.preventDefault();closeMenu()}
+    else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=bs.length;if(n)bs[(i+(e.key==='ArrowDown'?1:-1)+n)%n].focus()}
+    else if(e.key==='Home'||e.key==='End'){e.preventDefault();bs[e.key==='Home'?0:bs.length-1]?.focus()}
+  });
+}
+list.addEventListener('contextmenu',e=>{
+  if(S.view||!S.listing||e.target.closest('.ren,input,textarea'))return;
+  e.preventDefault();
+  const tr=e.target.closest('tr[data-k]');
+  if(tr){if(!S.sel.has(tr.dataset.k)){S.sel=new Set([tr.dataset.k]);S.anchor=tr.dataset.k}}
+  else if(!e.target.closest('thead')){S.sel.clear();S.anchor=null}
+  paintSel();openMenu(e.clientX,e.clientY);
+});
+document.addEventListener('keydown',e=>{
+  if(dlg.open||$('#cmenu')||S.view||!S.listing)return;
+  if(e.key!=='ContextMenu'&&!(e.key==='F10'&&e.shiftKey))return;
+  if(e.target.closest('input,textarea,select'))return;
+  e.preventDefault();
+  const tr=list.querySelector('tr.sel')||list.querySelector('tbody tr[data-k]'),r=(tr||list).getBoundingClientRect();
+  openMenu(r.left+24,tr?r.bottom:r.top+24);
+},true);
+document.addEventListener('mousedown',e=>{if(!e.target.closest('#cmenu'))closeMenu()},true);
+for(const ev of['resize','blur'])window.addEventListener(ev,closeMenu);
+document.addEventListener('scroll',closeMenu,true);
 list.addEventListener('dblclick',e=>{const tr=e.target.closest('tr[data-k]');if(tr&&!e.target.closest('.ren')){S.sel=new Set([tr.dataset.k]);openSel()}});
 function openSel(){
   const s=selected();
