@@ -3903,7 +3903,7 @@ mod tests {
         let d = data(r).await;
         assert_eq!(
             (d["employee"].as_str(), d["approvals_visible"].as_bool()),
-            (Some("saul"), Some(true))
+            (saul.user_id.map(|u| u.to_string()).as_deref(), Some(true))
         );
         // Without a receipt above 25 EUR the script says why.
         let r = start(&db, &saul, requests, expense, "Hotel")
@@ -3977,7 +3977,7 @@ mod tests {
         let d = data(r).await;
         assert_eq!(
             (d["days"].as_i64(), d["employee"].as_str()),
-            (Some(10), Some("peter"))
+            (Some(10), peter.user_id.map(|u| u.to_string()).as_deref())
         );
         // Only managers approve; 10 days of annual leave need no payroll check.
         assert!(err(step(&db, &frank, r, "approve", None, None).await).contains("not offered"));

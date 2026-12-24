@@ -363,7 +363,7 @@ is an object with `additionalProperties: false`.
 | Number | `"type": "number"`, `minimum`, `maximum`, `multipleOf` for decimal places |
 | Whole number | `"type": "integer"` |
 | Amount | number with `multipleOf: 0.01`, `x-ui.widget: "money"`, `x-ui.currency` |
-| Date / Date and time | string with `format: "date"` / `"date-time"` |
+| Date / Date and time | string with `format: "date"` / `"date-time"`; `"x-default": "today"` / `"now"` starts it with the day or moment the form is filled in |
 | Yes / no | `"type": "boolean"` |
 | Pick one | string with `oneOf: [{ "const": value, "title": label }]`, shown as a dropdown or radio buttons |
 | Pick several | array, `uniqueItems: true`, `items.oneOf` as above, optional `minItems` / `maxItems` |
@@ -371,6 +371,7 @@ is an object with `additionalProperties: false`.
 | Section | nested object |
 | Repeating section | array of objects with `minItems` / `maxItems`, `x-ui.widget: "section"` |
 | Table | array of objects with `minItems` / `maxItems`, `x-ui.widget: "table"` |
+| Folder | string with `format: "x-node-ref"`: a folder's id, picked from the trees in a pop-up; `x-need-write: true` offers only folders the person may add to |
 | Person | `string`, `format: "x-user-ref"`, `x-group`: the id of the group or role to pick from |
 | People | `array` of `x-user-ref` strings, `uniqueItems`, `x-group`, optional `minItems`/`maxItems` |
 

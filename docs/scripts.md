@@ -64,6 +64,7 @@ server, only what a short text needs.
 | `run.history` | The steps so far, oldest first (see below) |
 | `run.attachments` | The attached objects the user may read (see below) |
 | `run.user.name` | The user who looks or acts |
+| `run.user.id` | Their id, as Person and People fields store users |
 | `run.user.groups` | The names of their groups and roles, groups inside groups included |
 | `run.config` | Settings for scripts, by key, such as `run.config["calendar.holidays"]`, a list of `{"date", "name"}`, `"calendar.week_start"` and `"ui.time_zone"` ([settings.md](settings.md)) |
 
@@ -107,7 +108,7 @@ missing.
 in the step's transaction:
 
 ```python
-run.form["employee"] = run.user.name     # set a field
+run.form["employee"] = run.user.id       # set a field (a Person field holds the user's id)
 run.form.pop("note")                      # remove one
 ```
 
@@ -204,9 +205,8 @@ started_by = _who(run.history[0].by)
 
 ```python
 def offered(run):
-    me = run.user.name
-    employee = run.form.get("employee") if run.form else None
-    return me != _who(run.history[0].by) and me != employee
+    employee = run.form.get("employee") if run.form else None   # a Person field: an id
+    return run.user.name != _who(run.history[0].by) and run.user.id != employee
 ```
 
 [`not-own.star`](../samples/scripts/not-own.star) is this alone, shared by

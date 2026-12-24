@@ -25,7 +25,7 @@ def result(run, input):
     if amount > RECEIPT_LIMIT and not form.get("receipt", False):
         fail("Above %d EUR a receipt is needed: attach it to the run and tick “Receipt attached”." % RECEIPT_LIMIT)
     if not form.get("employee"):
-        form["employee"] = run.user.name
+        form["employee"] = run.user.id
     if amount <= AUTO_LIMIT:
         form["approvals"] = "approved at once: %d EUR or less, with a receipt" % AUTO_LIMIT
         form["approvals_visible"] = True

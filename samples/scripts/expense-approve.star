@@ -34,7 +34,7 @@ def offered(run):
     me = run.user.name
     if me == _who(run.history[0].by):
         return False
-    if run.form and run.form.get("employee") == me:
+    if run.form and run.form.get("employee") == run.user.id:
         return False
     if me in _approvals(run):
         return False

@@ -682,11 +682,16 @@ impl Cx {
         }
         match ty.as_str() {
             "form-data" => {
-                out["form_definition"] = self
+                let form = self
                     .get(&format!("/api/objects/{object}/form"))
                     .await
                     .ok()
                     .unwrap_or(Value::Null);
+                let refs = self.references(&form, &out["content"]).await;
+                if !refs.is_empty() {
+                    out["references"] = Value::Object(refs);
+                }
+                out["form_definition"] = form;
             }
             "workflow-definition" => {
                 out["workflow"] = self
@@ -705,6 +710,66 @@ impl Cx {
             _ => {}
         }
         Ok(out)
+    }
+
+    /// What the folder and person fields of form data name: paths and user
+    /// names instead of ids, by field key.
+    async fn references(&self, form: &Value, data: &Value) -> serde_json::Map<String, Value> {
+        let mut out = serde_json::Map::new();
+        let mut users: Option<Vec<Value>> = None;
+        let Some(props) = form["properties"].as_object() else {
+            return out;
+        };
+        for (key, p) in props {
+            let ids: Vec<&str> = match &data[key] {
+                Value::String(s) => vec![s.as_str()],
+                Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+                _ => continue,
+            };
+            let format = p["format"].as_str().or(p["items"]["format"].as_str());
+            let mut named = Vec::new();
+            for id in ids {
+                match format {
+                    Some("x-node-ref") => {
+                        let n = self.get(&format!("/api/nodes/{id}")).await;
+                        named.push(match n.ok() {
+                            Ok(v) => json!(crumbs(&v)),
+                            Err(_) => json!("(a folder the user cannot see)"),
+                        });
+                    }
+                    Some("x-user-ref") => {
+                        if users.is_none() {
+                            users = Some(
+                                self.get("/api/principals")
+                                    .await
+                                    .ok()
+                                    .ok()
+                                    .and_then(|v| v.as_array().cloned())
+                                    .unwrap_or_default(),
+                            );
+                        }
+                        let name = users.as_ref().and_then(|u| {
+                            u.iter()
+                                .find(|x| x["id"].as_str() == Some(id))
+                                .map(|x| x["name"].clone())
+                        });
+                        named.push(name.unwrap_or(json!("(unknown user)")));
+                    }
+                    _ => {}
+                }
+            }
+            if !named.is_empty() {
+                out.insert(
+                    key.clone(),
+                    if data[key].is_array() {
+                        Value::Array(named)
+                    } else {
+                        named.remove(0)
+                    },
+                );
+            }
+        }
+        out
     }
 
     async fn history(&self, what: &str, user: &str, limit: i64) -> ToolResult {
@@ -1128,8 +1193,8 @@ The fields:
 - `title`: the name of what is to be made, such as "Business travel".
 - `description`: what it is for, who takes part, what happens in which order,
   which rules apply. Plain language.
-- `folder`: where to put it, as a path such as `Company/Workflows`; empty: next
-  to the brief. A workflow gets a folder of its own there, named after it,
+- `folder`: where to put it: a folder field, which holds the folder's id
+  (`read` shows its path under `references`); empty: next to the brief. A workflow gets a folder of its own there, named after it,
   holding the workflow and everything made for it.
 - `status`: `new`, `in-progress`, `questions`, `done`.
 - `questions`: what the agent needs to know before it can go on.
@@ -1169,7 +1234,7 @@ pub fn brief_form() -> Value {
             "title": { "title": "Name", "type": "string", "maxLength": 200 },
             "description": { "title": "Description", "type": "string", "x-ui": { "widget": "textarea",
                 "placeholder": "Who starts it, what they fill in, who decides, what happens then, which rules apply." } },
-            "folder": { "title": "Where to put it", "type": "string", "x-ui": { "placeholder": "Company/Workflows" } },
+            "folder": { "title": "Where to put it", "type": "string", "format": "x-node-ref", "x-need-write": true, "x-ui": { "widget": "folder" } },
             "status": { "title": "Status", "type": "string", "default": "new", "oneOf": [
                 { "const": "new", "title": "New" },
                 { "const": "in-progress", "title": "In progress" },

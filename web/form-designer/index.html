@@ -117,6 +117,21 @@ details summary{cursor:pointer;font-size:14px;font-weight:600;margin:10px 0 4px}
 .kindsel{font-size:14px;color:var(--muted);margin:2px 0 0}
 #try,#json{grid-template-columns:minmax(0,1fr) minmax(0,400px);gap:16px;padding:0 max(16px,2.5vw) 24px;align-items:start}
 .pv .q{margin:0 0 18px}
+.fpick{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.fpath{flex:1;min-width:12em;border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:var(--panel)}
+.fpath i{color:var(--muted)}
+#fdlg{border:0;border-radius:12px;padding:0;width:min(560px,calc(100vw - 32px));max-height:min(640px,calc(100vh - 32px));background:var(--panel);color:var(--ink);box-shadow:0 20px 60px #0008}
+#fdlg::backdrop{background:#0006}
+#fdlg header{padding:16px 20px 8px}#fdlg h2{margin:0;font-size:20px}
+#fdlg .ftree{list-style:none;margin:0;padding:4px 12px;overflow:auto;max-height:420px}
+#fdlg .ftree ul{list-style:none;margin:0;padding-left:20px}
+#fdlg .frow{display:flex;align-items:center;gap:4px}
+#fdlg .tog{all:unset;cursor:pointer;width:24px;text-align:center;color:var(--muted)}
+#fdlg .fbtn{all:unset;cursor:pointer;flex:1;padding:6px 8px;border-radius:6px}
+#fdlg .fbtn:hover:not([aria-disabled=true]),#fdlg .fbtn:focus-visible{background:var(--sunk,#0001)}
+#fdlg .fbtn[aria-disabled=true]{color:var(--muted);cursor:default}
+#fdlg .fbtn[aria-selected=true],#fdlg .fbtn[aria-selected=true]:hover,#fdlg .fbtn[aria-selected=true]:focus-visible{background:var(--mag);color:#fff}
+#fdlg footer{display:flex;gap:8px;justify-content:flex-end;padding:12px 20px 16px;border-top:1px solid var(--line)}
 .pv .q>label,.pv legend{display:block;font-weight:600;margin-bottom:4px}
 .pv .q>label b,.pv legend b{color:var(--mag);margin-left:3px}
 .pv fieldset{border:1px solid var(--line);border-radius:8px;padding:12px 14px 2px;margin:0}
@@ -257,10 +272,10 @@ const KINDS={
   number:{n:'Number',g:'1.5'},integer:{n:'Whole number',g:'123'},money:{n:'Amount',g:'€'},
   date:{n:'Date',g:'31'},datetime:{n:'Date and time',g:'9:00'},boolean:{n:'Yes / no',g:'✓'+VS},
   choice:{n:'Pick one',g:'◉'+VS},multi:{n:'Pick several',g:'☑'+VS},
-  person:{n:'Person',g:'👤'+VS},people:{n:'People',g:'👥'+VS},role:{n:'Role',g:'🎭'+VS},roles:{n:'Role (several)',g:'🎭'+VS},
-  attachment:{n:'Attachment',g:'⎘'+VS},group:{n:'Section',g:'▭'+VS},table:{n:'Table',g:'▦'+VS}
+  person:{n:'Person',g:'👤'+VS},people:{n:'People',g:'👥'+VS},role:{n:'Role',g:'🎭'+VS},roles:{n:'Roles (one or more)',g:'🎭'+VS},
+  attachment:{n:'Attachment',g:'⎘'+VS},folder:{n:'Folder',g:'📁'+VS},group:{n:'Section',g:'▭'+VS},table:{n:'Table',g:'▦'+VS}
 };
-const GROUPS=[['Text',['text','textarea','email','phone','url']],['Numbers',['number','integer','money']],['Dates and choices',['date','datetime','boolean','choice','multi']],['People',['person','people','role','roles']],['Structure',['attachment','group','table']]];
+const GROUPS=[['Text',['text','textarea','email','phone','url']],['Numbers',['number','integer','money']],['Dates and choices',['date','datetime','boolean','choice','multi']],['People',['person','people','role','roles']],['Structure',['attachment','folder','group','table']]];
 const OBJT=[['file','File'],['blob','Binary object'],['text','Text'],['form','Form data']];
 const PATS=[['','Any text'],['^[0-9]*$','Digits only'],['^[A-Z0-9-]*$','Capital letters, digits and dashes'],['custom','Custom pattern']];
 /* Person fields pick users from a group or role. The designer is served by
@@ -293,6 +308,7 @@ function mk(kind,label,extra={}){
   if(kind==='money')f.currency='EUR';
   if(kind==='number')f.decimals='2';
   if(kind==='attachment')f.objTypes=['file'];
+  if(kind==='folder')f.writable=true;
   if(PK(kind))f.group=EVERYONE;if(ROLEK(kind))loadGroups();
   if(kind==='group'||kind==='table')f.children=[];
   return Object.assign(f,extra);
@@ -414,11 +430,13 @@ function fieldSchema(f){
     case 'roles':s.type='array';s.items={type:'string',format:'x-user-ref'};s.uniqueItems=true;s['x-group']=f.group;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='roles';break;
     case 'person':s.type='string';s.format='x-user-ref';s['x-group']=f.group;ui.widget='person';break;
     case 'people':s.type='array';s.items={type:'string',format:'x-user-ref'};s.uniqueItems=true;s['x-group']=f.group;put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='people';break;
+    case 'folder':s.type='string';s.format='x-node-ref';if(f.writable)s['x-need-write']=true;ui.widget='folder';break;
     case 'attachment':s.type='string';s.format='x-object-ref';s['x-object-types']=[...f.objTypes];ui.widget='attachment';break;
     case 'group':if(f.repeat){s.type='array';s.items=rowSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems))}else Object.assign(s,objSchema(f.children));ui.widget='section';break;
     case 'table':s.type='array';s.items=rowSchema(f.children);put('minItems',num(f.minItems));put('maxItems',num(f.maxItems));ui.widget='table';break;
   }
-  if(f.def!==undefined&&f.def!==''){if(f.kind==='boolean')s.default=!!f.def;else if(['integer','number','money'].includes(f.kind)){if(num(f.def)!==undefined)s.default=+f.def}else if(!['multi'].includes(f.kind)&&!PK(f.kind))s.default=f.def}
+  if(f.today&&(f.kind==='date'||f.kind==='datetime'))s['x-default']=f.kind==='date'?'today':'now';
+  else if(f.def!==undefined&&f.def!==''){if(f.kind==='boolean')s.default=!!f.def;else if(['integer','number','money'].includes(f.kind)){if(num(f.def)!==undefined)s.default=+f.def}else if(!['multi'].includes(f.kind)&&!PK(f.kind))s.default=f.def}
   if(f.placeholder)ui.placeholder=f.placeholder;
   if(Object.keys(ui).length)s['x-ui']=ui;
   return s;
@@ -433,6 +451,7 @@ function fieldFrom(key,p,req){
   const ui=p['x-ui']||{},w=ui.widget,it=p.items||{};let kind;
   if(w==='textarea'||w==='money'||w==='phone'||w==='attachment')kind=w;
   else if(p.format==='x-object-ref')kind='attachment';
+  else if(w==='folder'||p.format==='x-node-ref')kind='folder';
   else if(w==='role'||w==='roles')kind=w;
   else if(w==='person'||p.format==='x-user-ref')kind='person';
   else if(w==='people'||(p.type==='array'&&it.format==='x-user-ref'))kind='people';
@@ -453,6 +472,8 @@ function fieldFrom(key,p,req){
   if(kind==='number')f.decimals=p.multipleOf?String(Math.max(0,Math.round(-Math.log10(p.multipleOf)))):'';
   if(kind==='money')f.currency=ui.currency||'EUR';
   if(kind==='attachment')f.objTypes=p['x-object-types']||['file'];
+  if(kind==='folder')f.writable=!!p['x-need-write'];
+  if((kind==='date'||kind==='datetime')&&(p['x-default']==='today'||p['x-default']==='now'))f.today=true;
   if(PK(kind))f.group=p['x-group']||EVERYONE;
   if(ROLEK(kind))loadGroups();
   if(kind==='group'){f.repeat=p.type==='array';f.children=fieldsFrom(f.repeat?it:p)}
@@ -474,8 +495,9 @@ function mock(f){
     case 'choice':return f.widget==='radio'?`<div class="pills">${f.options.map(o=>`<span>○ ${esc(o.l)}</span>`).join('')}</div>`:`<div class="mock">${ph||'Choose…'} ▾</div>`;
     case 'multi':return`<div class="pills">${f.options.map(o=>`<span>☐${VS} ${esc(o.l)}</span>`).join('')}</div>`;
     case 'money':return`<div class="mock">${ph||'0.00'} ${esc(f.currency)}</div>`;
-    case 'date':return`<div class="mock">${ph||'yyyy-mm-dd'}</div>`;
-    case 'datetime':return`<div class="mock">${ph||'yyyy-mm-dd hh:mm'}</div>`;
+    case 'date':return`<div class="mock">${f.today?'Today':ph||'yyyy-mm-dd'}</div>`;
+    case 'datetime':return`<div class="mock">${f.today?'Now':ph||'yyyy-mm-dd hh:mm'}</div>`;
+    case 'folder':return`<div class="mock">📁${VS} ${ph||'Choose a folder…'}</div>`;
     case 'person':loadGroups();return`<div class="mock">👤${VS} Choose one person from ${esc(groupName(f.group)||'…')} ▾</div>`;
     case 'people':loadGroups();return`<div class="mock">👥${VS} Choose people from ${esc(groupName(f.group)||'…')}</div>`;
     case 'role':case 'roles':loadGroups();return`<div class="mock">🎭${VS} ${f.kind==='role'?'Choose one person':'Choose people'} from ${esc(groupName(f.group)||'…')}: they get the role “${esc(f.key)}”</div>`;
@@ -543,6 +565,7 @@ function renderSpec(){
   if(k==='table')h+=`<div class="sec"><h3>Rows</h3><div class="row2">${nump('minItems','At least',f.minItems)}${nump('maxItems','At most',f.maxItems)}</div></div>`;
   if(k==='attachment')h+=`<div class="sec"><h3>What can be attached</h3>${OBJT.map(([t,l])=>`<label class="chk"><input type="checkbox" id="pp_ot_${t}" data-objt="${t}" ${f.objTypes.includes(t)?'checked':''}><span>${l}</span></label>`).join('')}<p class="help">The form stores a reference to an object already in the system.</p></div>`;
   if(k==='boolean')h+=`<div class="sec"><h3>Starting value</h3>${chk('def','Ticked when the form opens',f.def)}</div>`;
+  if(k==='folder')h+=`<div class="sec"><h3>Which folders</h3>${chk('writable','Only folders the person may add to',f.writable)}<p class="help">The person picks a folder from the trees they may see. The form stores the folder's id, so it stays right when the folder is renamed or moved. Tick this when something is to be saved into the folder.</p></div>`;
   if(ROLEK(k)){loadGroups();const m=roleByKey(f.key),rs=ROLES();
     h+=`<div class="sec"><h3>Role</h3>${inp('key','Role name (the field key)',f.key,'spellcheck="false" autocapitalize="off"')}<p class="help">The people chosen here have the role <b>${esc(f.key)}</b> on the filled form. ${m?`It is the role <b>${esc(m.name)}</b>: access policy entries for it give their rights to these people, on this object.`:'No role has this name yet. An administrator should add it in the People tree, under Roles, so access policies can name it.'}</p>${rs.length?selp('pickrole','Or use an existing role',m?.id||'',[['',m?'':'Choose…'],...rs.map(x=>[x.id,`${x.name} (${x.role_key})`])]):''}</div>`}
   if(PK(k)){
@@ -552,9 +575,9 @@ function renderSpec(){
     if(MANY(k))h+=`<div class="row2">${nump('minItems','Pick at least',f.minItems)}${nump('maxItems','Pick at most',f.maxItems)}</div>`;
     h+='</div>';
   }
-  else if(!['group','table','multi','attachment'].includes(k)){
-    const t={date:'date',datetime:'datetime-local'}[k]||'text';
-    h+=`<div class="sec"><h3>Starting value</h3>`+(k==='choice'?selp('def','Pre-selected option',f.def||'',[['','None'],...f.options.map(o=>[o.v,o.l])]):inp('def','Value when the form opens',f.def,`type="${t}"`))+'</div>';
+  else if(!['group','table','multi','attachment','folder'].includes(k)){
+    const t={date:'date',datetime:'datetime-local'}[k]||'text',dt=k==='date'||k==='datetime';
+    h+=`<div class="sec"><h3>Starting value</h3>`+(dt?chk('today',k==='date'?'Today':'Now: the date and time the form is opened',f.today):'')+(dt&&f.today?`<p class="help">Filled in when someone starts filling the form; they can still change it.</p>`:k==='choice'?selp('def','Pre-selected option',f.def||'',[['','None'],...f.options.map(o=>[o.v,o.l])]):inp('def',dt?'Or a fixed value':'Value when the form opens',f.def,`type="${t}"`))+'</div>';
   }
   if(!ROLEK(k))h+=`<details><summary>Developer details</summary>${inp('key','Key (property name)',f.key,'spellcheck="false" autocapitalize="off"')}<p class="help">Used in the saved data and in Starlark scripts. Follows the label until you change it here.</p></details>`;
   h+=`<div class="warns" id="warns">${problems(f).map(p=>`<div>${esc(p)}</div>`).join('')}</div>`;
@@ -620,7 +643,7 @@ spec.addEventListener('input',e=>{
   if(p==='kind'){if(el.value==='table'&&f.children.some(c=>c.children)){toast('Move the inner sections or tables out first: a table can only hold simple fields.');el.value=k0(f);return}commit();const n=mk(el.value,f.label);for(const k of ['id','label','key','help','required','placeholder','children','minItems','maxItems','group'])if(f[k]!==undefined)n[k]=f[k];if(f.kind==='table'&&n.kind==='group')n.repeat=true;if(f.options&&n.options)n.options=f.options;r.list[r.list.indexOf(f)]=n;after(true);return}
   if(p==='preset'){commit();if(el.value==='custom'){f._custom=true}else{f._custom=false;f.pattern=el.value}renderSpec();after(false);return}
   if(p==='pickrole'){const k=roleKey(el.value);if(!k)return;commit();f.key=uniqueKey(k,r.list,f);f.keyLocked=true;renderSpec();after(true);return}
-  if(p==='widget'||p==='decimals'||p==='required'||p==='repeat'||p==='hidden'||p==='track'){commit();f[p]=el.type==='checkbox'?el.checked:el.value;after(true);return}
+  if(p==='widget'||p==='decimals'||p==='required'||p==='repeat'||p==='hidden'||p==='track'||p==='today'||p==='writable'){commit();f[p]=el.type==='checkbox'?el.checked:el.value;after(true);return}
   commit(p+sel);
   if(el.type==='checkbox')f[p]=el.checked;
   else if(p==='key'){f.key=el.value;f.keyLocked=true}
@@ -662,7 +685,11 @@ function setAt(o,p,v){const ks=p.split('/');let a=o;for(let i=0;i<ks.length-1;i+
    server matches it with its stored version even when rows are removed or
    moved. */
 const rowId=()=>crypto.randomUUID?crypto.randomUUID():'r'+Date.now().toString(36)+Math.random().toString(36).slice(2);
-function seed(fields,o){for(const f of fields){if(f.kind==='group'&&!f.repeat){o[f.key]=seed(f.children,{})}else if(f.kind==='table'||f.kind==='group'){o[f.key]=Array.from({length:Math.max(1,num(f.minItems)||0)},()=>seed(f.children,{_id:rowId()}))}else if(f.kind==='boolean')o[f.key]=!!f.def;else if(f.def!==undefined&&f.def!==''&&f.kind!=='multi')o[f.key]=['integer','number','money'].includes(f.kind)?+f.def:f.def}return o}
+/* Today and now, for date fields that start with them; only while filling
+   in, never when someone only looks at a form. */
+const pad2=n=>String(n).padStart(2,'0');
+function todayValue(kind){const d=new Date(),day=`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;return kind==='date'?day:tz(`${day}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`)}
+function seed(fields,o){for(const f of fields){if(f.today&&(f.kind==='date'||f.kind==='datetime')){if(!DATA||EDIT)o[f.key]=todayValue(f.kind);continue}if(f.kind==='group'&&!f.repeat){o[f.key]=seed(f.children,{})}else if(f.kind==='table'||f.kind==='group'){o[f.key]=Array.from({length:Math.max(1,num(f.minItems)||0)},()=>seed(f.children,{_id:rowId()}))}else if(f.kind==='boolean')o[f.key]=!!f.def;else if(f.def!==undefined&&f.def!==''&&f.kind!=='multi')o[f.key]=['integer','number','money'].includes(f.kind)?+f.def:f.def}return o}
 const pid=p=>'pv_'+p.replace(/\W/g,'_');
 const tz=v=>{const d=new Date(v);if(!v||isNaN(d))return v;const o=-d.getTimezoneOffset(),a=Math.abs(o);return v+(v.length===16?':00':'')+(o<0?'-':'+')+String(a/60|0).padStart(2,'0')+':'+String(a%60).padStart(2,'0')};
 /* A field at path p, or nothing while it is hidden: its KEY_visible, next to
@@ -694,6 +721,7 @@ function q0(f,p){
       if(!u.length)return`<div class="q">${lab}${hp}<p class="help">Nobody is in ${esc(groupName(f.group)||'this group')} yet.</p>${err}</div>`;
       if(!MANY(f.kind))return`<div class="q">${lab}${hp}<select ${at}><option value="">${esc(f.placeholder||'Choose a person…')}</option>${u.map(x=>`<option value="${x.id}" ${v===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>${err}</div>`;
       return`<fieldset class="q" style="border:0;padding:0"><legend style="font:600 16px 'Red Hat Text',sans-serif;padding:0">${esc(f.label)}${req}</legend>${hp}<div class="opts">${u.map((x,i)=>`<label><input type="checkbox" id="${id}_${i}" data-p="${esc(p)}" data-k="multi" value="${x.id}" ${(v||[]).includes(x.id)?'checked':''}>${esc(x.name)}</label>`).join('')}</div>${err}</fieldset>`}
+    case 'folder':return`<div class="q"><label id="${id}_l">${esc(f.label)}${req}</label>${hp}<div class="fpick"><span class="fpath" id="${id}">${v?esc(folderPath(v)):`<i>${esc(f.placeholder||'No folder chosen')}</i>`}</span><button type="button" class="btn" data-act="pickfolder" data-p="${esc(p)}" aria-describedby="${id}_l">Choose…</button>${v&&!f.required?`<button type="button" class="btn" data-act="clearfolder" data-p="${esc(p)}">Clear</button>`:''}</div>${err}</div>`;
     case 'attachment':{const ok=SAMPLE_OBJ.filter(o=>f.objTypes.includes(o.t));return`<div class="q">${lab}${hp}<select ${at}><option value="">Nothing attached</option>${ok.map(o=>`<option value="${o.id}" ${v===o.id?'selected':''}>${esc(o.name)}</option>`).join('')}</select>${err}</div>`}
     case 'money':return`<div class="q">${lab}${hp}<div class="unit"><input ${at}${ph} inputmode="decimal" value="${esc(v)}"><span>${esc(f.currency)}</span></div>${err}</div>`;
     case 'integer':case 'number':return`<div class="q">${lab}${hp}<input ${at}${ph} inputmode="${f.kind==='integer'?'numeric':'decimal'}" value="${esc(v)}">${err}</div>`;
@@ -760,6 +788,8 @@ pv.addEventListener('input',e=>{
   setAt(pvData,p,v);showData();if(pvChecked)runCheck();
 });
 pv.addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(!a)return;const p=a.dataset.p;
+  if(a.dataset.act==='pickfolder'){const f=fieldByPath(p);pickFolder(getAt(pvData,p),!!f?.writable).then(id=>{if(id===undefined)return;setAt(pvData,p,id);renderTry(true);if(pvChecked)runCheck()});return}
+  if(a.dataset.act==='clearfolder'){setAt(pvData,p,undefined);renderTry(true);if(pvChecked)runCheck();return}
   if(a.dataset.act==='addrow'){const f=fieldByPath(p);const arr=getAt(pvData,p)||[];arr.push(seed(f.children,{_id:rowId()}));setAt(pvData,p,arr);renderTry(true)}
   if(a.dataset.act==='delrow'){getAt(pvData,p).splice(+a.dataset.i,1);renderTry(true)}
   if(a.dataset.act==='reset')renderTry(false);
@@ -769,8 +799,46 @@ pv.addEventListener('submit',async e=>{e.preventDefault();pvChecked=true;const n
   if(DATA&&EDIT){const st=$('#pvstatus');try{await oapi('PUT',`/objects/${DATA}/content`,pvData);await reloadData();const s2=$('#pvstatus');s2.className='status okk';s2.textContent='Saved.'}catch(x){st.className='status no';st.textContent='Not saved: '+x.message}}});
 function fieldByPath(p){let list=model.fields,f=null;for(const k of p.split('/')){if(/^\d+$/.test(k))continue;f=list.find(x=>x.key===k);list=f?.children||[]}return f}
 
+/* ---------- folder fields ---------- */
+/* A folder field stores a folder id; the form shows its path. Paths are
+   asked from the server once per folder. */
+const FPATHS=new Map();
+function folderPath(id){
+  if(FPATHS.has(id))return FPATHS.get(id)??'…';
+  FPATHS.set(id,null);
+  papi('/nodes/'+id).then(n=>FPATHS.set(id,n.path.map(c=>c.name).join(' / ')),()=>FPATHS.set(id,'(a folder you cannot see)')).finally(()=>{if(tab==='try'||DATA)renderTry(true)});
+  return'…';
+}
+/* The folder picker: the trees, folders opened on demand. Resolves to the
+   chosen id, or undefined when cancelled. */
+function pickFolder(current,writable){
+  return new Promise(done=>{
+    const d=document.createElement('dialog');d.id='fdlg';d.setAttribute('aria-labelledby','fdlgh');
+    d.innerHTML=`<header><h2 id="fdlgh">Choose a folder</h2><p class="help" style="margin:4px 0 0">${writable?'Folders you may add to can be chosen.':'Any folder you may see can be chosen.'}</p></header><ul class="ftree" role="tree" aria-labelledby="fdlgh"><li class="help">Loading…</li></ul><footer><button class="btn" data-x="cancel" type="button">Cancel</button><button class="btn pri" data-x="ok" type="button" disabled>Choose</button></footer>`;
+    document.body.append(d);
+    let chosen=current||null;const ok=d.querySelector('[data-x=ok]');ok.disabled=!chosen;
+    const row=(id,name,rights,kids)=>{const can=!writable||rights.includes('write');return`<li role="treeitem" aria-expanded="false" data-id="${id}"><div class="frow"><button class="tog" type="button" data-tog="${id}" aria-label="Open ${esc(name)}" ${kids?'':'style="visibility:hidden"'}>▸</button><button type="button" class="fbtn" data-pick="${id}" data-name="${esc(name)}" aria-selected="${id===chosen}" ${can?'':'aria-disabled="true" title="You may not add to this folder"'}>📁${VS} ${esc(name)}</button></div></li>`};
+    const finish=v=>{d.close();d.remove();done(v)};
+    d.addEventListener('cancel',e=>{e.preventDefault();finish(undefined)});
+    d.addEventListener('click',async e=>{
+      const x=e.target.closest('[data-x],[data-tog],[data-pick]');if(!x)return;
+      if(x.dataset.x==='cancel')return finish(undefined);
+      if(x.dataset.x==='ok')return finish(chosen);
+      if(x.dataset.pick){if(x.getAttribute('aria-disabled')==='true')return;chosen=x.dataset.pick;for(const b of d.querySelectorAll('[data-pick]'))b.setAttribute('aria-selected',String(b===x));ok.disabled=false;return}
+      const li=x.closest('li');const open=li.getAttribute('aria-expanded')==='true';
+      if(open){li.querySelector('ul')?.remove();li.setAttribute('aria-expanded','false');x.textContent='▸';return}
+      li.setAttribute('aria-expanded','true');x.textContent='▾';
+      try{const kids=await papi(`/nodes/${x.dataset.tog}/children`);li.insertAdjacentHTML('beforeend',`<ul role="group">${kids.map(n=>row(n.id,n.name,n.rights||[],n.child_count>0)).join('')||'<li class="help">No folders inside</li>'}</ul>`)}
+      catch(er){li.insertAdjacentHTML('beforeend',`<ul><li class="err">${esc(er.message)}</li></ul>`)}
+    });
+    d.addEventListener('dblclick',e=>{const b=e.target.closest('[data-pick]');if(b&&b.getAttribute('aria-disabled')!=='true'){chosen=b.dataset.pick;finish(chosen)}});
+    d.showModal();
+    papi('/trees').then(ts=>{d.querySelector('.ftree').innerHTML=ts.map(t=>row(t.root_id,t.name,t.rights||[],true)).join('')||'<li class="help">There are no trees you may see.</li>'},er=>{d.querySelector('.ftree').innerHTML=`<li class="err">${esc(er.message)}</li>`});
+  });
+}
+
 /* ---------- json ---------- */
-const MAP=[['Person','string, format "x-user-ref", x-group: the group or role id'],['People','array of x-user-ref strings, uniqueItems, x-group'],['Short text','"type": "string"'],['Long text','string + x-ui.widget textarea'],['Number, Whole number','"number" / "integer", minimum, maximum'],['Amount','number, multipleOf 0.01, x-ui.currency'],['Date, Date and time','format "date" / "date-time"'],['Pick one','string with oneOf [{const, title}]'],['Pick several','array, uniqueItems, items.oneOf'],['Attachment','string, format "x-object-ref"'],['Section','nested "object"'],['Repeating section','array of objects, minItems, maxItems'],['Table','array of objects']];
+const MAP=[['Person','string, format "x-user-ref", x-group: the group or role id'],['People','array of x-user-ref strings, uniqueItems, x-group'],['Short text','"type": "string"'],['Long text','string + x-ui.widget textarea'],['Number, Whole number','"number" / "integer", minimum, maximum'],['Amount','number, multipleOf 0.01, x-ui.currency'],['Date, Date and time','format "date" / "date-time"'],['Pick one','string with oneOf [{const, title}]'],['Pick several','array, uniqueItems, items.oneOf'],['Attachment','string, format "x-object-ref"'],['Folder','string, format "x-node-ref": a folder id; x-need-write: only folders one may add to'],['Today / now','date or date-time with "x-default": "today" / "now"'],['Section','nested "object"'],['Repeating section','array of objects, minItems, maxItems'],['Table','array of objects']];
 function renderJson(){$('#schema').innerHTML=hl(JSON.stringify(toSchema(),null,2));$('#map').innerHTML=MAP.map(([a,b])=>`<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join('')}
 $('#copy').addEventListener('click',async e=>{try{await navigator.clipboard.writeText(JSON.stringify(toSchema(),null,2));e.target.textContent='Copied'}catch(x){e.target.textContent='Select the text to copy'}setTimeout(()=>e.target.textContent='Copy JSON',1800)});
 $('#impgo').addEventListener('click',()=>{const er=$('#imperr');try{const s=JSON.parse($('#imptext').value);if(!s||typeof s!=='object'||!s.properties)throw new Error('This has no "properties", so there are no fields to load.');commit();model={title:s.title||'Imported form',description:s.description||'',fields:fieldsFrom(s)};sel=null;er.textContent='';setTab('design');toast('Schema loaded.',true)}catch(x){er.textContent=x instanceof SyntaxError?'This is not valid JSON: '+x.message:x.message}});

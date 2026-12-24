@@ -417,7 +417,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         Content::Form(json!({
             "title": "Business travel",
             "description": "Before a business trip the traveller asks for approval: where to, from and until when, why, and the estimated cost in EUR (travel, hotel, other).\n\nTheir manager (someone in Managers) approves it or sends it back with a reason. Trips over 2,000 EUR also need Finance, and that cannot be the same person who approved first.\n\nAfter the trip the traveller attaches the receipts and closes it.",
-            "folder": "Company/Workflows",
+            "folder": workflows.to_string(),
             "status": "new"
         })),
     )
@@ -534,7 +534,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
             sample_form(
                 "Expense claim",
                 &[
-                    "employee:Employee:text",
+                    "employee:Employee:person",
                     "*amount:Amount:money",
                     "category:Category:Travel|Meals|Lodging|Supplies|Other",
                     "*description:What for:textarea",
@@ -575,7 +575,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
             sample_form(
                 "Leave",
                 &[
-                    "employee:Employee:text",
+                    "employee:Employee:person",
                     "kind:Kind of leave:Annual|Sick|Unpaid|Parental",
                     "*first_day:First day:date",
                     "*last_day:Last day:date",
@@ -1557,6 +1557,11 @@ fn sample_form(title: &str, fields: &[&str]) -> serde_json::Value {
             "date" => json!({ "title": label, "type": "string", "format": "date" }),
             "email" => json!({ "title": label, "type": "string", "format": "email" }),
             "yes" => json!({ "title": label, "type": "boolean" }),
+            // Anyone: a person of the group Everyone.
+            "person" => json!({
+                "title": label, "type": "string", "format": "x-user-ref",
+                "x-group": EVERYONE.to_string(), "x-ui": { "widget": "person" }
+            }),
             choices => {
                 json!({ "title": label, "type": "string", "enum": choices.split('|').collect::<Vec<_>>() })
             }

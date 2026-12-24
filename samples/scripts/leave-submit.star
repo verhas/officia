@@ -50,5 +50,5 @@ def result(run, input):
     form["days"] = days
     form["days_visible"] = True
     if not form.get("employee"):
-        form["employee"] = run.user.name
+        form["employee"] = run.user.id
     return "ok"

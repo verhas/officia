@@ -317,7 +317,7 @@ object.
 - **Form roles.** Any other role has a key, its name in lower case with other
   characters turned into `_` (Approver → `approver`). A filled form whose
   field with that key names a user (a *Role* field in the designer) or a list
-  of users (*Role (several)*) gives them the role on that object. A form
+  of users (*Roles (one or more)*) gives them the role on that object. A form
   cannot have a field keyed `owner`.
   In the designer the form names the role: a Role field's key is the role
   name, editable like any key, and the designer says whether a role with that

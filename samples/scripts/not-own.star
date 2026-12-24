@@ -11,7 +11,7 @@ def _who(signature):
     return signature.split("/")[-1]
 
 def offered(run):
-    me = run.user.name
     started_by = _who(run.history[0].by)
+    # The employee is a Person field: it holds the user's id.
     employee = run.form.get("employee") if run.form else None
-    return me != started_by and me != employee
+    return run.user.name != started_by and run.user.id != employee

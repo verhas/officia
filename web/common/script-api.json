@@ -17,10 +17,11 @@
     "form": {"type": "dict | None", "doc": "The main form's data. result() may change it (it needs write on the form; fields must exist in its schema). None when the user may not read it."},
     "history": {"type": "list", "doc": "The steps taken, oldest first. Each has step, at, by, from_state, action, result, to_state, input and automatic."},
     "attachments": {"type": "list", "doc": "The attached objects the user may read. Each has id, name, type and data."},
-    "user": {"type": "struct", "doc": "Who acts: user.name and user.groups."},
+    "user": {"type": "struct", "doc": "Who acts: user.id, user.name and user.groups."},
     "config": {"type": "dict", "doc": "Settings for scripts, by key, as administrators set them on the settings page, such as run.config[\"calendar.holidays\"]: a list of {\"date\": \"YYYY-MM-DD\", \"name\": …}."}
   },
   "user": {
+    "id": {"type": "string", "doc": "The acting user's id, as Person and People fields store users."},
     "name": {"type": "string", "doc": "The acting user's name; \"login/user\" style names appear only in history.by."},
     "groups": {"type": "list", "doc": "The groups and roles the user is in, nested ones included, sorted by name."}
   },
