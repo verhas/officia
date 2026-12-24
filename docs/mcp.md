@@ -66,11 +66,12 @@ start common work: `build_from_brief`, `what_happened` and `debug_workflow`.
 
 ## AI briefs
 
-An **AI brief** is a filled form of the form definition *AI brief*: what to
-make (a workflow, a form, a script), its name, a description in the user's
-words, and where to put it. The agent reads it, writes its questions into it
-when something essential is unclear, makes what it asks, and writes back what
-it made. The guide `briefs` has the steps and the form's schema, so an agent
+An **AI brief** is a filled form of the form definition *AI brief*: a name, a
+description in the user's words, and where to put it. The user describes a
+workflow as people live it; the agent designs the parts — the main form, the
+action forms, the scripts, the policies of the states — and puts them with the
+workflow in one folder named after it. It writes its design and its questions
+into the brief, makes it, and writes back what it made. The guide `briefs` has the steps and the form's schema, so an agent
 can also make the form where it does not exist yet. The sample data has it in
 *Company / Forms* and a brief in *Company / AI briefs*.
 

@@ -415,7 +415,6 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         "form-data",
         "Business travel request",
         Content::Form(json!({
-            "what": "workflow",
             "title": "Business travel",
             "description": "Before a business trip the traveller asks for approval: where to, from and until when, why, and the estimated cost in EUR (travel, hotel, other).\n\nTheir manager (someone in Managers) approves it or sends it back with a reason. Trips over 2,000 EUR also need Finance, and that cannot be the same person who approved first.\n\nAfter the trip the traveller attaches the receipts and closes it.",
             "folder": "Company/Workflows",

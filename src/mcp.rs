@@ -1069,6 +1069,36 @@ the four-eyes pattern, `run.config`.
 5. To change it later, `PUT /api/objects/{id}/content` with the new draft, check,
    and publish the next version (`GET /api/objects/{id}/workflow` suggests it).
 
+## A whole workflow from a description
+
+A user describes a workflow as people live it; the parts are yours to
+design:
+
+1. **The people.** Who starts it, who decides at each step. Find the groups
+   and roles (`GET /api/principals`); use existing ones, and ask before making
+   new ones.
+2. **The states and actions.** Each step someone takes is an action; each
+   point where the run waits for someone is a state; the end states are where
+   it is finished. Use the custom actions that exist (`GET /api/actions`, such
+   as `approve`) as the rights actions need.
+3. **The main form.** Everything the run is about: the fields the starter fills
+   in, and fields later steps or scripts write.
+4. **The action forms.** What a step asks for only then, such as a reason for
+   sending something back.
+5. **The scripts.** Every rule the description states — amounts, four eyes,
+   counting days, who may not decide on their own request — is a script:
+   `offered(run)` for whether an action is offered, `result(run, input)` for
+   where it leads. Rules no script enforces are only hopes.
+6. **The policies of the states.** Who may read, write and act on the run in
+   each state, so that only the right people can take each step.
+7. **One folder.** Make a folder named after the workflow, inside the
+   brief's folder, and put the workflow and everything made for it there: the
+   forms, the action forms, the scripts, the policies. It is then one unit to
+   find, export and change.
+
+Then make the parts in this order: policies, forms, action forms, scripts
+(checked), the workflow (checked), and publish after the user agrees.
+
 ## Look at an example first
 
 Existing workflows show the shape best: `find` with type `workflow-definition`,
@@ -1084,18 +1114,23 @@ because a policy did not let you.
 const BRIEFS: &str = r#"# AI briefs
 
 An **AI brief** is a filled form in which a user describes, in their own
-words, what they want made: a workflow, a form, a script, or something else.
-The form definition is called "AI brief". The agent reads the brief, makes
-what it asks for, and writes back into it.
+words, what they want: usually a workflow, described as people experience
+it — who starts it, what they fill in, who decides, what happens then. The
+user does not say which forms, scripts or policies it needs: **the agent
+designs those**. A brief is one whole: the workflow with its main form, its
+action forms, its scripts and the policies of its states. A brief may also ask
+for a single form or script; the description says so. The form definition is
+called "AI brief". The agent reads the brief, makes what it asks for, and
+writes back into it.
 
 The fields:
 
-- `what`: workflow, form, script, or other.
-- `title`: the name of what is to be made.
+- `title`: the name of what is to be made, such as "Business travel".
 - `description`: what it is for, who takes part, what happens in which order,
   which rules apply. Plain language.
 - `folder`: where to put it, as a path such as `Company/Workflows`; empty: next
-  to the brief.
+  to the brief. A workflow gets a folder of its own there, named after it,
+  holding the workflow and everything made for it.
 - `status`: `new`, `in-progress`, `questions`, `done`.
 - `questions`: what the agent needs to know before it can go on.
 - `answers`: the user's answers to them.
@@ -1109,8 +1144,13 @@ Working on a brief:
 3. If something essential is unclear (who approves, which amounts), write the
    questions into `questions`, set `status` to `questions`, tell the user, and
    stop. When `answers` is filled, go on.
-4. Make what it asks, as the guide `making` says.
-5. Write `result` and set `status` to `done`.
+4. Design it, as the guide `making` says under *A whole workflow from a
+   description*, and write the design into `result` first: the states, the
+   actions and who may do them, the fields of each form, what each script
+   decides. If the design rests on a guess, say so in `questions`.
+5. Make it, check it, and publish only after the user agrees.
+6. Write into `result` what was made, with paths and ids, and what is left
+   for people to do; set `status` to `done`.
 
 If there is no "AI brief" form yet (`find` with type `form-definition`), an
 administrator can have one made: create a form definition named "AI brief"
@@ -1123,17 +1163,12 @@ pub fn brief_form() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "AI brief",
-        "description": "Describe what an AI agent should make for you. It reads this, asks here if something is unclear, and writes here what it made.",
+        "description": "Describe in your own words what an AI agent should make for you, usually a workflow: who starts it, what they fill in, who decides, what happens then. The agent decides which forms, scripts and policies it needs, asks here if something is unclear, and writes here what it made.",
         "type": "object",
         "properties": {
-            "what": { "title": "What to make", "type": "string", "oneOf": [
-                { "const": "workflow", "title": "A workflow" },
-                { "const": "form", "title": "A form" },
-                { "const": "script", "title": "A script" },
-                { "const": "other", "title": "Something else" }
-            ] },
             "title": { "title": "Name", "type": "string", "maxLength": 200 },
-            "description": area("Description"),
+            "description": { "title": "Description", "type": "string", "x-ui": { "widget": "textarea",
+                "placeholder": "Who starts it, what they fill in, who decides, what happens then, which rules apply." } },
             "folder": { "title": "Where to put it", "type": "string", "x-ui": { "placeholder": "Company/Workflows" } },
             "status": { "title": "Status", "type": "string", "default": "new", "oneOf": [
                 { "const": "new", "title": "New" },
@@ -1145,8 +1180,8 @@ pub fn brief_form() -> Value {
             "answers": area("Your answers"),
             "result": area("What was made")
         },
-        "required": ["what", "title", "description"],
-        "x-order": ["what", "title", "description", "folder", "status", "questions", "answers", "result"],
+        "required": ["title", "description"],
+        "x-order": ["title", "description", "folder", "status", "questions", "answers", "result"],
         "additionalProperties": false
     })
 }
