@@ -24,10 +24,15 @@ mod workflow;
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderValue, StatusCode, header},
+    routing::get,
+};
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
-use tower_http::{services::ServeDir, trace::TraceLayer};
+use tower_http::{services::ServeDir, set_header::SetResponseHeader, trace::TraceLayer};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Clone)]
@@ -104,7 +109,14 @@ async fn main() -> anyhow::Result<()> {
             )),
     );
     let app = app
-        .fallback_service(ServeDir::new(&cfg.web_dir))
+        // The pages and their shared scripts change together: browsers ask
+        // each time whether a file changed (a cheap 304 when not), so a page
+        // never runs with an old copy of a script it needs.
+        .fallback_service(SetResponseHeader::overriding(
+            ServeDir::new(&cfg.web_dir),
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

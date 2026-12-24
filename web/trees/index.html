@@ -592,7 +592,7 @@ async function freshInbox(){
   const before=JSON.stringify(S.inbox||[]);await loadInbox();
   if(S.view==='inbox'&&JSON.stringify(S.inbox)!==before)render();
 }
-officiaUi.then(u=>setInterval(freshInbox,(u.inbox_refresh_seconds||20)*1000));
+(window.officiaUi||Promise.resolve({})).then(u=>setInterval(freshInbox,(u.inbox_refresh_seconds||20)*1000));
 window.addEventListener('focus',freshInbox);
 document.addEventListener('visibilitychange',freshInbox);
 async function showInbox(){
