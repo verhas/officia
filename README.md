@@ -213,8 +213,8 @@ the right.
 | Manage a group's members | Open the group (double-click), or *Edit members* |
 | Add, rename or remove custom actions | *Actions* at the top |
 | Add | *New folder*, *New item*, *Upload*, or drop files from the desktop |
-| Get the toolbar's actions at hand | Right-click an item, or empty space for the folder; Shift+F10 or the menu key from the keyboard |
-| Put back what was deleted | *Trash*, under the Inbox: *Put back*, *Move to folder…*, or drag onto a folder |
+| Get the actions at hand | Right-click: an item or empty space in a folder gives the toolbar's actions, a folder in the forest opens it and gives them too; an inbox or Trash entry, the details panel, a dialog or a bar gives its own buttons. Shift+F10 or the menu key does the same from the keyboard; Shift+right-click gives the browser's menu |
+| Put back what was deleted | *Trash*, at the bottom of the forest: *Put back*, *Move to folder…*, or drag onto a folder |
 
 The details panel lists every place the selected item appears, in all trees,
 its access policies and what you may do with it. Buttons for actions you may
@@ -425,6 +425,7 @@ web/                      static web client, served as is
 web/form-designer/        form schema designer
 web/trees/                tree browser
 web/login/, web/account/  logging in; one's password and two-factor setup
+web/common/               shared by the pages: login redirect, right-click menus, the editor bundle
 docs/                     design documents; docs/scripts.md on writing workflow scripts
 samples/scripts/          the scripts of the sample workflows
 tools/codemirror/         builds web/common/codemirror.js (`just codemirror`; needs Node)

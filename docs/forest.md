@@ -641,7 +641,7 @@ there, in the same transaction, every object that has no leaf left.
   keeps its own. Placing an object anywhere, by any means, takes it out of
   the Trash (trigger `leaves_leave_trash`).
 
-On the tree page the Trash is under the Inbox: *Put back* returns an object to
+On the tree page the Trash is at the bottom of the forest: *Put back* returns an object to
 its folder, *Move to folder…* or a drag onto a folder puts it elsewhere. The
 Trash cannot be emptied yet; deleting objects for good is to come.
 
