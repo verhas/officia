@@ -408,7 +408,7 @@ pub static SETTINGS: &[Setting] = &[
         "AI agents (MCP)",
         "What AI agents connected over MCP may do, at most, for anyone: nothing, only read what \
          their user may read, or also change it as their user may. Each user can narrow it for \
-         their own agents. The MCP server is not built yet; it will follow this.",
+         their own agents.",
         Kind::Choice(ACCESS),
         "\"off\"",
     ),
@@ -416,7 +416,7 @@ pub static SETTINGS: &[Setting] = &[
         MCP_IDLE_DAYS,
         "Agent login unused",
         "An AI agent's login ends when it has not been used for this long; its user then \
-         approves it again. For the MCP server to come.",
+         approves it again.",
         whole(1, 365, "days"),
         "30",
     ),
@@ -432,7 +432,7 @@ pub static SETTINGS: &[Setting] = &[
         MCP_GOD,
         "Agents in god mode",
         "Whether an AI agent of an administrator may use god mode, past every access policy. \
-         For the MCP server to come.",
+        ",
         Kind::Bool,
         "false",
     ),
@@ -440,7 +440,7 @@ pub static SETTINGS: &[Setting] = &[
         MCP_ACT_AS,
         "Agents acting as another user",
         "Whether an AI agent of an administrator may act in another user's name, where people \
-         may (login.act_as). For the MCP server to come.",
+         may (login.act_as).",
         Kind::Bool,
         "false",
     ),

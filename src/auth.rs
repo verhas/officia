@@ -92,14 +92,14 @@ pub fn token(headers: &HeaderMap) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn hash_token(token: &str) -> String {
+pub fn hash_token(token: &str) -> String {
     Sha256::digest(token.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
 }
 
-fn random(n: usize) -> AppResult<Vec<u8>> {
+pub fn random(n: usize) -> AppResult<Vec<u8>> {
     let mut b = vec![0u8; n];
     getrandom::fill(&mut b).map_err(|e| AppError::Internal(anyhow!("no random source: {e}")))?;
     Ok(b)
@@ -407,7 +407,7 @@ const WITHOUT_2FA: &[&str] = &[
 pub const NEED_2FA: &str = "x-officia-need-2fa";
 
 /// Refuses a request of a user who must set up 2FA first.
-async fn missing_2fa(db: &PgPool, login: &Login, path: &str) -> AppResult<Option<Response>> {
+pub async fn missing_2fa(db: &PgPool, login: &Login, path: &str) -> AppResult<Option<Response>> {
     let rule = crate::settings::system(db, &[crate::settings::REQUIRE_2FA]).await?;
     let rule = rule[0].as_str().unwrap_or("none");
     if rule == "none" || WITHOUT_2FA.contains(&path) || has_totp(db, login.id).await? {

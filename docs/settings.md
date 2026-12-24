@@ -73,7 +73,7 @@ A wrong value is refused with 400 and says why, such as
 | `company.messages` | system | none | `[{start, end, text}]`, times in UTC: shown at the top of every page between start and end. Each user can close a message, in their browser |
 | `calendar.holidays` | system, scripts | none | Public holidays, `[{date, name}]`. The leave request does not count them as working days |
 | `calendar.week_start` | system, scripts | monday | The first day of the week, for scripts |
-| **AI agents** (for the MCP server to come) | | | |
+| **AI agents** ([mcp.md](mcp.md)) | | | |
 | `mcp.access` | system | off | What AI agents over MCP may do at most: `off`, `read` or `write` |
 | `mcp.token_idle_days` | system | 30 | An agent's login ends after this many days unused |
 | `mcp.token_longest_days` | system | 90 | An agent's login ends this many days after it was approved |
@@ -103,8 +103,7 @@ The sample data sets four public holidays of 2027.
 Values that were fixed in the code. The numbers are those of the first list.
 
 Made settings: 2, 3, 4 (`login.*`), 6 (`scripts.*`), 9, 10 (`files.*`,
-`import.*`), 11 to 13 (`keep.*`), 14 and 16 (`mcp.*`, used once the MCP
-server is built), 17 (`company.*`, with messages), 18 (`ui.time_zone`,
+`import.*`), 11 to 13 (`keep.*`), 14 and 16 (`mcp.*`), 17 (`company.*`, with messages), 18 (`ui.time_zone`,
 `ui.date_format`, `calendar.week_start`), 19 to 22 (`ui.*`).
 
 Left as they are:

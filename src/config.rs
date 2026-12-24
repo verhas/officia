@@ -14,6 +14,10 @@ pub struct Config {
     /// A linked directory and the folder it holds: `OFFICIA_LINK_DIR` and
     /// `OFFICIA_LINK_FOLDER`, such as `Company`.
     pub link: Option<(PathBuf, String)>,
+    /// Where people and agents reach the server, such as
+    /// `https://officia.example.com` (`OFFICIA_PUBLIC_URL`). Without it, the
+    /// address each request names is used.
+    pub public_url: Option<String>,
 }
 
 impl Config {
@@ -48,7 +52,12 @@ impl Config {
                 "a linked directory needs both OFFICIA_LINK_DIR and OFFICIA_LINK_FOLDER"
             ),
         };
+        let public_url = std::env::var("OFFICIA_PUBLIC_URL")
+            .ok()
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty());
         Ok(Self {
+            public_url,
             database_url,
             addr,
             web_dir,

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect an AI agent · Officia</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&display=swap">
+<style>
+/* An AI agent asks to use Officia for the logged-in user (OAuth consent).
+   The request comes from /oauth/authorize, which checked the agent and its
+   return address; the answer goes back to the agent through the browser. */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d5dae8,#26335e);--mag:light-dark(#c2185b,#ff5fa2);--err:light-dark(#b00020,#ff8a80);--ok:light-dark(#1b7f3b,#7ee2a0)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif;display:grid;place-items:center;padding:24px}
+h1{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.15;margin:0 0 12px;font-size:24px}
+main{background:var(--panel);border-radius:12px;padding:24px 28px;max-width:520px;width:100%}
+p{margin:0 0 12px}
+.hint{color:var(--muted);font-size:14px}
+.brand{color:#c9d3f0;font-weight:700;text-align:center;margin-bottom:14px;font-family:"Red Hat Display",system-ui,sans-serif}
+fieldset{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:0 0 14px}
+legend{font-weight:600;padding:0 4px}
+label{display:flex;gap:10px;align-items:flex-start;padding:6px 0;cursor:pointer}
+label input{margin-top:4px}
+label span b{display:block}
+.btn{font:inherit;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:7px;padding:8px 16px;min-height:40px;cursor:pointer;font-weight:600}
+.btn.pri{background:var(--mag);border-color:var(--mag);color:#fff}
+.btn:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.err{color:var(--err);font-weight:500}
+.ok{color:var(--ok);font-weight:600}
+code{font:500 14px ui-monospace,monospace;background:var(--sunk);border-radius:5px;padding:1px 6px}
+:focus-visible{outline:3px solid var(--mag);outline-offset:1px}
+</style>
+</head>
+<body>
+<div>
+  <div class="brand" id="brand">Officia</div>
+  <main id="box" aria-live="polite"><p class="hint">Checking the request…</p></main>
+</div>
+<script src="/common/auth.js"></script>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const q=Object.fromEntries(new URLSearchParams(location.search));
+const box=$('#box');
+async function call(method,path,body){
+  const r=await fetch(path,{method,headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
+  if(!r.ok)throw new Error(d?.error||t||r.statusText);return d;
+}
+async function answer(access){
+  for(const b of box.querySelectorAll('button'))b.disabled=true;
+  try{
+    const {redirect}=await call('POST','/api/oauth/approve',{...q,access});
+    box.innerHTML=access?`<h1>Connected</h1><p class="ok">The agent can use Officia for you now.</p><p class="hint">You can go back to it. If this tab does not close, close it yourself. Disconnect it any time on your <a href="/account/">account page</a>.</p>`
+      :`<h1>Not connected</h1><p>The agent was told that you said no.</p>`;
+    location.assign(redirect);
+  }catch(x){box.insertAdjacentHTML('beforeend',`<p class="err" role="alert">${esc(x.message)}</p>`);for(const b of box.querySelectorAll('button'))b.disabled=false}
+}
+(async()=>{
+  window.officiaUi?.then(u=>{if(u.company)$('#brand').textContent=u.company});
+  let r;
+  try{r=await call('GET','/api/oauth/request?'+new URLSearchParams(q))}
+  catch(x){box.innerHTML=`<h1>The agent cannot connect</h1><p class="err" role="alert">${esc(x.message)}</p><p class="hint">Start connecting from the agent again.</p>`;return}
+  if(r.most==='off'){
+    box.innerHTML=`<h1>AI agents are off</h1><p><b>${esc(r.client_name)}</b> asks to use Officia for you, but AI agents may not: ${r.system==='off'?'an administrator has turned them off for everyone (setting “AI agents (MCP)”).':'your own setting “My AI agents (MCP)” is off; change it in <a href="/settings/">Settings</a> and start again from the agent.'}</p>
+      <div class="row"><button class="btn" id="no">Back to the agent</button></div>`;
+    $('#no').onclick=()=>answer(null);return;
+  }
+  const opt=(v,t,d)=>`<label><input type="radio" name="acc" value="${v}"${r.suggested===v?' checked':''}><span><b>${t}</b><span class="hint">${d}</span></span></label>`;
+  box.innerHTML=`<h1>Connect ${esc(r.client_name)}?</h1>
+    <p><b>${esc(r.client_name)}</b> asks to use Officia as <b>${esc(r.user)}</b>. It will see what you may see${r.most==='write'?' and, if you let it, change what you may change':''}. Every change it makes is in the activity log with its name.</p>
+    <fieldset><legend>It may</legend>
+      ${opt('read','Read only','Find, read and explain; check scripts and workflows. It changes nothing.')}
+      ${r.most==='write'?opt('write','Read and change','Also create, edit, move and delete, start runs and do steps, publish workflows — whatever you may do.'):''}
+    </fieldset>
+    <p class="hint">Afterwards the browser goes back to <code>${esc(r.returns_to)}</code>. The agent stays connected until you disconnect it on your account page, or it is not used for a while. It never sees your password.</p>
+    <p class="hint">Not you? <a href="#" id="other">Log in as someone else</a>.</p>
+    <div class="row"><button class="btn pri" id="yes">Connect</button><button class="btn" id="no">Do not connect</button></div>`;
+  $('#yes').onclick=()=>answer(box.querySelector('input[name=acc]:checked')?.value||'read');
+  $('#no').onclick=()=>answer(null);
+  $('#other').onclick=async e=>{e.preventDefault();await fetch('/api/logout',{method:'POST'}).catch(()=>{});location.assign('/login/?next='+encodeURIComponent(location.pathname+location.search))};
+  $('#yes').focus();
+})();
+}
+</script>
+</body>
+</html>

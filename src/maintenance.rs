@@ -84,6 +84,8 @@ pub async fn run(db: &PgPool) -> AppResult<Cleared> {
             }
         }
     }
+    // Agents' codes, tokens and approvals that ran out.
+    crate::oauth::clear(db).await?;
     // Ended sessions, and wrong tries of long ago.
     sqlx::query("delete from sessions where created_at < now() - make_interval(hours => $1)")
         .bind(settings::int(db, settings::LONGEST_HOURS).await? as i32)

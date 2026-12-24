@@ -75,6 +75,8 @@ fn action(method: &Method, route: &str) -> String {
         ("PUT", "/api/users/{id}/password") => "set password",
         ("DELETE", "/api/users/{id}/totp") => "remove a user's 2FA",
         ("PUT", "/api/me/password") => "change own password",
+        ("POST", "/api/oauth/approve") => "connect an AI agent",
+        ("DELETE", "/api/me/agents/{id}") => "disconnect an AI agent",
         ("POST", "/api/me/totp") => "start setting up 2FA",
         ("POST", "/api/me/totp/confirm") => "set up 2FA",
         ("DELETE", "/api/me/totp") => "remove own 2FA",
@@ -147,6 +149,10 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
         return next.run(Request::from_parts(parts, body)).await;
     };
     let god = crate::access::god_requested(&parts.headers);
+    let agent = parts
+        .extensions
+        .get::<crate::oauth::Agent>()
+        .map(|a| a.name.clone());
     let res = next.run(Request::from_parts(parts, body)).await;
     let status = res.status();
     let res = if method == Method::POST && status.is_success() {
@@ -167,9 +173,9 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
     let act = action(&method, &route);
     tokio::spawn(async move {
         let r = sqlx::query(
-            "insert into activity_log (login_id, login_name, actor_id, actor_name, action, method, route, status, ids, god) \
+            "insert into activity_log (login_id, login_name, actor_id, actor_name, action, method, route, status, ids, god, agent) \
              values ((select id from users where username = $1), $1, \
-                     (select id from users where username = $2), $2, $3, $4, $5, $6, $7, $8)",
+                     (select id from users where username = $2), $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(&login)
         .bind(&user)
@@ -179,6 +185,7 @@ pub async fn record(State(s): State<AppState>, req: Request, next: Next) -> Resp
         .bind(i32::from(status.as_u16()))
         .bind(&ids)
         .bind(god && status.is_success())
+        .bind(&agent)
         .execute(&db)
         .await;
         if let Err(e) = r {
@@ -201,6 +208,8 @@ pub struct Entry {
     pub ids: Vec<Uuid>,
     /// Done in god mode, past every policy.
     pub god: bool,
+    /// The AI agent that did it for its user, if one did.
+    pub agent: Option<String>,
 }
 
 /// What an id in the log is, to show and to go to.
@@ -236,7 +245,7 @@ pub async fn page(
         ));
     }
     let entries: Vec<Entry> = sqlx::query_as(
-        "select id, at, login_name, actor_name, action, route, status, ids, god from activity_log \
+        "select id, at, login_name, actor_name, action, route, status, ids, god, agent from activity_log \
          where ($1::bigint is null or id < $1) \
            and ($2::text is null or actor_name = $2 or login_name = $2) \
            and ($3::uuid is null or $3 = any(ids)) \

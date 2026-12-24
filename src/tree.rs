@@ -1870,6 +1870,7 @@ mod tests {
         assert_eq!(
             names(&l.nodes, |n| &n.name),
             [
+                "AI briefs",
                 "Forms",
                 "Production",
                 "Purchases",
@@ -1878,11 +1879,12 @@ mod tests {
                 "Workflows"
             ]
         );
-        assert_eq!(l.node.child_count, 6);
+        assert_eq!(l.node.child_count, 7);
         let l = listing(&db, &mia, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
             [
+                "AI briefs",
                 "Finance",
                 "Forms",
                 "Production",
@@ -2036,8 +2038,8 @@ mod tests {
         .await;
         assert!(matches!(r, Err(AppError::Conflict(_))));
         // In the sample data everyone reads the policies, to choose from them.
-        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 17);
-        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 17);
+        assert_eq!(access::list_acls(&db, &sophie).await.unwrap().len(), 18);
+        assert_eq!(access::list_acls(&db, &admin).await.unwrap().len(), 18);
         // Only an ACL can control something.
         let company = tree_root(&db, &admin, "Company").await;
         let readme = leaves(&db, &admin, company, false).await.unwrap().remove(0);

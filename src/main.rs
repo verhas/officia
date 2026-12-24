@@ -12,6 +12,8 @@ mod exchange;
 mod groups;
 mod link;
 mod maintenance;
+mod mcp;
+mod oauth;
 mod owners;
 mod runs;
 mod script;
@@ -43,6 +45,8 @@ pub struct AppState {
     pub link: Option<Arc<link::Link>>,
     /// Development mode: plain HTTP, and administrators may act as others.
     pub dev: bool,
+    /// `OFFICIA_PUBLIC_URL`, when set.
+    pub public_url: Option<String>,
 }
 
 #[tokio::main]
@@ -91,25 +95,44 @@ async fn main() -> anyhow::Result<()> {
         db,
         link,
         dev: cfg.dev,
+        public_url: cfg.public_url.clone(),
     };
     let app = Router::new().route("/api/health", get(health));
     // The data API needs a logged-in user. Every change through it is
     // written to the activity log.
-    let app = app.merge(api::public()).merge(
-        api::router()
-            .route_layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                audit::record,
-            ))
-            .route_layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                link::after,
-            ))
-            .route_layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                auth::require,
-            )),
-    );
+    // The MCP server calls the same API as the agent's user, who is known
+    // from the bearer token instead of a session.
+    let logged = |r: Router<AppState>| {
+        r.route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            audit::record,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            link::after,
+        ))
+    };
+    let _ = mcp::API.set(logged(api::router()).with_state(state.clone()));
+    let app = app
+        .merge(oauth::public())
+        .merge(mcp::router())
+        .merge(api::public())
+        .merge(
+            api::router()
+                .merge(oauth::router())
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    audit::record,
+                ))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    link::after,
+                ))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    auth::require,
+                )),
+        );
     let app = app
         // The pages and their shared scripts change together: browsers ask
         // each time whether a file changed (a cheap 304 when not), so a page

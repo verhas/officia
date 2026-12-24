@@ -12,7 +12,9 @@ Status: early design. The server starts, sets up its database and serves the
 with its API. Users log in with a password and, once they set it up, a code
 from an authenticator app ([docs/login.md](docs/login.md)). Administrators
 and users change what the application lets them on the settings page
-([docs/settings.md](docs/settings.md)).
+([docs/settings.md](docs/settings.md)). AI agents such as Claude Code connect over MCP,
+approved by their user with OAuth, and work with that user's rights
+([docs/mcp.md](docs/mcp.md)).
 
 ## Idea
 
@@ -60,6 +62,13 @@ work copy, and `OFFICIA_LINK_FOLDER` to a folder such as `Company` or
 folder is then written to the directory; after a `git pull`, import it with
 *Import from the linked directory…* on the folder. A new database is filled
 from it at start. See [`docs/import-export.md`](docs/import-export.md).
+
+**AI agents.** As an administrator, set *AI agents (MCP)* in Settings to read
+or write; each user's own *My AI agents (MCP)* narrows it (read by default).
+Then `claude mcp add --transport http officia http://127.0.0.1:8080/mcp`;
+the first use opens the browser to approve the agent. The Account page shows
+the address. Behind a proxy, set `OFFICIA_PUBLIC_URL`. See
+[`docs/mcp.md`](docs/mcp.md).
 
 Files under `web/` are read from disk on every request, so changes to the web
 client show on a browser reload without restarting the server.
@@ -300,6 +309,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Remove an entry from your inbox; the object stays |
 | `GET /api/settings`, `PUT`, `DELETE /api/settings/{system,mine}/{key}` | Settings: see [docs/settings.md](docs/settings.md#api) |
+| `POST /mcp`; `/oauth/…`, `/.well-known/oauth-…`; `GET /api/me/agents`, `DELETE /api/me/agents/{id}` | The MCP server for AI agents, its OAuth, and one's connected agents: see [docs/mcp.md](docs/mcp.md) |
 | `GET /api/trash` | What lost its last place: what you deleted and what you own |
 | `POST /api/trash/{id}/restore` | Put it back into a folder `{node_id}`; needs write on the folder |
 | `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; the entry takes that folder's policy, the object keeps its own unless `take_policy` is true (needs change-policy on it) |
@@ -430,8 +440,9 @@ web/form-designer/        form schema designer
 web/trees/                tree browser
 web/login/, web/account/  logging in; one's password and two-factor setup
 web/settings/             settings: one's own, and the system-wide ones
+web/connect/              approving an AI agent (OAuth consent)
 web/common/               shared by the pages: login redirect, right-click menus, the editor bundle
-docs/                     design documents; docs/scripts.md on writing workflow scripts
+docs/                     design documents; docs/scripts.md on writing workflow scripts; docs/mcp.md on AI agents
 samples/scripts/          the scripts of the sample workflows
 tools/codemirror/         builds web/common/codemirror.js (`just codemirror`; needs Node)
 compose.yaml              development database

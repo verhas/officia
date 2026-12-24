@@ -391,6 +391,40 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         })),
     )
     .await?;
+    // AI briefs: people describe what an AI agent should make (docs/mcp.md).
+    let brief_form = add(
+        forms,
+        "form-definition",
+        "AI brief",
+        Content::Form(crate::mcp::brief_form()),
+    )
+    .await?;
+    let briefs_acl = acl(
+        "AI briefs",
+        vec![
+            ace(EVERYONE, &["read", "write"]),
+            ace(OWNER_ROLE, OWN),
+            ace(ADMINISTRATORS, ALL),
+        ],
+    )
+    .await?;
+    let briefs = tree::create_node(db, sys, root, "AI briefs").await?.id;
+    set(briefs, briefs_acl).await?;
+    let travel = add(
+        briefs,
+        "form-data",
+        "Business travel request",
+        Content::Form(json!({
+            "what": "workflow",
+            "title": "Business travel",
+            "description": "Before a business trip the traveller asks for approval: where to, from and until when, why, and the estimated cost in EUR (travel, hotel, other).\n\nTheir manager (someone in Managers) approves it or sends it back with a reason. Trips over 2,000 EUR also need Finance, and that cannot be the same person who approved first.\n\nAfter the trip the traveller attaches the receipts and closes it.",
+            "folder": "Company/Workflows",
+            "status": "new"
+        })),
+    )
+    .await?;
+    tree::set_form_schema(db, sys, travel.object_id, brief_form.object_id).await?;
+
     // Anyone may ask for a purchase, the Approval authority (Finance and
     // Managers) approves. The folder takes runs and their forms only, and
     // offers a run first.
