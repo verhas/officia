@@ -4056,13 +4056,15 @@ mod tests {
             &db,
             &peter,
             main(r).await,
-            json!({ "kind": "Unpaid", "first_day": "2027-04-05", "last_day": "2027-04-06" }),
+            json!({ "kind": "Unpaid", "first_day": "2027-03-29", "last_day": "2027-04-02" }),
         )
         .await
         .unwrap();
         step(&db, &peter, r, "submit", None, fmungo.user_id)
             .await
             .unwrap();
+        // Easter Monday is a public holiday in the sample settings.
+        assert_eq!(data(r).await["days"], 4);
         step(&db, &fmungo, r, "approve", None, None).await.unwrap();
         assert_eq!(state(r).await, "payroll");
         assert!(err(step(&db, &fmungo, r, "approve", None, None).await).contains("not offered"));

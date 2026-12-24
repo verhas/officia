@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · Officia</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&display=swap">
+<style>
+/* Settings: the user's own, and for administrators the system-wide ones.
+   Which settings exist is fixed by the server; this page shows each with its
+   explanation, default and value, and checks a new value before sending it. */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--hover:light-dark(#f5f6fb,#16224a);--err:light-dark(#b3261e,#ff8a80);--ok:light-dark(#1b7a3d,#7ddc9a)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.15;margin:0}
+.top{display:flex;align-items:center;gap:12px;padding:10px max(16px,2vw);color:#fff}
+.top a.brand{color:#c9d3f0;text-decoration:none;font-weight:600}
+.top h1{font-size:22px;margin-right:auto}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:7px;padding:6px 12px;min-height:36px;cursor:pointer;font-weight:500;text-decoration:none;display:inline-flex;align-items:center}
+.btn:hover:not(:disabled){border-color:var(--mag)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.pri{background:var(--mag);border-color:var(--mag);color:#fff}
+.btn.sm{min-height:28px;padding:2px 9px;font-size:14px}
+.top .btn{background:transparent;color:#fff;border-color:#3a5294}
+main{max-width:860px;margin:0 auto;padding:0 16px 32px;display:grid;gap:14px}
+section.grp{background:var(--panel);border-radius:10px;padding:18px 22px}
+section.grp>h2{font-size:21px;margin-bottom:4px}
+.hint{color:var(--muted);font-size:14px}
+.set{border-top:1px solid var(--line);padding:14px 0 12px}
+.set:first-of-type{border-top:0}
+.set h3{font-size:17px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.set code{font:500 13px/1.4 ui-monospace,monospace;color:var(--muted);background:var(--sunk);border-radius:5px;padding:1px 6px}
+.set p{margin:4px 0 8px}
+.facts{display:grid;grid-template-columns:max-content 1fr;gap:2px 14px;font-size:14px;margin:6px 0 10px}
+.facts dt{color:var(--muted)}
+.facts dd{margin:0}
+.ed{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.ed input,.ed select,table input{padding:6px 9px;border:1px solid var(--line);border-radius:7px;background:transparent;min-height:34px}
+.ed input[type=number]{width:130px}
+table.lst{border-collapse:collapse;width:100%;margin:4px 0 8px;font-size:14px}
+table.lst th{text-align:left;color:var(--muted);font-weight:500;padding:2px 6px}
+table.lst td{padding:3px 6px}
+table.lst td input{width:100%}
+.err{color:var(--err);font-weight:500;font-size:14px;margin-top:6px}
+.err:empty{display:none}
+.saved{color:var(--ok);font-size:14px}
+.tag{font-size:12px;border:1px solid var(--line);border-radius:10px;padding:0 7px;color:var(--muted);font-weight:500;font-family:"Red Hat Text",system-ui,sans-serif;letter-spacing:0}
+:focus-visible{outline:3px solid var(--mag);outline-offset:1px}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/trees/">Officia</a>
+  <h1>Settings</h1>
+  <a class="btn" href="/trees/">Trees</a>
+  <a class="btn" href="/account/">Account</a>
+  <button class="btn" id="out">Log out</button>
+</header>
+<main id="main"><section class="grp"><p class="hint">Loading…</p></section></main>
+<script src="/common/auth.js"></script>
+<script src="/common/menu.js"></script>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+async function api(method,path,body){
+  const h=body!==undefined?{'content-type':'application/json'}:{},u=localStorage.getItem('officia.user');
+  if(u)h['x-officia-user']=u;if(localStorage.getItem('officia.god')==='1')h['x-officia-god']='1';
+  const r=await fetch('/api'+path,{method,headers:h,body:body!==undefined?JSON.stringify(body):undefined});
+  if(!r.ok){let m=r.statusText;try{m=(await r.json()).error||m}catch(e){}throw new Error(m)}
+  return r.status===204?null:r.json();
+}
+$('#out').addEventListener('click',()=>window.officiaLogout());
+let S={admin:false,items:[]};
+
+/* ---- kinds: how a value reads, how it is edited, and the checks ---- */
+const kindText=k=>({
+  int:()=>`Whole number, ${k.min} to ${k.max} ${k.unit}`,
+  text:()=>`Text, at most ${k.max} characters`,
+  date:()=>'Date',
+  choice:()=>'One of: '+k.options.map(o=>o.label).join(', '),
+  list:()=>`List of up to ${k.max} rows: `+k.fields.map(f=>f.title).join(', '),
+}[k.type]||(()=>k.type))();
+function show(k,v){
+  if(v===null||v===undefined)return'—';
+  if(k.type==='int')return`${v} ${k.unit}`;
+  if(k.type==='choice')return k.options.find(o=>o.value===v)?.label??String(v);
+  if(k.type==='list'){if(!v.length)return'none';const s=v.slice(0,4).map(r=>k.fields.map(f=>show(f.kind,r[f.key])).join(' · ')).join('; ');return v.length>4?`${s}; and ${v.length-4} more`:s}
+  return String(v);
+}
+function input(k,v,attrs=''){
+  if(k.type==='int')return`<input type="number" min="${k.min}" max="${k.max}" step="1" value="${esc(v)}" ${attrs}> <span class="hint">${esc(k.unit)}</span>`;
+  if(k.type==='choice')return`<select ${attrs}>${k.options.map(o=>`<option value="${esc(o.value)}"${o.value===v?' selected':''}>${esc(o.label)}</option>`).join('')}</select>`;
+  if(k.type==='date')return`<input type="date" value="${esc(v)}" ${attrs}>`;
+  return`<input type="text" maxlength="${k.max}" value="${esc(v)}" ${attrs}>`;
+}
+const rowHTML=(k,r)=>`<tr>${k.fields.map(f=>`<td>${input(f.kind,r?.[f.key]??'',`data-f="${f.key}" aria-label="${esc(f.title)}"`)}</td>`).join('')}<td><button type="button" class="btn sm" data-rm title="Remove this row">✕</button></td></tr>`;
+function editor(k,v){
+  if(k.type!=='list')return input(k,v,'data-v');
+  return`<table class="lst"><thead><tr>${k.fields.map(f=>`<th>${esc(f.title)}</th>`).join('')}<th></th></tr></thead><tbody>${(v||[]).map(r=>rowHTML(k,r)).join('')}</tbody></table><button type="button" class="btn sm" data-add>Add row</button>`;
+}
+/* The value in an editor, checked as the server checks it. */
+function check(k,raw,what){
+  const t=String(raw??'').trim();
+  if(k.type==='int'){if(!/^-?\d+$/.test(t))throw new Error(`${what}: a whole number, please`);const n=+t;if(n<k.min||n>k.max)throw new Error(`${what}: from ${k.min} to ${k.max} ${k.unit}`);return n}
+  if(k.type==='date'){if(!/^\d{4}-\d{2}-\d{2}$/.test(t)||isNaN(Date.parse(t+'T00:00:00Z'))||new Date(t+'T00:00:00Z').toISOString().slice(0,10)!==t)throw new Error(`${what}: a date, please`);return t}
+  if(k.type==='text'){if(t.length>k.max)throw new Error(`${what}: at most ${k.max} characters`);return t}
+  if(k.type==='choice'){if(!k.options.some(o=>o.value===t))throw new Error(`${what}: pick one of the choices`);return t}
+  return t;
+}
+function read(k,box){
+  if(k.type!=='list')return check(k,box.querySelector('[data-v]').value,'The value');
+  const rows=[...box.querySelectorAll('tbody tr')];
+  if(rows.length>k.max)throw new Error(`At most ${k.max} rows`);
+  return rows.map((tr,i)=>Object.fromEntries(k.fields.map(f=>[f.key,check(f.kind,tr.querySelector(`[data-f="${f.key}"]`).value,`Row ${i+1}, ${f.title}`)])));
+}
+
+/* ---- one setting, at one level ---- */
+function card(it,level){
+  const sys=level==='system';
+  // What applies at this level now, and what applies without a value here.
+  const here=sys?it.system:it.mine;
+  const without=sys?it.default:(it.system??it.default);
+  const value=here??without;
+  const facts=[
+    ['Key',`<code>${esc(it.key)}</code>`],
+    ['Type',esc(kindText(it.kind))],
+    [sys?'Default':'Default for you',esc(show(it.kind,without))+(sys?'':S.admin&&it.system!=null?' <span class="hint">(set by an administrator)</span>':'')],
+    ['Now',here!=null?`<b>${esc(show(it.kind,here))}</b>`:'the default'],
+  ];
+  if(it.scripts)facts.push(['Scripts',`read it as <code>run.config["${esc(it.key)}"]</code>`]);
+  return`<div class="set" data-key="${esc(it.key)}" data-level="${level}">
+    <h3>${esc(it.title)}${sys&&it.scope==='personal'?' <span class="tag">default for everyone</span>':''}</h3>
+    <p class="hint">${esc(it.description)}</p>
+    <dl class="facts">${facts.map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>
+    <div class="ed">${editor(it.kind,value)}</div>
+    <div class="ed" style="margin-top:8px"><button type="button" class="btn pri" data-save>Save</button><button type="button" class="btn" data-reset${here==null?' disabled':''}>Use the default</button><span class="saved" aria-live="polite"></span></div>
+    <div class="err" role="alert"></div>
+  </div>`;
+}
+function render(){
+  const mine=S.items.filter(i=>i.scope==='personal'),sys=S.items.filter(i=>i.scope==='system'),defaults=S.admin?mine:[];
+  let h=`<section class="grp" aria-labelledby="hmine"><h2 id="hmine">Your settings</h2><p class="hint">They apply to you alone. Without a value of your own, the default applies.</p>${mine.map(i=>card(i,'mine')).join('')}</section>`;
+  if(S.admin)h+=`<section class="grp" aria-labelledby="hsys"><h2 id="hsys">System-wide settings</h2><p class="hint">Administrators only. They apply to everyone; for personal settings they are the default of everyone who has not chosen.</p>${[...sys,...defaults].map(i=>card(i,'system')).join('')}</section>`;
+  $('#main').innerHTML=h;
+}
+async function load(){
+  try{S=await api('GET','/settings')}catch(e){$('#main').innerHTML=`<section class="grp"><p class="err">${esc(e.message)}</p></section>`;return}
+  render();
+}
+$('#main').addEventListener('click',async e=>{
+  const box=e.target.closest('.set');if(!box)return;
+  const it=S.items.find(i=>i.key===box.dataset.key),k=it.kind,lvl=box.dataset.level,err=box.querySelector('.err');
+  if(e.target.closest('[data-add]')){box.querySelector('tbody').insertAdjacentHTML('beforeend',rowHTML(k,null));box.querySelector('tbody tr:last-child [data-f]')?.focus();return}
+  if(e.target.closest('[data-rm]')){e.target.closest('tr').remove();return}
+  const save=e.target.closest('[data-save]'),reset=e.target.closest('[data-reset]');
+  if(!save&&!reset)return;
+  err.textContent='';
+  try{
+    if(save){const value=read(k,box);S={...S,...await api('PUT',`/settings/${lvl}/${encodeURIComponent(it.key)}`,{value})}}
+    else{await api('DELETE',`/settings/${lvl}/${encodeURIComponent(it.key)}`);S=await api('GET','/settings')}
+  }catch(x){err.textContent=x.message;return}
+  render();
+  const again=document.querySelector(`.set[data-key="${CSS.escape(it.key)}"][data-level="${lvl}"]`);
+  if(again){again.querySelector('.saved').textContent=save?'Saved.':'The default applies.';again.querySelector('[data-save]').focus()}
+  window.officiaLoadUi();
+});
+load();
+}
+</script>
+</body>
+</html>

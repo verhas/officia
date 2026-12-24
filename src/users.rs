@@ -39,7 +39,9 @@ fn need_admin(who: &Actor) -> AppResult<()> {
     }
 }
 
-fn hash(password: &str) -> AppResult<String> {
+/// A new password: long enough by the settings, and hashed.
+async fn hash(db: &PgPool, password: &str) -> AppResult<String> {
+    crate::auth::long_enough(db, password).await?;
     crate::auth::hash_password(password)
 }
 
@@ -89,7 +91,7 @@ pub async fn create(db: &PgPool, who: &Actor, username: &str, password: &str) ->
         "insert into users (username, password_hash) values ($1, $2) returning id",
     )
     .bind(name)
-    .bind(hash(password)?)
+    .bind(hash(db, password).await?)
     .fetch_one(db)
     .await?)
 }
@@ -98,7 +100,7 @@ pub async fn set_password(db: &PgPool, who: &Actor, id: Uuid, password: &str) ->
     need_admin(who)?;
     let n = sqlx::query("update users set password_hash = $2 where id = $1")
         .bind(id)
-        .bind(hash(password)?)
+        .bind(hash(db, password).await?)
         .execute(db)
         .await?;
     if n.rows_affected() == 0 {

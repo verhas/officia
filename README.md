@@ -10,7 +10,9 @@ Each business adds its own duties on top of them in scripts.
 Status: early design. The server starts, sets up its database and serves the
 [form designer](web/form-designer/index.html) and the [tree browser](web/trees/index.html)
 with its API. Users log in with a password and, once they set it up, a code
-from an authenticator app ([docs/login.md](docs/login.md)).
+from an authenticator app ([docs/login.md](docs/login.md)). Administrators
+and users change what the application lets them on the settings page
+([docs/settings.md](docs/settings.md)).
 
 ## Idea
 
@@ -296,6 +298,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `PUT`, `DELETE /api/objects/{id}/run/attachments/{object}` | Attaches an object to a run, or detaches it |
 | `GET /api/inbox` | Objects waiting for you: hand overs to take, and notices such as being made an owner |
 | `DELETE /api/inbox/{id}` | Remove an entry from your inbox; the object stays |
+| `GET /api/settings`, `PUT`, `DELETE /api/settings/{system,mine}/{key}` | Settings: see [docs/settings.md](docs/settings.md#api) |
 | `GET /api/trash` | What lost its last place: what you deleted and what you own |
 | `POST /api/trash/{id}/restore` | Put it back into a folder `{node_id}`; needs write on the folder |
 | `POST /api/inbox/{id}/move` | The owner moves the object into a folder `{node_id}`; the entry takes that folder's policy, the object keeps its own unless `take_policy` is true (needs change-policy on it) |
@@ -425,6 +428,7 @@ web/                      static web client, served as is
 web/form-designer/        form schema designer
 web/trees/                tree browser
 web/login/, web/account/  logging in; one's password and two-factor setup
+web/settings/             settings: one's own, and the system-wide ones
 web/common/               shared by the pages: login redirect, right-click menus, the editor bundle
 docs/                     design documents; docs/scripts.md on writing workflow scripts
 samples/scripts/          the scripts of the sample workflows

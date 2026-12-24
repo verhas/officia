@@ -65,6 +65,7 @@ server, only what a short text needs.
 | `run.attachments` | The attached objects the user may read (see below) |
 | `run.user.name` | The user who looks or acts |
 | `run.user.groups` | The names of their groups and roles, groups inside groups included |
+| `run.config` | Settings for scripts, by key, such as `run.config["calendar.holidays"]`, a list of `{"date", "name"}` ([settings.md](settings.md)) |
 
 Each item of **`run.history`** has:
 
@@ -338,7 +339,8 @@ Draft ──Submit──▶ With the manager ──Approve──┬─approved�
 ```
 
 - [`leave-submit.star`](../samples/scripts/leave-submit.star): checks the
-  dates, counts the working days without a date library, writes them into
+  dates, counts the working days without a date library and without the
+  public holidays of `run.config["calendar.holidays"]`, writes them into
   the hidden field *Working days* and shows it.
 - [`leave-approve.star`](../samples/scripts/leave-approve.star): managers
   approve; unpaid leave or more than 10 working days goes to Finance as well,

@@ -1,8 +1,9 @@
 # Submit a leave request.
 #
-# Checks the dates, counts the working days (Monday to Friday) and writes
-# them into the form's hidden field "days", which it shows. Starlark has no
-# date library, so the script computes with days since 1970-01-01.
+# Checks the dates, counts the working days (Monday to Friday, without the
+# public holidays of the setting calendar.holidays) and writes them into the
+# form's hidden field "days", which it shows. Starlark has no date library,
+# so the script computes with days since 1970-01-01.
 
 def _who(signature):
     return signature.split("/")[-1]
@@ -20,12 +21,13 @@ def day_number(date):
     doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
     return era * 146097 + doe - 719468
 
-def working_days(first, last):
+def working_days(first, last, holidays):
+    off = {day_number(h["date"]): True for h in holidays}
     n = 0
     for day in range(day_number(first), day_number(last) + 1):
         # 1970-01-01 was a Thursday, so (day + 3) % 7 is 0 on Mondays,
         # 5 on Saturdays and 6 on Sundays.
-        if (day + 3) % 7 < 5:
+        if (day + 3) % 7 < 5 and day not in off:
             n += 1
     return n
 
@@ -42,9 +44,9 @@ def result(run, input):
         fail("The last day is before the first.")
     if day_number(last) - day_number(first) > 366:
         fail("A leave request covers a year at most.")
-    days = working_days(first, last)
+    days = working_days(first, last, run.config.get("calendar.holidays", []))
     if days == 0:
-        fail("These days are all on a weekend.")
+        fail("These days are all on a weekend or a public holiday.")
     form["days"] = days
     form["days_visible"] = True
     if not form.get("employee"):

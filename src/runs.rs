@@ -515,6 +515,7 @@ async fn script_view(db: &PgPool, who: &Actor, run: &Run) -> AppResult<Value> {
         "history": history,
         "attachments": attachments,
         "user": {"name": user.unwrap_or_else(|| "system".into()), "groups": groups},
+        "config": crate::settings::for_scripts(db).await?,
     }))
 }
 

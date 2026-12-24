@@ -814,13 +814,11 @@ async fn import_object(
 
     // The content, as it is to be stored.
     let (new_text, new_form) = if meta.ty == "workflow-script" {
-        if text.len() > script::MAX_SIZE {
-            return Ok(item.fail(format!(
-                "a script can be at most {} KiB",
-                script::MAX_SIZE / 1024
-            )));
+        let max = script::max_size(db).await?;
+        if text.len() > max {
+            return Ok(item.fail(format!("a script can be at most {} KiB", max / 1024)));
         }
-        let c = script::check(text.to_string()).await?;
+        let c = script::check(text.to_string(), max).await?;
         if let Some(p) = c.problems.first() {
             let line = p.line.map(|l| format!("line {l}: ")).unwrap_or_default();
             item.notes.push(format!(

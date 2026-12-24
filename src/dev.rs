@@ -162,6 +162,20 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         return Ok(());
     }
     let sys = &sys;
+    // A few public holidays, which the leave request does not count.
+    crate::settings::set(
+        db,
+        sys,
+        crate::settings::HOLIDAYS,
+        crate::settings::Level::System,
+        &serde_json::json!([
+            {"date": "2027-01-01", "name": "New Year's Day"},
+            {"date": "2027-03-29", "name": "Easter Monday"},
+            {"date": "2027-12-25", "name": "Christmas Day"},
+            {"date": "2027-12-26", "name": "Boxing Day"},
+        ]),
+    )
+    .await?;
     let group = |name: &'static str| async move {
         sqlx::query_scalar::<_, uuid::Uuid>(
             "select id from principals where name = $1 and kind <> 'user'",

@@ -177,6 +177,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <h1>Trees</h1>
   <label class="who" id="whosw" title="Development only: act as another user to see what they see" hidden>Acting as <select id="who"></select></label>
   <a class="btn" id="acct" href="/account/" title="Your password and two-factor authentication"></a>
+  <a class="btn" id="setbtn" href="/settings/" title="Your settings; for administrators also the system-wide ones">Settings</a>
   <button class="btn" id="logout">Log out</button>
   <label class="godsw" id="godsw" title="Administrators: pass every access policy, to repair one that locked you out" hidden><input type="checkbox" id="god"> God mode</label>
   <button class="btn" id="logbtn" title="Who did what, and when (administrators)" hidden>Log</button>
@@ -591,7 +592,7 @@ async function freshInbox(){
   const before=JSON.stringify(S.inbox||[]);await loadInbox();
   if(S.view==='inbox'&&JSON.stringify(S.inbox)!==before)render();
 }
-setInterval(freshInbox,20000);
+officiaUi.then(u=>setInterval(freshInbox,(u.inbox_refresh_seconds||20)*1000));
 window.addEventListener('focus',freshInbox);
 document.addEventListener('visibilitychange',freshInbox);
 async function showInbox(){

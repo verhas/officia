@@ -352,7 +352,7 @@ async fn known(db: &PgPool, who: &Actor, d: &Definition) -> AppResult<Known> {
         .fetch_optional(db)
         .await?;
         if let Some((name, source)) = row {
-            let checked = script::check(source.clone()).await?;
+            let checked = script::check(source.clone(), script::max_size(db).await?).await?;
             let known = KnownScript {
                 name,
                 source,

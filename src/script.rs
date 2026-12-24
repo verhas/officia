@@ -73,14 +73,20 @@ impl Checked {
     }
 }
 
-/// Checks a script. An error is a failure of the check, not of the script.
-pub async fn check(source: String) -> AppResult<Checked> {
-    if source.len() > MAX_SIZE {
+/// The size a script may have: the setting `scripts.max_kib`, never more
+/// than [`MAX_SIZE`].
+pub async fn max_size(db: &sqlx::PgPool) -> AppResult<usize> {
+    let kib = crate::settings::int(db, crate::settings::SCRIPT_KIB).await?;
+    Ok((kib.max(1) as usize * 1024).min(MAX_SIZE))
+}
+
+/// Checks a script that may have at most `max` bytes. An error is a failure
+/// of the check, not of the script.
+pub async fn check(source: String, max: usize) -> AppResult<Checked> {
+    let max = max.min(MAX_SIZE);
+    if source.len() > max {
         let mut c = Checked::default();
-        c.problem(
-            None,
-            format!("a script can be at most {} KiB", MAX_SIZE / 1024),
-        );
+        c.problem(None, format!("a script can be at most {} KiB", max / 1024));
         return Ok(c);
     }
     let failed = |e: String| AppError::Internal(anyhow::anyhow!("cannot check a script: {e}"));
@@ -410,7 +416,7 @@ mod tests {
     }
 
     async fn messages(s: &str) -> Vec<String> {
-        let c = check(s.into()).await.unwrap();
+        let c = check(s.into(), MAX_SIZE).await.unwrap();
         c.problems
             .into_iter()
             .map(|p| format!("{}: {}", p.line.unwrap_or(0), p.message))
@@ -423,9 +429,12 @@ mod tests {
                  def offered(run):\n    return not _big(run)\n\n\
                  def result(run, input):\n    text = f\"{LIMIT}\"\n    return \"ok\"\n";
         assert_eq!(messages(s).await, [""; 0]);
-        let c = check("def offered(run, extra = 1):\n    return True\n".into())
-            .await
-            .unwrap();
+        let c = check(
+            "def offered(run, extra = 1):\n    return True\n".into(),
+            MAX_SIZE,
+        )
+        .await
+        .unwrap();
         assert!(c.problems.is_empty() && c.offered && !c.result);
     }
 
@@ -476,10 +485,10 @@ mod tests {
         ] {
             let k = n / (open.len() + close.len());
             let s = format!("x = {}1{}", open.repeat(k), close.repeat(k));
-            assert!(!check(s).await.unwrap().problems.is_empty());
+            assert!(!check(s, MAX_SIZE).await.unwrap().problems.is_empty());
         }
         let s = format!("x = y{}", ".a".repeat(n / 2));
-        assert!(!check(s).await.unwrap().problems.is_empty());
+        assert!(!check(s, MAX_SIZE).await.unwrap().problems.is_empty());
         assert_eq!(messages(&"#".repeat(MAX_SIZE + 1)).await.len(), 1);
     }
 

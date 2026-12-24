@@ -364,7 +364,8 @@ version holds the copies: `"scripts": {id: {name, source}}` and
 `"forms": {id: schema}`. They are left out of what a run's screen gets, as not
 everyone who sees a run may read the scripts. `src/script.rs` checks a script
 without running any of it: its syntax, names that do not exist, and the two
-functions. A script can be at most 64 KiB. The editor is
+functions. A script can be at most 64 KiB, or less if the setting
+`scripts.max_kib` says so. The editor is
 `/script-editor/?object=<id>`.
 
 How scripts and the other definitions come from and go to files is drafted in

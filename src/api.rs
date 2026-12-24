@@ -96,6 +96,16 @@ pub fn router() -> Router<AppState> {
         .route("/api/users/{id}/password", axum::routing::put(set_password))
         .route("/api/inbox/{id}", axum::routing::delete(dismiss_notice))
         .route("/api/inbox/{id}/move", post(move_from_inbox))
+        .route("/api/settings", get(settings_list))
+        .route("/api/settings/ui", get(settings_ui))
+        .route(
+            "/api/settings/system/{key}",
+            axum::routing::put(settings_put_system).delete(settings_reset_system),
+        )
+        .route(
+            "/api/settings/mine/{key}",
+            axum::routing::put(settings_put_mine).delete(settings_reset_mine),
+        )
         .route("/api/trash", get(trash_list))
         .route("/api/trash/{id}/restore", post(trash_restore))
         .route("/api/scripts/check", post(check_script))
@@ -1074,6 +1084,72 @@ async fn move_from_inbox(
     ))
 }
 
+async fn settings_list(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(json!({
+        "admin": who.is_admin(),
+        "items": crate::settings::list(&s.db, &who).await?,
+    })))
+}
+
+/// The personal settings the pages apply: colours, refresh.
+async fn settings_ui(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(crate::settings::ui(&s.db, &who).await?))
+}
+
+#[derive(Deserialize)]
+struct SettingValue {
+    value: serde_json::Value,
+}
+
+async fn settings_put(
+    s: &AppState,
+    who: &Actor,
+    key: &str,
+    level: crate::settings::Level,
+    v: &serde_json::Value,
+) -> AppResult<Json<serde_json::Value>> {
+    crate::settings::set(&s.db, who, key, level, v).await?;
+    Ok(Json(
+        json!({ "items": crate::settings::list(&s.db, who).await? }),
+    ))
+}
+
+async fn settings_put_system(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(key): Path<String>,
+    Json(b): Json<SettingValue>,
+) -> AppResult<impl IntoResponse> {
+    settings_put(&s, &who, &key, crate::settings::Level::System, &b.value).await
+}
+
+async fn settings_put_mine(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(key): Path<String>,
+    Json(b): Json<SettingValue>,
+) -> AppResult<impl IntoResponse> {
+    settings_put(&s, &who, &key, crate::settings::Level::Mine, &b.value).await
+}
+
+async fn settings_reset_system(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(key): Path<String>,
+) -> AppResult<StatusCode> {
+    crate::settings::reset(&s.db, &who, &key, crate::settings::Level::System).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn settings_reset_mine(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(key): Path<String>,
+) -> AppResult<StatusCode> {
+    crate::settings::reset(&s.db, &who, &key, crate::settings::Level::Mine).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn trash_list(State(s): State<AppState>, who: Actor) -> AppResult<impl IntoResponse> {
     Ok(Json(crate::trash::list(&s.db, &who).await?))
 }
@@ -1224,8 +1300,13 @@ struct ScriptText {
 }
 
 /// Checks the text of a script, which need not be saved. Nothing runs.
-async fn check_script(_: Actor, Json(b): Json<ScriptText>) -> AppResult<impl IntoResponse> {
-    Ok(Json(script::check(b.source).await?))
+async fn check_script(
+    State(s): State<AppState>,
+    _: Actor,
+    Json(b): Json<ScriptText>,
+) -> AppResult<impl IntoResponse> {
+    let max = script::max_size(&s.db).await?;
+    Ok(Json(script::check(b.source, max).await?))
 }
 
 /// The definitions in a folder, as a ZIP.

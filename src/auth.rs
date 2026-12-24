@@ -2,10 +2,10 @@
 //! user has set one up (TOTP, RFC 6238), and a session cookie.
 //!
 //! The cookie holds a random token; the database keeps only its SHA-256.
-//! A session lasts while it is used: it ends after [`IDLE`] without a
-//! request, and after [`LONGEST`] in any case. Between the password and the
-//! code a session is not yet verified and only lets the code be entered, for
-//! [`CODE_WAIT`].
+//! A session lasts while it is used: it ends after a while without a
+//! request, and some time after the login in any case. Between the password
+//! and the code a session is not yet verified and only lets the code be
+//! entered, for a few minutes. The settings `login.*` say how long each is.
 
 use anyhow::anyhow;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
@@ -31,12 +31,29 @@ use crate::{
 
 /// The name of the session cookie.
 pub const COOKIE: &str = "officia_session";
-/// A session ends after this long without a request (an SQL interval).
-pub const IDLE: &str = "8 hours";
-/// A session ends this long after the login, used or not.
-pub const LONGEST: &str = "7 days";
-/// How long the code may be entered after the password.
-pub const CODE_WAIT: &str = "5 minutes";
+/// How long sessions last, as SQL intervals: without a request, at most,
+/// and for entering the code.
+async fn lifetimes(db: &PgPool) -> AppResult<(String, String, String)> {
+    use crate::settings::{CODE_MINUTES, IDLE_MINUTES, LONGEST_HOURS};
+    let v = crate::settings::system(db, &[IDLE_MINUTES, LONGEST_HOURS, CODE_MINUTES]).await?;
+    let n = |i: usize| v[i].as_i64().unwrap_or(1);
+    Ok((
+        format!("{} minutes", n(0)),
+        format!("{} hours", n(1)),
+        format!("{} minutes", n(2)),
+    ))
+}
+
+/// Refuses a new password shorter than the setting `login.password_min_length`.
+pub async fn long_enough(db: &PgPool, password: &str) -> AppResult<()> {
+    let min = crate::settings::int(db, crate::settings::PASSWORD_MIN).await?;
+    if (password.chars().count() as i64) < min {
+        return Err(AppError::BadRequest(format!(
+            "a password needs at least {min} characters"
+        )));
+    }
+    Ok(())
+}
 /// The issuer an authenticator app shows next to the user name.
 const ISSUER: &str = "Officia";
 /// Seconds in one TOTP step.
@@ -188,14 +205,15 @@ pub async fn login(db: &PgPool, username: &str, password: &str) -> AppResult<Sta
         .execute(db)
         .await?;
     // Old sessions are cleared now and then, here.
+    let (idle, longest, code_wait) = lifetimes(db).await?;
     sqlx::query(
         "delete from sessions where (verified and (seen_at < now() - $1::interval \
          or created_at < now() - $2::interval)) \
          or (not verified and created_at < now() - $3::interval)",
     )
-    .bind(IDLE)
-    .bind(LONGEST)
-    .bind(CODE_WAIT)
+    .bind(&idle)
+    .bind(&longest)
+    .bind(&code_wait)
     .execute(db)
     .await?;
     Ok(Started {
@@ -206,12 +224,13 @@ pub async fn login(db: &PgPool, username: &str, password: &str) -> AppResult<Sta
 
 /// The second step of a login: the code from the authenticator.
 pub async fn enter_code(db: &PgPool, token: &str, code: &str) -> AppResult<Login> {
+    let (_, _, code_wait) = lifetimes(db).await?;
     let row: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
         "select u.id, u.username, u.totp_secret from sessions s join users u on u.id = s.user_id \
          where s.token_hash = $1 and not s.verified and s.created_at > now() - $2::interval",
     )
     .bind(hash_token(token))
-    .bind(CODE_WAIT)
+    .bind(&code_wait)
     .fetch_optional(db)
     .await?;
     let Some((id, name, Some(secret))) = row else {
@@ -232,6 +251,7 @@ pub async fn enter_code(db: &PgPool, token: &str, code: &str) -> AppResult<Login
 /// The session's user, and whether the session is verified. Notes the use,
 /// which keeps the session alive.
 pub async fn session(db: &PgPool, token: &str) -> AppResult<Option<(Login, bool)>> {
+    let (idle, longest, code_wait) = lifetimes(db).await?;
     let row: Option<(Uuid, String, bool)> = sqlx::query_as(
         "update sessions s set seen_at = now() from users u \
          where s.token_hash = $1 and u.id = s.user_id and ( \
@@ -241,9 +261,9 @@ pub async fn session(db: &PgPool, token: &str) -> AppResult<Option<(Login, bool)
          returning u.id, u.username, s.verified",
     )
     .bind(hash_token(token))
-    .bind(IDLE)
-    .bind(LONGEST)
-    .bind(CODE_WAIT)
+    .bind(&idle)
+    .bind(&longest)
+    .bind(&code_wait)
     .fetch_optional(db)
     .await?;
     Ok(row.map(|(id, name, v)| (Login { id, name }, v)))
@@ -459,6 +479,7 @@ pub async fn change_password(
     new: &str,
 ) -> AppResult<()> {
     need_password(db, login, old).await?;
+    long_enough(db, new).await?;
     let hash = hash_password(new)?;
     let mut tx = db.begin().await?;
     sqlx::query("update users set password_hash = $2 where id = $1")

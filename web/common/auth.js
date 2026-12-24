@@ -10,6 +10,16 @@
       location.assign('/login/?next='+encodeURIComponent(location.pathname+location.search+location.hash));
     return r;
   };
+  // Personal settings the pages apply: the colours at once from the last
+  // known value, then as the server says. officiaUi resolves to them all.
+  const theme=t=>{const e=document.documentElement;e.style.colorScheme=t==='light'||t==='dark'?t:'';e.dataset.theme=t||'auto'};
+  theme(localStorage.getItem('officia.theme'));
+  window.officiaApplyTheme=theme;
+  window.officiaLoadUi=()=>{
+    const h={},u=localStorage.getItem('officia.user');if(u)h['x-officia-user']=u;
+    return plain('/api/settings/ui',{headers:h}).then(r=>r.ok?r.json():{}).then(v=>{if(v.theme){localStorage.setItem('officia.theme',v.theme);theme(v.theme)}return v}).catch(()=>({}));
+  };
+  window.officiaUi=location.pathname.startsWith('/login/')?Promise.resolve({}):window.officiaLoadUi();
   window.officiaLogout=async()=>{
     await plain('/api/logout',{method:'POST'}).catch(()=>{});
     localStorage.removeItem('officia.user');localStorage.removeItem('officia.god');

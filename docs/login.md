@@ -10,7 +10,8 @@ logged-in user. What is left for later is at the end.
    password give the same answer and take the same time.
 2. **The code**, for a user who has set up two-factor authentication: the
    six digits an authenticator app shows, `POST /api/login/code {code}`.
-   Until then the session lets nothing but the code through, for 5 minutes.
+   Until then the session lets nothing but the code through, for 5 minutes
+   (setting `login.code_minutes`).
 
 The login page is `/login/`. A page whose request is refused with 401 goes
 there (`web/common/auth.js`) and comes back afterwards (`?next=`, a path on
@@ -25,7 +26,10 @@ this server only).
   sites cannot send requests with it) and `Secure` except in development
   mode, which runs on plain HTTP. It lasts until the browser closes.
 - A session ends after **8 hours** without a request, **7 days** after the
-  login in any case, and when the user logs out.
+  login in any case, and when the user logs out. Administrators change both
+  on the settings page (`login.idle_minutes`, `login.longest_hours`;
+  [settings.md](settings.md)); a new password needs
+  `login.password_min_length` characters, 8 at least.
 - A new password ends every other session of the user; one an administrator
   sets ends all of them.
 
