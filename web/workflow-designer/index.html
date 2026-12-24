@@ -485,7 +485,7 @@ $('#pub').addEventListener('click',async()=>{
 $('#vers').addEventListener('click',async()=>{
   try{await refresh()}catch(e){return toast(e.message)}
   check();
-  await dialog(`<h2>Versions</h2>${versions.length?`<table><thead><tr><th>Version</th><th>Published</th><th>By</th><th></th></tr></thead><tbody>${versions.map(x=>`<tr><td><b>${esc(x.version)}</b></td><td>${new Date(x.published_at).toLocaleString()}</td><td>${esc(x.published_by)}</td><td style="white-space:nowrap"><button class="btn sm" type="button" value="see ${esc(x.version)}">View</button>${canWrite?`<button class="btn sm" type="button" value="edit ${esc(x.version)}">Edit from here</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p>Nothing is published yet.</p>'}`,
+  await dialog(`<h2>Versions</h2>${versions.length?`<table><thead><tr><th>Version</th><th>Published</th><th>By</th><th></th></tr></thead><tbody>${versions.map(x=>`<tr><td><b>${esc(x.version)}</b></td><td>${(window.officiaWhen?officiaWhen(x.published_at):new Date(x.published_at).toLocaleString())}</td><td>${esc(x.published_by)}</td><td style="white-space:nowrap"><button class="btn sm" type="button" value="see ${esc(x.version)}">View</button>${canWrite?`<button class="btn sm" type="button" value="edit ${esc(x.version)}">Edit from here</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<p>Nothing is published yet.</p>'}`,
     [['cancel','Close','pri']]);
 });
 // The buttons in the list of versions; the dialog's own row has its handler.

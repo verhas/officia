@@ -31,6 +31,7 @@ section.grp>h2{font-size:21px;margin-bottom:4px}
 .hint{color:var(--muted);font-size:14px}
 .set{border-top:1px solid var(--line);padding:14px 0 12px}
 .set:first-of-type{border-top:0}
+.gh{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mag);margin:18px 0 0}
 .set h3{font-size:17px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
 .set code{font:500 13px/1.4 ui-monospace,monospace;color:var(--muted);background:var(--sunk);border-radius:5px;padding:1px 6px}
 .set p{margin:4px 0 8px}
@@ -80,6 +81,9 @@ let S={admin:false,items:[]};
 const kindText=k=>({
   int:()=>`Whole number, ${k.min} to ${k.max} ${k.unit}`,
   text:()=>`Text, at most ${k.max} characters`,
+  bool:()=>'Yes or no',
+  datetime:()=>'Date and time',
+  timezone:()=>'Time zone, such as Europe/Budapest',
   date:()=>'Date',
   choice:()=>'One of: '+k.options.map(o=>o.label).join(', '),
   list:()=>`List of up to ${k.max} rows: `+k.fields.map(f=>f.title).join(', '),
@@ -87,11 +91,23 @@ const kindText=k=>({
 function show(k,v){
   if(v===null||v===undefined)return'—';
   if(k.type==='int')return`${v} ${k.unit}`;
+  if(k.type==='bool')return v?'Yes':'No';
+  if(k.type==='datetime')return window.officiaWhen?officiaWhen(v):String(v);
+  if(k.type==='timezone')return v||'the computer\'s';
   if(k.type==='choice')return k.options.find(o=>o.value===v)?.label??String(v);
   if(k.type==='list'){if(!v.length)return'none';const s=v.slice(0,4).map(r=>k.fields.map(f=>show(f.kind,r[f.key])).join(' · ')).join('; ');return v.length>4?`${s}; and ${v.length-4} more`:s}
   return String(v);
 }
+/* A moment as datetime-local wants it, in this computer's time. */
+const local=iso=>{const d=new Date(iso);return isNaN(d)?'':new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16)};
+let zones=null;
 function input(k,v,attrs=''){
+  if(k.type==='bool')return`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox"${v?' checked':''} ${attrs}> Yes</label>`;
+  if(k.type==='datetime')return`<input type="datetime-local" value="${esc(local(v))}" ${attrs}>`;
+  if(k.type==='timezone'){
+    if(!zones){zones=document.createElement('datalist');zones.id='zones';try{zones.innerHTML=Intl.supportedValuesOf('timeZone').map(z=>`<option value="${esc(z)}">`).join('')}catch(e){}document.body.append(zones)}
+    return`<input type="text" list="zones" placeholder="the computer's" value="${esc(v)}" ${attrs}>`;
+  }
   if(k.type==='int')return`<input type="number" min="${k.min}" max="${k.max}" step="1" value="${esc(v)}" ${attrs}> <span class="hint">${esc(k.unit)}</span>`;
   if(k.type==='choice')return`<select ${attrs}>${k.options.map(o=>`<option value="${esc(o.value)}"${o.value===v?' selected':''}>${esc(o.label)}</option>`).join('')}</select>`;
   if(k.type==='date')return`<input type="date" value="${esc(v)}" ${attrs}>`;
@@ -104,7 +120,10 @@ function editor(k,v){
 }
 /* The value in an editor, checked as the server checks it. */
 function check(k,raw,what){
+  if(k.type==='bool')return!!raw;
   const t=String(raw??'').trim();
+  if(k.type==='datetime'){const d=new Date(t);if(!t||isNaN(d))throw new Error(`${what}: a date and time, please`);return d.toISOString().replace(/\.\d{3}Z$/,'Z')}
+  if(k.type==='timezone'){if(!t)return'';try{new Intl.DateTimeFormat('en',{timeZone:t})}catch(e){throw new Error(`${what}: not a time zone this browser knows, such as Europe/Budapest`)}return t}
   if(k.type==='int'){if(!/^-?\d+$/.test(t))throw new Error(`${what}: a whole number, please`);const n=+t;if(n<k.min||n>k.max)throw new Error(`${what}: from ${k.min} to ${k.max} ${k.unit}`);return n}
   if(k.type==='date'){if(!/^\d{4}-\d{2}-\d{2}$/.test(t)||isNaN(Date.parse(t+'T00:00:00Z'))||new Date(t+'T00:00:00Z').toISOString().slice(0,10)!==t)throw new Error(`${what}: a date, please`);return t}
   if(k.type==='text'){if(t.length>k.max)throw new Error(`${what}: at most ${k.max} characters`);return t}
@@ -112,10 +131,10 @@ function check(k,raw,what){
   return t;
 }
 function read(k,box){
-  if(k.type!=='list')return check(k,box.querySelector('[data-v]').value,'The value');
+  if(k.type!=='list'){const el=box.querySelector('[data-v]');return check(k,k.type==='bool'?el.checked:el.value,'The value')}
   const rows=[...box.querySelectorAll('tbody tr')];
   if(rows.length>k.max)throw new Error(`At most ${k.max} rows`);
-  return rows.map((tr,i)=>Object.fromEntries(k.fields.map(f=>[f.key,check(f.kind,tr.querySelector(`[data-f="${f.key}"]`).value,`Row ${i+1}, ${f.title}`)])));
+  return rows.map((tr,i)=>Object.fromEntries(k.fields.map(f=>{const el=tr.querySelector(`[data-f="${f.key}"]`);return[f.key,check(f.kind,f.kind.type==='bool'?el.checked:el.value,`Row ${i+1}, ${f.title}`)]})));
 }
 
 /* ---- one setting, at one level ---- */
@@ -141,10 +160,17 @@ function card(it,level){
     <div class="err" role="alert"></div>
   </div>`;
 }
+/* Settings in groups by the first part of their key. */
+const GROUPS={login:'Logging in',scripts:'Workflow scripts',files:'Files',import:'Import',keep:'Keeping',company:'The company',calendar:'Calendar',mcp:'AI agents',ui:'The pages'};
+function grouped(items,level){
+  let h='',last=null;
+  for(const i of items){const g=i.key.split('.')[0];if(g!==last){h+=`<h3 class="gh">${esc(GROUPS[g]||g)}</h3>`;last=g}h+=card(i,level)}
+  return h;
+}
 function render(){
   const mine=S.items.filter(i=>i.scope==='personal'),sys=S.items.filter(i=>i.scope==='system'),defaults=S.admin?mine:[];
-  let h=`<section class="grp" aria-labelledby="hmine"><h2 id="hmine">Your settings</h2><p class="hint">They apply to you alone. Without a value of your own, the default applies.</p>${mine.map(i=>card(i,'mine')).join('')}</section>`;
-  if(S.admin)h+=`<section class="grp" aria-labelledby="hsys"><h2 id="hsys">System-wide settings</h2><p class="hint">Administrators only. They apply to everyone; for personal settings they are the default of everyone who has not chosen.</p>${[...sys,...defaults].map(i=>card(i,'system')).join('')}</section>`;
+  let h=`<section class="grp" aria-labelledby="hmine"><h2 id="hmine">Your settings</h2><p class="hint">They apply to you alone. Without a value of your own, the default applies.</p>${grouped(mine,'mine')}</section>`;
+  if(S.admin)h+=`<section class="grp" aria-labelledby="hsys"><h2 id="hsys">System-wide settings</h2><p class="hint">Administrators only. They apply to everyone; for personal settings they are the default of everyone who has not chosen. Times are entered in this computer's time.</p>${grouped([...sys,...defaults],'system')}</section>`;
   $('#main').innerHTML=h;
 }
 async function load(){

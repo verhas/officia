@@ -53,11 +53,30 @@ digits, 30-second steps; any authenticator app works.
 
 For now knowing the password is enough to set up 2FA; see below.
 
+- **Required 2FA.** The setting `login.require_2fa` (`none`, `admins`,
+  `everyone`) makes 2FA a must. Someone who must and has not set it up yet
+  may log in, but reaches only their account (`/api/me`, `/api/me/totp…`,
+  `/api/me/password`, `/api/settings/ui`); everything else answers 403 with
+  the header `x-officia-need-2fa: 1`, and the pages go to
+  `/account/?need2fa=1`, which says why.
+
+## Wrong tries
+
+After `login.max_failures` wrong passwords or codes in a row (10; 0 turns it
+off), logging in with that user name is locked for `login.lockout_minutes`
+(15), the right password included. The count is kept per user name as typed,
+case ignored, in `login_failures`, for unknown names too, so the answers do
+not tell which names exist. A success clears it; so does waiting longer than
+the lock time between tries. A lock is logged as `login locked`. A wrong code
+that locks also ends the half-done login, so it starts again with the
+password.
+
 ## Who acts
 
-The session says who is logged in. In development mode an administrator may
-still act as another user (**Acting as**, the `X-Officia-User` header); outside
-it that is refused until standing in for others exists
+The session says who is logged in. An administrator may act as another user
+(**Acting as**, the `X-Officia-User` header) where the setting `login.act_as`
+allows: `off`, `development` (the default: in development mode only), or
+`always`. Otherwise it is refused, until standing in for others exists
 ([plans](plans.md#standing-in-for-another-user)). God mode works as before.
 
 ## The first administrator
@@ -93,10 +112,10 @@ password and setting up or removing 2FA.
 ## Later: hardening
 
 - Setting up 2FA asks only for the password. Once it is on, replacing it
-  could also ask for a code from the old phone, and an administrator could
-  require 2FA for everyone or for some groups.
-- Limiting attempts: a delay or a lock after wrong passwords or codes. Today
-  only the slow password hash slows guessing.
+  could also ask for a code from the old phone; requiring it could also name
+  groups.
+- Wrong tries lock one user name; tries spread over many names from one
+  address are not limited yet.
 - Recovery codes, for a lost phone without an administrator at hand.
 - Encrypting the TOTP secrets at rest.
 - Listing one's sessions and ending them from the account page.

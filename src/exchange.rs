@@ -36,8 +36,25 @@ pub const META: &str = ".meta.json";
 pub const FOLDER: &str = "_folder.json";
 
 /// How much an upload may hold.
-pub const MAX_UPLOAD: usize = 32 * 1024 * 1024;
-pub const MAX_FILES: usize = 5000;
+/// The most an import request may carry; the settings `import.max_mib` and
+/// `import.max_files` set the limits below it.
+pub const HARD_MAX: usize = 1024 * 1024 * 1024;
+
+/// How much one import may hold.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub bytes: usize,
+    pub files: usize,
+}
+
+pub async fn limits(db: &sqlx::PgPool) -> AppResult<Limits> {
+    use crate::settings::{IMPORT_FILES, IMPORT_MIB};
+    let v = crate::settings::system(db, &[IMPORT_MIB, IMPORT_FILES]).await?;
+    Ok(Limits {
+        bytes: (v[0].as_u64().unwrap_or(32) as usize * 1024 * 1024).min(HARD_MAX),
+        files: v[1].as_u64().unwrap_or(5000) as usize,
+    })
+}
 
 fn ending(ty: &str) -> Option<&'static str> {
     TYPES.iter().find(|(t, _)| *t == ty).map(|(_, e)| *e)
@@ -363,12 +380,19 @@ pub async fn collect(db: &PgPool, who: &Actor, node_id: Uuid) -> AppResult<(Stri
 // ---------------------------------------------------------------- import
 
 /// Reads the text files of a ZIP.
-pub fn unzip(bytes: &[u8]) -> AppResult<Vec<(String, String)>> {
+pub fn unzip(bytes: &[u8], lim: Limits) -> AppResult<Vec<(String, String)>> {
+    if bytes.len() > lim.bytes {
+        return Err(AppError::TooLarge(format!(
+            "the ZIP is larger than {} MiB, the most an import may have",
+            lim.bytes / 1024 / 1024
+        )));
+    }
     let bad = |e: String| AppError::BadRequest(format!("this is not a ZIP that can be read: {e}"));
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| bad(e.to_string()))?;
-    if zip.len() > MAX_FILES {
+    if zip.len() > lim.files {
         return Err(AppError::BadRequest(format!(
-            "the ZIP has more than {MAX_FILES} files"
+            "the ZIP has more than {} files",
+            lim.files
         )));
     }
     let mut out = Vec::new();
@@ -380,14 +404,14 @@ pub fn unzip(bytes: &[u8]) -> AppResult<Vec<(String, String)>> {
         }
         let name = f.name().map_err(|e| bad(e.to_string()))?.to_string();
         let mut text = String::new();
-        f.take((MAX_UPLOAD - total) as u64 + 1)
+        f.take((lim.bytes - total) as u64 + 1)
             .read_to_string(&mut text)
             .map_err(|_| AppError::BadRequest(format!("“{name}” is not a text file")))?;
         total += text.len();
-        if total > MAX_UPLOAD {
+        if total > lim.bytes {
             return Err(AppError::BadRequest(format!(
                 "the files in the ZIP are larger than {} MiB",
-                MAX_UPLOAD / 1024 / 1024
+                lim.bytes / 1024 / 1024
             )));
         }
         out.push((name, text));
@@ -570,8 +594,20 @@ pub async fn import(
             "you may not import into this folder: that needs the right “Import” on it".into(),
         ));
     }
-    if files.len() > MAX_FILES {
-        return Err(AppError::BadRequest(format!("more than {MAX_FILES} files")));
+    let lim = limits(db).await?;
+    if files.len() > lim.files {
+        return Err(AppError::BadRequest(format!(
+            "more than {} files: an import may have {} at most",
+            files.len(),
+            lim.files
+        )));
+    }
+    let size: usize = files.iter().map(|(_, t)| t.len()).sum();
+    if size > lim.bytes {
+        return Err(AppError::TooLarge(format!(
+            "the files are larger than {} MiB, the most an import may have",
+            lim.bytes / 1024 / 1024
+        )));
     }
     let files: BTreeMap<String, String> = clean_paths(files)?.into_iter().collect();
     let mut items: Vec<Item> = Vec::new();

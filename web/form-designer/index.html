@@ -812,8 +812,8 @@ function adminPanel(){
   if(!ADMINVIEW)return'';
   const cur=VER?VER.number:VERSIONS.at(-1)?.number;
   return`<div class="verpanel"><label class="single"><input type="checkbox" id="showall" ${SHOWALL?'checked':''}> Show hidden fields</label>
-  <div class="vers"><b>Versions</b>${VERSIONS.slice().reverse().map(v=>`<button type="button" class="btn${v.number===cur?' pri':''}" data-ver="${v.number}">Version ${v.number} · ${new Date(v.at).toLocaleString()}${v.current?' (current)':''}</button>`).join('')}</div>
-  ${VER?`<p class="verbanner">You are looking at <b>version ${VER.number}</b> of ${VERSIONS.length}, from ${new Date(VER.at).toLocaleString()}. It is read only.</p>`:''}</div>`;
+  <div class="vers"><b>Versions</b>${VERSIONS.slice().reverse().map(v=>`<button type="button" class="btn${v.number===cur?' pri':''}" data-ver="${v.number}">Version ${v.number} · ${(window.officiaWhen?officiaWhen(v.at):new Date(v.at).toLocaleString())}${v.current?' (current)':''}</button>`).join('')}</div>
+  ${VER?`<p class="verbanner">You are looking at <b>version ${VER.number}</b> of ${VERSIONS.length}, from ${(window.officiaWhen?officiaWhen(VER.at):new Date(VER.at).toLocaleString())}. It is read only.</p>`:''}</div>`;
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-ver]');if(b)showVersion(+b.dataset.ver)});
 document.addEventListener('change',e=>{if(e.target.id==='showall'){SHOWALL=e.target.checked;renderTry(true)}});

@@ -4324,7 +4324,7 @@ mod tests {
         let company = tree_root(&db, &admin, "Company").await;
         let (name, zip) = export(&db, &admin, company).await.unwrap();
         assert_eq!(name, "Company.zip");
-        let mut files = unzip(&zip).unwrap();
+        let mut files = unzip(&zip, crate::exchange::limits(&db).await.unwrap()).unwrap();
         let has = |files: &[(String, String)], p: &str| files.iter().any(|(f, _)| f == p);
         assert!(has(&files, "Workflows/Purchase approval.workflow.json"));
         assert!(has(

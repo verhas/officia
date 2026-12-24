@@ -31,11 +31,42 @@ pub const MAX_SIZE: usize = 64 * 1024;
 const STACK: usize = 1024 * 1024 * 1024;
 
 /// Limits of one call: loop rounds and function calls, the Starlark heap,
-/// time, and how deep calls nest.
-const MAX_TICKS: u64 = 1_000_000;
-const MAX_HEAP: usize = 64 * 1024 * 1024;
-const MAX_TIME: std::time::Duration = std::time::Duration::from_secs(3);
-const MAX_DEPTH: usize = 200;
+/// time, and how deep calls nest. The settings `scripts.max_*` set them.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub ticks: u64,
+    pub heap: usize,
+    pub time: std::time::Duration,
+    pub depth: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            ticks: 1_000_000,
+            heap: 64 * 1024 * 1024,
+            time: std::time::Duration::from_secs(3),
+            depth: 200,
+        }
+    }
+}
+
+/// The limits of a call, as the settings say.
+pub async fn limits(db: &sqlx::PgPool) -> AppResult<Limits> {
+    use crate::settings::{SCRIPT_DEPTH, SCRIPT_MIB, SCRIPT_SECONDS, SCRIPT_STEPS};
+    let v = crate::settings::system(
+        db,
+        &[SCRIPT_STEPS, SCRIPT_MIB, SCRIPT_SECONDS, SCRIPT_DEPTH],
+    )
+    .await?;
+    let n = |i: usize| v[i].as_u64().unwrap_or(1).max(1);
+    Ok(Limits {
+        ticks: n(0),
+        heap: n(1) as usize * 1024 * 1024,
+        time: std::time::Duration::from_secs(n(2)),
+        depth: n(3) as usize,
+    })
+}
 
 /// The language: standard Starlark with f-strings, without `load`.
 fn dialect() -> Dialect {
@@ -204,13 +235,14 @@ pub async fn call(
     function: Function,
     run: serde_json::Value,
     input: Option<serde_json::Value>,
+    l: Limits,
 ) -> AppResult<Result<Called, String>> {
     let failed = |e: String| AppError::Internal(anyhow::anyhow!("cannot run a script: {e}"));
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("script-run".into())
         .stack_size(STACK)
-        .spawn(move || tx.send(call_now(source, function, run, input)))
+        .spawn(move || tx.send(call_now(source, function, run, input, l)))
         .map_err(|e| failed(e.to_string()))?;
     rx.await.map_err(|e| failed(e.to_string()))
 }
@@ -221,6 +253,11 @@ pub const SAYS: &str = "says: ";
 
 /// Where in the script an error happened, and what it is.
 fn describe(e: starlark::Error) -> String {
+    describe_within(e, &Limits::default())
+}
+
+/// [`describe`], naming the limits a call ran into.
+fn describe_within(e: starlark::Error, l: &Limits) -> String {
     let at = e.span().cloned().or_else(|| {
         let frames = &e.call_stack().frames;
         frames.iter().rev().find_map(|f| f.location.clone())
@@ -228,10 +265,13 @@ fn describe(e: starlark::Error) -> String {
     let what = e.without_diagnostic().to_string();
     let what = what.trim().trim_end_matches('.');
     if what.contains("ticks has been exceeded") {
-        return format!("it ran too long: more than {MAX_TICKS} loop rounds and calls");
+        return format!(
+            "it ran too long: more than {} loop rounds and calls",
+            l.ticks
+        );
     }
     if what.contains("Heap memory limit") {
-        return format!("it used more than {} MiB of memory", MAX_HEAP / 1024 / 1024);
+        return format!("it used more than {} MiB of memory", l.heap / 1024 / 1024);
     }
     // `fail("…")`: the script refuses on purpose, and says why.
     if let Some(said) = what.strip_prefix("fail: ") {
@@ -288,6 +328,7 @@ fn call_now(
     function: Function,
     run: serde_json::Value,
     input: Option<serde_json::Value>,
+    l: Limits,
 ) -> Result<Called, String> {
     let ast = AstModule::parse("script", source, &dialect()).map_err(describe)?;
     let globals = Globals::standard();
@@ -295,17 +336,18 @@ fn call_now(
     Module::with_temp_heap(|module| {
         let mut eval = Evaluator::new(&module);
         let limit = |e: anyhow::Error| e.to_string();
-        eval.set_max_tick_count(MAX_TICKS).map_err(limit)?;
-        eval.set_max_heap_size(MAX_HEAP).map_err(limit)?;
-        eval.set_max_callstack_size(MAX_DEPTH).map_err(limit)?;
-        eval.set_check_cancelled(Box::new(move || started.elapsed() > MAX_TIME));
+        eval.set_max_tick_count(l.ticks).map_err(limit)?;
+        eval.set_max_heap_size(l.heap).map_err(limit)?;
+        eval.set_max_callstack_size(l.depth).map_err(limit)?;
+        let max_time = l.time;
+        eval.set_check_cancelled(Box::new(move || started.elapsed() > max_time));
         // Stopped by the clock: where it was, and why.
         let too_long = |m: String| {
-            if started.elapsed() <= MAX_TIME {
+            if started.elapsed() <= l.time {
                 return m;
             }
             let at = m.split_once(": ").map_or("", |(at, _)| at);
-            let why = format!("it ran for more than {} seconds", MAX_TIME.as_secs());
+            let why = format!("it ran for more than {} seconds", l.time.as_secs());
             if at.starts_with("line ") {
                 format!("{at}: {why}")
             } else {
@@ -313,7 +355,7 @@ fn call_now(
             }
         };
         eval.eval_module(ast, &globals)
-            .map_err(|e| too_long(describe(e)))?;
+            .map_err(|e| too_long(describe_within(e, &l)))?;
         let heap = module.heap();
         let (run_v, form) = run_value(heap, &run);
         let form_json = |f: Option<Sv>| -> Result<serde_json::Value, String> {
@@ -334,7 +376,7 @@ fn call_now(
         }
         let out = eval
             .eval_function(f, &args, &[])
-            .map_err(|e| too_long(describe(e)))?;
+            .map_err(|e| too_long(describe_within(e, &l)))?;
         let returned = match function {
             Function::Offered => out
                 .unpack_bool()
@@ -365,7 +407,9 @@ mod tests {
     async fn run(s: &str, f: Function, input: serde_json::Value) -> Result<Called, String> {
         let r = json!({"state": "waiting", "step": 2, "form": {"amount": 1500},
             "history": [{"action": "submit", "by": "sally"}], "user": {"name": "smaug", "groups": ["Managers"]}});
-        call(s.into(), f, r, Some(input)).await.unwrap()
+        call(s.into(), f, r, Some(input), Limits::default())
+            .await
+            .unwrap()
     }
 
     #[tokio::test]

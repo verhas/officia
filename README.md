@@ -167,7 +167,8 @@ not its object sees the leaf's name and nothing about the object. The full rules
 are in [docs/forest.md](docs/forest.md#access-policies).
 
 Log in as one of the sample users to see what they see. In development an
-administrator may also act as any user: pick one under **Acting as** in the
+administrator may also act as any user (the setting `login.act_as` decides
+where): pick one under **Acting as** in the
 tree browser, or send the header `X-Officia-User: <name>` to the API. The
 sample users are:
 
@@ -241,7 +242,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `POST /api/move` `{target_id, node_ids, leaf_ids}` | Move folders and leaves, all or nothing |
 | `POST /api/link` `{target_id, leaf_ids}` | Place the leaves' objects in another folder too |
 | `POST /api/nodes/{id}/objects` `{type, name, kind, content}` | Create a text or form object and place it |
-| `POST /api/nodes/{id}/upload` | Upload files (multipart) and place them; over 100 MiB answers 413 |
+| `POST /api/nodes/{id}/upload` | Upload files (multipart) and place them; more than the setting `files.max_upload_mib` (100 MiB) answers 413 |
 | `GET /api/limits` | Limits the browser checks first, such as `max_upload` in bytes |
 | `POST /api/leaves` `{node_id, object_id, name?}` | Place an existing object |
 | `GET`, `PATCH` `{name}`, `DELETE /api/leaves/{id}` | Read, rename or remove a leaf |
@@ -401,11 +402,11 @@ is not kept; the designer and the form pages show fields in `x-order` order.
 - **Storage of forms.** Form definitions are likely objects themselves, kept in
   trees and protected by ACLs like everything else.
 - **Emptying the Trash.** Objects that lost their last place wait in the
-  Trash. Deleting them for good, by hand or by a clean-up rule, is not there
-  yet.
-- **Acting user.** Login decides who acts. In development an administrator may
-  act as another user with the `X-Officia-User` header. Hardening the login,
-  settings, and standing in for another user are planned in
+  Trash; the setting `keep.trash_days` deletes them for good after a while.
+  Deleting one by hand is not there yet.
+- **Acting user.** Login decides who acts. Where the setting `login.act_as`
+  allows it, an administrator may act as another user with the
+  `X-Officia-User` header. Standing in for another user is planned in
   [`docs/login.md`](docs/login.md#later-hardening) and [`docs/plans.md`](docs/plans.md).
 - **Managing users.** Groups and roles are managed in the tree browser; users
   are not yet, and are not objects in trees. Development mode seeds them.

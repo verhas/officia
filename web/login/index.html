@@ -54,10 +54,21 @@ async function post(path,body){
   const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
   if(!r.ok)throw new Error(d?.error||t||r.statusText);return d;
 }
-function done(){
+async function done(){
   // What a previous user chose for acting as someone else does not carry over.
   localStorage.removeItem('officia.user');localStorage.removeItem('officia.god');
-  location.replace(next);
+  location.replace(want?next:await start());
+}
+/* Where to go when no page asked for the login: the setting ui.start_page. */
+async function start(){
+  const u=await fetch('/api/settings/ui').then(r=>r.ok?r.json():{}).catch(()=>({}));
+  if(u.start_page==='inbox')return'/trees/#inbox';
+  if(u.start_page==='last'){
+    let l=null;try{l=JSON.parse(localStorage.getItem('officia.last')||'null')}catch(e){}
+    const me=await fetch('/api/session').then(r=>r.json()).catch(()=>({}));
+    if(l?.node&&l.login===me.username)return'/trees/#'+encodeURIComponent(l.node);
+  }
+  return'/trees/';
 }
 function step(code,name){
   $('#pw').hidden=code;$('#cd').hidden=!code;$('#for').textContent=name?` (${name})`:'';
@@ -79,7 +90,7 @@ $('#cd').addEventListener('submit',async e=>{
 $('#back').addEventListener('click',async()=>{await fetch('/api/logout',{method:'POST'}).catch(()=>{});$('#code').value='';$('#err2').textContent='';step(false)});
 (async()=>{
   const s=await fetch('/api/session').then(r=>r.json()).catch(()=>({}));
-  if(s.username&&!s.need_code)return location.replace(next);
+  if(s.username&&!s.need_code)return location.replace(want?next:await start());
   step(!!s.need_code,s.username);
 })();
 }

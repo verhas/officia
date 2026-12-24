@@ -522,6 +522,7 @@ async fn script_view(db: &PgPool, who: &Actor, run: &Run) -> AppResult<Value> {
 /// Calls a function of the script of an action, as its version holds it;
 /// `None` when the action has no script.
 async fn call_script(
+    db: &PgPool,
     run: &Run,
     a: &Action,
     f: Function,
@@ -535,7 +536,8 @@ async fn call_script(
             run.version, a.title
         ))
     })?;
-    let called = script::call(s.source.clone(), f, view.clone(), input).await?;
+    let limits = script::limits(db).await?;
+    let called = script::call(s.source.clone(), f, view.clone(), input, limits).await?;
     Ok(Some(called.map_err(
         |e| match e.strip_prefix(script::SAYS) {
             Some(said) => format!("{}: {said}", a.title),
@@ -546,9 +548,14 @@ async fn call_script(
 
 /// Whether the script of an action offers it now: `Err` says why it
 /// cannot tell.
-async fn script_offers(run: &Run, a: &Action, view: &Value) -> AppResult<Result<bool, String>> {
+async fn script_offers(
+    db: &PgPool,
+    run: &Run,
+    a: &Action,
+    view: &Value,
+) -> AppResult<Result<bool, String>> {
     Ok(
-        match call_script(run, a, Function::Offered, view, None).await? {
+        match call_script(db, run, a, Function::Offered, view, None).await? {
             None => Ok(true),
             Some(Ok(c)) => Ok(c.returned.and_then(|v| v.as_bool()).unwrap_or(true)),
             Some(Err(e)) => Err(e),
@@ -712,7 +719,7 @@ pub async fn step(
         let schema = main_form_schema(db, run.main_form).await?;
         if a.script.is_some() {
             let view = script_view(db, who, &run).await?;
-            match script_offers(&run, a, &view).await? {
+            match script_offers(db, &run, a, &view).await? {
                 Ok(true) => {}
                 Ok(false) => {
                     return Err(AppError::Conflict(format!(
@@ -722,7 +729,7 @@ pub async fn step(
                 }
                 Err(e) => return Err(AppError::Conflict(e)),
             }
-            let called = call_script(&run, a, Function::Result, &view, input.clone())
+            let called = call_script(db, &run, a, Function::Result, &view, input.clone())
                 .await?
                 .unwrap_or_else(|| Err("it is missing".into()))
                 .map_err(AppError::Conflict)?;
@@ -1035,7 +1042,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
             if seen.is_none() {
                 seen = Some(script_view(db, who, &run).await?);
             }
-            match script_offers(&run, a, seen.as_ref().unwrap_or(&Value::Null)).await? {
+            match script_offers(db, &run, a, seen.as_ref().unwrap_or(&Value::Null)).await? {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(e) => error = Some(e),

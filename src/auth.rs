@@ -184,10 +184,89 @@ pub struct Started {
     pub need_code: bool,
 }
 
+// ---------- locking after wrong tries ----------
+
+fn lock_key(username: &str) -> String {
+    username.trim().to_lowercase()
+}
+
+fn locked_error(minutes: i64) -> AppError {
+    AppError::Unauthorized(format!(
+        "too many wrong tries: logging in with this user name is locked for {} more minute{}",
+        minutes.max(1),
+        if minutes > 1 { "s" } else { "" }
+    ))
+}
+
+/// The minutes a login with this user name is still locked for, if it is.
+async fn locked_for(db: &PgPool, username: &str) -> AppResult<Option<i64>> {
+    let secs: Option<f64> = sqlx::query_scalar(
+        "select extract(epoch from locked_until - now())::float8 from login_failures \
+         where username = $1 and locked_until > now()",
+    )
+    .bind(lock_key(username))
+    .fetch_optional(db)
+    .await?;
+    Ok(secs.map(|s| (s / 60.0).ceil() as i64))
+}
+
+/// Counts a wrong password or code. Returns the lock it caused, in minutes.
+/// Tries further back than the lock time do not count.
+async fn count_failure(db: &PgPool, username: &str) -> AppResult<Option<i64>> {
+    use crate::settings::{LOCKOUT_MINUTES, MAX_FAILURES};
+    let v = crate::settings::system(db, &[MAX_FAILURES, LOCKOUT_MINUTES]).await?;
+    let (max, minutes) = (v[0].as_i64().unwrap_or(0), v[1].as_i64().unwrap_or(15));
+    if max == 0 {
+        return Ok(None);
+    }
+    let window = format!("{minutes} minutes");
+    let n: i32 = sqlx::query_scalar(
+        "insert into login_failures (username, failures) values ($1, 1) \
+         on conflict (username) do update set \
+           failures = case when login_failures.last_at < now() - $2::interval then 1 \
+                      else login_failures.failures + 1 end, \
+           last_at = now() \
+         returning failures",
+    )
+    .bind(lock_key(username))
+    .bind(&window)
+    .fetch_one(db)
+    .await?;
+    if i64::from(n) < max {
+        return Ok(None);
+    }
+    sqlx::query(
+        "update login_failures set failures = 0, locked_until = now() + $2::interval \
+         where username = $1",
+    )
+    .bind(lock_key(username))
+    .bind(&window)
+    .execute(db)
+    .await?;
+    log_event(db, username, "login locked", 401).await;
+    Ok(Some(minutes))
+}
+
+async fn clear_failures(db: &PgPool, username: &str) -> AppResult<()> {
+    sqlx::query("delete from login_failures where username = $1")
+        .bind(lock_key(username))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Checks the user name and password and starts a session: a verified one,
-/// or, for a user with 2FA, one that waits for the code.
+/// or, for a user with 2FA, one that waits for the code. Too many wrong
+/// tries lock the user name for a while (settings `login.max_failures`,
+/// `login.lockout_minutes`).
 pub async fn login(db: &PgPool, username: &str, password: &str) -> AppResult<Started> {
+    if let Some(m) = locked_for(db, username).await? {
+        return Err(locked_error(m));
+    }
     let Some(id) = check_password(db, username, password).await? else {
+        if let Some(m) = count_failure(db, username).await? {
+            return Err(locked_error(m));
+        }
         return Err(AppError::Unauthorized(
             "the user name or the password is wrong".into(),
         ));
@@ -197,6 +276,9 @@ pub async fn login(db: &PgPool, username: &str, password: &str) -> AppResult<Sta
             .bind(id)
             .fetch_one(db)
             .await?;
+    if !has_2fa {
+        clear_failures(db, username).await?;
+    }
     let token = data_encoding::BASE64URL_NOPAD.encode(&random(32)?);
     sqlx::query("insert into sessions (token_hash, user_id, verified) values ($1, $2, $3)")
         .bind(hash_token(&token))
@@ -238,9 +320,21 @@ pub async fn enter_code(db: &PgPool, token: &str, code: &str) -> AppResult<Login
             "the login has expired; enter the password again".into(),
         ));
     };
+    if let Some(m) = locked_for(db, &name).await? {
+        return Err(locked_error(m));
+    }
     if !use_code(db, id, &secret, code).await? {
+        if let Some(m) = count_failure(db, &name).await? {
+            // Locked: the login starts over with the password, later.
+            sqlx::query("delete from sessions where token_hash = $1")
+                .bind(hash_token(token))
+                .execute(db)
+                .await?;
+            return Err(locked_error(m));
+        }
         return Err(AppError::Unauthorized("the code is wrong".into()));
     }
+    clear_failures(db, &name).await?;
     sqlx::query("update sessions set verified = true, seen_at = now() where token_hash = $1")
         .bind(hash_token(token))
         .execute(db)
@@ -286,12 +380,59 @@ pub async fn require(State(s): State<AppState>, mut req: Request, next: Next) ->
     };
     match found {
         Ok(Some((login, true))) => {
+            match missing_2fa(&s.db, &login, req.uri().path()).await {
+                Ok(Some(refused)) => return refused,
+                Ok(None) => {}
+                Err(e) => return e.into_response(),
+            }
             req.extensions_mut().insert(login);
             next.run(req).await
         }
         Ok(_) => AppError::Unauthorized("please log in".into()).into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+/// What a user who must use 2FA (setting `login.require_2fa`) and has not
+/// set it up yet may still reach: their account, to set it up.
+const WITHOUT_2FA: &[&str] = &[
+    "/api/me",
+    "/api/me/totp",
+    "/api/me/totp/confirm",
+    "/api/me/password",
+    "/api/settings/ui",
+];
+
+/// The header that tells the pages to send the user to set up 2FA.
+pub const NEED_2FA: &str = "x-officia-need-2fa";
+
+/// Refuses a request of a user who must set up 2FA first.
+async fn missing_2fa(db: &PgPool, login: &Login, path: &str) -> AppResult<Option<Response>> {
+    let rule = crate::settings::system(db, &[crate::settings::REQUIRE_2FA]).await?;
+    let rule = rule[0].as_str().unwrap_or("none");
+    if rule == "none" || WITHOUT_2FA.contains(&path) || has_totp(db, login.id).await? {
+        return Ok(None);
+    }
+    if rule == "admins" && !crate::access::Actor::user(db, login.id).await?.is_admin() {
+        return Ok(None);
+    }
+    let who = if rule == "admins" {
+        "administrators"
+    } else {
+        "everyone"
+    };
+    Ok(Some(
+        (
+            axum::http::StatusCode::FORBIDDEN,
+            [(NEED_2FA, "1")],
+            axum::Json(serde_json::json!({
+                "error": format!(
+                    "two-factor authentication is required for {who}: set it up on your account page first"
+                )
+            })),
+        )
+            .into_response(),
+    ))
 }
 
 /// Writes a login event to the activity log: there is no session yet for
@@ -645,5 +786,104 @@ mod tests {
         assert!(session(&db, &again.token).await.unwrap().is_none());
         logout(&db, &s.token).await.unwrap();
         assert!(session(&db, &s.token).await.unwrap().is_none());
+    }
+
+    #[sqlx::test]
+    async fn wrong_tries_lock_and_2fa_can_be_required(db: PgPool) {
+        use crate::settings::{self, LOCKOUT_MINUTES, Level, MAX_FAILURES, REQUIRE_2FA};
+        let sys = crate::access::Actor::system();
+        sqlx::query("insert into users (username, password_hash) values ('ann', $1)")
+            .bind(hash_password("secret-1").unwrap())
+            .execute(&db)
+            .await
+            .unwrap();
+        settings::set(
+            &db,
+            &sys,
+            MAX_FAILURES,
+            Level::System,
+            &serde_json::json!(3),
+        )
+        .await
+        .unwrap();
+        settings::set(
+            &db,
+            &sys,
+            LOCKOUT_MINUTES,
+            Level::System,
+            &serde_json::json!(5),
+        )
+        .await
+        .unwrap();
+        // Two wrong tries, then the right one: it clears the count.
+        for _ in 0..2 {
+            assert!(login(&db, "ann", "nope-nope").await.is_err());
+        }
+        login(&db, "ann", "secret-1").await.unwrap();
+        // Three in a row lock, the right password too, and the case of the
+        // name does not matter. Unknown names lock alike.
+        for _ in 0..3 {
+            let _ = login(&db, "Ann", "nope-nope").await;
+        }
+        let e = login(&db, "ann", "secret-1")
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("locked for 5 more minutes"), "{e}");
+        for _ in 0..3 {
+            let _ = login(&db, "nobody", "nope-nope").await;
+        }
+        assert!(
+            login(&db, "nobody", "x")
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("locked")
+        );
+        // The lock ends.
+        sqlx::query("update login_failures set locked_until = now() - interval '1 second'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let s = login(&db, "ann", "secret-1").await.unwrap();
+        let (ann, _) = session(&db, &s.token).await.unwrap().unwrap();
+
+        // Required 2FA: without it ann reaches only her account.
+        settings::set(
+            &db,
+            &sys,
+            REQUIRE_2FA,
+            Level::System,
+            &serde_json::json!("everyone"),
+        )
+        .await
+        .unwrap();
+        let refused = missing_2fa(&db, &ann, "/api/trees").await.unwrap().unwrap();
+        assert_eq!(refused.status(), axum::http::StatusCode::FORBIDDEN);
+        assert!(refused.headers().contains_key(NEED_2FA));
+        assert!(
+            missing_2fa(&db, &ann, "/api/me/totp")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // For administrators only, she is not concerned.
+        settings::set(
+            &db,
+            &sys,
+            REQUIRE_2FA,
+            Level::System,
+            &serde_json::json!("admins"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            missing_2fa(&db, &ann, "/api/trees")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

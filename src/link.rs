@@ -28,7 +28,7 @@ use crate::{
     AppState,
     access::Actor,
     error::{AppError, AppResult},
-    exchange::{self, FOLDER, MAX_FILES, MAX_UPLOAD, META, TYPES},
+    exchange::{self, FOLDER, META, TYPES},
     tree,
 };
 
@@ -192,7 +192,7 @@ impl Link {
             blocked: Mutex::new(BTreeMap::new()),
         });
         if fresh {
-            let files = link.read_dir()?;
+            let files = link.read_dir(exchange::limits(db).await?)?;
             if files.iter().any(|(p, _)| !p.ends_with(FOLDER)) {
                 let r = exchange::import(db, &Actor::system(), folder, files.clone(), true).await?;
                 if r.applied {
@@ -243,7 +243,7 @@ impl Link {
 
     /// The definition files in the directory, as an import takes them.
     /// Hidden files and directories, such as `.git`, are left out.
-    pub fn read_dir(&self) -> AppResult<Vec<(String, String)>> {
+    pub fn read_dir(&self, lim: exchange::Limits) -> AppResult<Vec<(String, String)>> {
         let mut out = Vec::new();
         let mut total = 0usize;
         let mut todo = vec![(self.dir.clone(), String::new())];
@@ -265,7 +265,7 @@ impl Link {
                         AppError::BadRequest(format!("“{prefix}{name}” is not a text file"))
                     })?;
                     total += text.len();
-                    if total > MAX_UPLOAD || out.len() >= MAX_FILES {
+                    if total > lim.bytes || out.len() >= lim.files {
                         return Err(AppError::BadRequest(
                             "the linked directory holds too much to import".into(),
                         ));
@@ -301,7 +301,7 @@ impl Link {
         apply: bool,
     ) -> AppResult<exchange::Report> {
         let _held = self.blocked.lock().await;
-        let files = self.read_dir()?;
+        let files = self.read_dir(exchange::limits(db).await?)?;
         let r = exchange::import(db, who, self.folder, files.clone(), apply).await?;
         if r.applied {
             self.record(db, &files).await?;

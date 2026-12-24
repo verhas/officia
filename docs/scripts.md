@@ -65,7 +65,7 @@ server, only what a short text needs.
 | `run.attachments` | The attached objects the user may read (see below) |
 | `run.user.name` | The user who looks or acts |
 | `run.user.groups` | The names of their groups and roles, groups inside groups included |
-| `run.config` | Settings for scripts, by key, such as `run.config["calendar.holidays"]`, a list of `{"date", "name"}` ([settings.md](settings.md)) |
+| `run.config` | Settings for scripts, by key, such as `run.config["calendar.holidays"]`, a list of `{"date", "name"}`, `"calendar.week_start"` and `"ui.time_zone"` ([settings.md](settings.md)) |
 
 Each item of **`run.history`** has:
 
@@ -168,7 +168,7 @@ files, no network, no clock. What a script knows comes from `run` and
   `result` are called. Constants at the top (`LIMIT = 1000`) are the place
   for a company's numbers.
 - Numbers from forms are integers or floats as typed: `349` and `349.5`.
-- Limits of one call: 3 seconds, a million loop rounds and calls, 64 MiB.
+- Limits of one call: 3 seconds, a million loop rounds and calls, 64 MiB, calls 200 deep; the settings `scripts.max_*` change them.
 
 The script editor checks the syntax, names that do not exist and the two
 functions while you type, and underlines what is wrong; publishing refuses a

@@ -29,6 +29,7 @@ use crate::{
 
 /// What kind of value a setting, or a field of a list's records, holds.
 pub enum Kind {
+    Bool,
     Int {
         min: i64,
         max: i64,
@@ -41,6 +42,12 @@ pub enum Kind {
     Choice(&'static [(&'static str, &'static str)]),
     /// A date written as YYYY-MM-DD.
     Date,
+    /// A time zone name of the IANA database, such as Europe/Budapest, or
+    /// empty. The page checks that the browser knows it.
+    TimeZone,
+    /// A moment, stored in UTC as RFC 3339 (2027-01-31T13:05:00Z). The page
+    /// shows and takes it in the user's time zone.
+    DateTime,
     /// A list of records with these fields, at most `max` of them.
     List {
         fields: &'static [Field],
@@ -77,12 +84,41 @@ pub const IDLE_MINUTES: &str = "login.idle_minutes";
 pub const LONGEST_HOURS: &str = "login.longest_hours";
 pub const CODE_MINUTES: &str = "login.code_minutes";
 pub const PASSWORD_MIN: &str = "login.password_min_length";
+pub const REQUIRE_2FA: &str = "login.require_2fa";
+pub const MAX_FAILURES: &str = "login.max_failures";
+pub const LOCKOUT_MINUTES: &str = "login.lockout_minutes";
+pub const ACT_AS: &str = "login.act_as";
 pub const SCRIPT_KIB: &str = "scripts.max_kib";
+pub const SCRIPT_STEPS: &str = "scripts.max_steps";
+pub const SCRIPT_MIB: &str = "scripts.max_memory_mib";
+pub const SCRIPT_SECONDS: &str = "scripts.max_seconds";
+pub const SCRIPT_DEPTH: &str = "scripts.max_depth";
+pub const UPLOAD_MIB: &str = "files.max_upload_mib";
+pub const IMPORT_MIB: &str = "import.max_mib";
+pub const IMPORT_FILES: &str = "import.max_files";
+pub const LOG_DAYS: &str = "keep.log_days";
+pub const TRASH_DAYS: &str = "keep.trash_days";
+pub const INBOX_DAYS: &str = "keep.inbox_days";
 pub const HOLIDAYS: &str = "calendar.holidays";
+pub const WEEK_START: &str = "calendar.week_start";
+pub const COMPANY: &str = "company.name";
+pub const MESSAGES: &str = "company.messages";
 pub const MCP_ACCESS: &str = "mcp.access";
+pub const MCP_IDLE_DAYS: &str = "mcp.token_idle_days";
+pub const MCP_LONGEST_DAYS: &str = "mcp.token_longest_days";
+pub const MCP_GOD: &str = "mcp.god_mode";
+pub const MCP_ACT_AS: &str = "mcp.act_as";
 pub const MCP_MINE: &str = "mcp.agent_access";
 pub const THEME: &str = "ui.theme";
+pub const TIME_ZONE: &str = "ui.time_zone";
+pub const DATE_FORMAT: &str = "ui.date_format";
+pub const START_PAGE: &str = "ui.start_page";
+pub const SUBFOLDERS: &str = "ui.include_subfolders";
+pub const SORT_BY: &str = "ui.sort_by";
+pub const SORT_ORDER: &str = "ui.sort_order";
+pub const OPEN_IN: &str = "ui.open_in";
 pub const INBOX_REFRESH: &str = "ui.inbox_refresh_seconds";
+pub const LOG_PAGE: &str = "ui.log_page_size";
 
 const ACCESS: &[(&str, &str)] = &[
     ("off", "Off"),
@@ -90,86 +126,253 @@ const ACCESS: &[(&str, &str)] = &[
     ("write", "Read and change"),
 ];
 
+const fn whole(min: i64, max: i64, unit: &'static str) -> Kind {
+    Kind::Int { min, max, unit }
+}
+
+/// A system-wide setting.
+const fn sys(
+    key: &'static str,
+    title: &'static str,
+    description: &'static str,
+    kind: Kind,
+    default: &'static str,
+) -> Setting {
+    Setting {
+        key,
+        title,
+        description,
+        scope: Scope::System,
+        kind,
+        default,
+        scripts: false,
+    }
+}
+
+/// A personal setting; its system-wide value is everyone's default.
+const fn own(
+    key: &'static str,
+    title: &'static str,
+    description: &'static str,
+    kind: Kind,
+    default: &'static str,
+) -> Setting {
+    Setting {
+        scope: Scope::Personal,
+        ..sys(key, title, description, kind, default)
+    }
+}
+
+impl Setting {
+    /// Scripts read it too.
+    const fn for_scripts(self) -> Self {
+        Setting {
+            scripts: true,
+            ..self
+        }
+    }
+}
+
 pub static SETTINGS: &[Setting] = &[
-    Setting {
-        key: IDLE_MINUTES,
-        title: "Log out after inactivity",
-        description: "A session ends when it has not been used for this long, and \
-            the user logs in again.",
-        scope: Scope::System,
-        kind: Kind::Int {
-            min: 5,
-            max: 10080,
-            unit: "minutes",
+    // ---- logging in
+    sys(
+        IDLE_MINUTES,
+        "Log out after inactivity",
+        "A session ends when it has not been used for this long, and the user logs in again.",
+        whole(5, 10080, "minutes"),
+        "480",
+    ),
+    sys(
+        LONGEST_HOURS,
+        "Longest session",
+        "A session ends this long after the login even if it is in use.",
+        whole(1, 2160, "hours"),
+        "168",
+    ),
+    sys(
+        CODE_MINUTES,
+        "Time to enter the 2FA code",
+        "After the password, how long the login waits for the code from the authenticator app.",
+        whole(1, 30, "minutes"),
+        "5",
+    ),
+    sys(
+        PASSWORD_MIN,
+        "Shortest password",
+        "New passwords need at least this many characters. Passwords set before keep working.",
+        whole(8, 128, "characters"),
+        "8",
+    ),
+    sys(
+        REQUIRE_2FA,
+        "Require two-factor authentication",
+        "Who must use a code from an authenticator app. Someone who must and has not set it \
+         up yet can only reach their account page until they do.",
+        Kind::Choice(&[
+            ("none", "Nobody: each user decides"),
+            ("admins", "Administrators"),
+            ("everyone", "Everyone"),
+        ]),
+        "\"none\"",
+    ),
+    sys(
+        MAX_FAILURES,
+        "Lock after wrong passwords",
+        "After this many wrong passwords or 2FA codes in a row, logging in with that user name \
+         is locked for a while. 0 never locks. Unknown user names are counted alike, so the \
+         lock tells nobody which names exist.",
+        whole(0, 100, "tries"),
+        "10",
+    ),
+    sys(
+        LOCKOUT_MINUTES,
+        "Lock time",
+        "How long a login stays locked after too many wrong tries.",
+        whole(1, 1440, "minutes"),
+        "15",
+    ),
+    sys(
+        ACT_AS,
+        "Acting as another user",
+        "Whether an administrator may act in another user's name, to see what they see. The \
+         activity log records both names. In development the tree page offers it at the top.",
+        Kind::Choice(&[
+            ("off", "Never"),
+            ("development", "In development only"),
+            ("always", "Always"),
+        ]),
+        "\"development\"",
+    ),
+    // ---- scripts
+    sys(
+        SCRIPT_KIB,
+        "Largest workflow script",
+        "A workflow script may be at most this big. Scripts are meant to stay small: what needs \
+         more belongs in the application. Larger scripts already saved stay, but cannot be \
+         published again until they are shorter. 64 KiB is the most the server allows.",
+        whole(1, 64, "KiB"),
+        "64",
+    ),
+    sys(
+        SCRIPT_STEPS,
+        "Steps of a script call",
+        "How many loop rounds and function calls one call of a script may make before it is \
+         stopped.",
+        whole(10_000, 100_000_000, "steps"),
+        "1000000",
+    ),
+    sys(
+        SCRIPT_MIB,
+        "Memory of a script call",
+        "How much memory one call of a script may use.",
+        whole(8, 1024, "MiB"),
+        "64",
+    ),
+    sys(
+        SCRIPT_SECONDS,
+        "Time of a script call",
+        "How long one call of a script may run. A step waits for it, so keep it short.",
+        whole(1, 60, "seconds"),
+        "3",
+    ),
+    sys(
+        SCRIPT_DEPTH,
+        "Depth of calls in a script",
+        "How deep functions of a script may call each other.",
+        whole(20, 1000, "calls"),
+        "200",
+    ),
+    // ---- files and import
+    sys(
+        UPLOAD_MIB,
+        "Largest upload",
+        "How much can be uploaded at once into a folder. The server never takes more than \
+         1024 MiB.",
+        whole(1, 1024, "MiB"),
+        "100",
+    ),
+    sys(
+        IMPORT_MIB,
+        "Largest import",
+        "How big the files of one import of definitions may be together.",
+        whole(1, 1024, "MiB"),
+        "32",
+    ),
+    sys(
+        IMPORT_FILES,
+        "Most files in an import",
+        "How many files one import of definitions may have.",
+        whole(100, 100_000, "files"),
+        "5000",
+    ),
+    // ---- keeping
+    sys(
+        LOG_DAYS,
+        "Keep the activity log",
+        "Entries of the activity log older than this are deleted, once an hour. 0 keeps them \
+         for ever.",
+        whole(0, 36500, "days"),
+        "0",
+    ),
+    sys(
+        TRASH_DAYS,
+        "Keep the Trash",
+        "What has been in the Trash longer than this is deleted for good, once an hour, with \
+         its history. 0 keeps it for ever. Something that is still needed stays: a run's main \
+         form while the run exists, a policy or form something still uses.",
+        whole(0, 36500, "days"),
+        "0",
+    ),
+    sys(
+        INBOX_DAYS,
+        "Keep inbox notices",
+        "Inbox notices older than this are removed, once an hour; a hand over still waiting \
+         stays. 0 keeps them until their user dismisses them.",
+        whole(0, 36500, "days"),
+        "0",
+    ),
+    // ---- the company and its calendar
+    sys(
+        COMPANY,
+        "Company name",
+        "Shown at the top of every page and in the browser's tab. Empty: Officia.",
+        Kind::Text { max: 100 },
+        "\"\"",
+    ),
+    sys(
+        MESSAGES,
+        "Messages",
+        "Messages everyone sees at the top of every page between their start and end, such as \
+         planned maintenance. Each user can close a message for themselves.",
+        Kind::List {
+            fields: &[
+                Field {
+                    key: "start",
+                    title: "From",
+                    kind: Kind::DateTime,
+                },
+                Field {
+                    key: "end",
+                    title: "Until",
+                    kind: Kind::DateTime,
+                },
+                Field {
+                    key: "text",
+                    title: "Message",
+                    kind: Kind::Text { max: 500 },
+                },
+            ],
+            max: 50,
         },
-        default: "480",
-        scripts: false,
-    },
-    Setting {
-        key: LONGEST_HOURS,
-        title: "Longest session",
-        description: "A session ends this long after the login even if it is in use.",
-        scope: Scope::System,
-        kind: Kind::Int {
-            min: 1,
-            max: 2160,
-            unit: "hours",
-        },
-        default: "168",
-        scripts: false,
-    },
-    Setting {
-        key: CODE_MINUTES,
-        title: "Time to enter the 2FA code",
-        description: "After the password, how long the login waits for the code \
-            from the authenticator app.",
-        scope: Scope::System,
-        kind: Kind::Int {
-            min: 1,
-            max: 30,
-            unit: "minutes",
-        },
-        default: "5",
-        scripts: false,
-    },
-    Setting {
-        key: PASSWORD_MIN,
-        title: "Shortest password",
-        description: "New passwords need at least this many characters. Passwords \
-            set before keep working.",
-        scope: Scope::System,
-        kind: Kind::Int {
-            min: 8,
-            max: 128,
-            unit: "characters",
-        },
-        default: "8",
-        scripts: false,
-    },
-    Setting {
-        key: SCRIPT_KIB,
-        title: "Largest workflow script",
-        description: "A workflow script may be at most this big. Scripts are meant to \
-            stay small: what needs more belongs in the application. Larger scripts \
-            already saved stay, but cannot be published again until they are \
-            shorter. 64 KiB is the most the server allows.",
-        scope: Scope::System,
-        kind: Kind::Int {
-            min: 1,
-            max: 64,
-            unit: "KiB",
-        },
-        default: "64",
-        scripts: false,
-    },
-    Setting {
-        key: HOLIDAYS,
-        title: "Public holidays",
-        description: "Days off besides the weekends. Workflow scripts read them as \
-            run.config[\"calendar.holidays\"]; the leave request does not count them \
-            as working days.",
-        scope: Scope::System,
-        kind: Kind::List {
+        "[]",
+    ),
+    sys(
+        HOLIDAYS,
+        "Public holidays",
+        "Days off besides the weekends. Workflow scripts read them as \
+         run.config[\"calendar.holidays\"]; the leave request does not count them as working \
+         days.",
+        Kind::List {
             fields: &[
                 Field {
                     key: "date",
@@ -184,58 +387,166 @@ pub static SETTINGS: &[Setting] = &[
             ],
             max: 400,
         },
-        default: "[]",
-        scripts: true,
-    },
-    Setting {
-        key: MCP_ACCESS,
-        title: "AI agents (MCP)",
-        description: "What AI agents connected over MCP may do, at most, for anyone: \
-            nothing, only read what their user may read, or also change it as \
-            their user may. Each user can narrow it for their own agents. The MCP \
-            server is not built yet; it will follow this.",
-        scope: Scope::System,
-        kind: Kind::Choice(ACCESS),
-        default: "\"off\"",
-        scripts: false,
-    },
-    Setting {
-        key: MCP_MINE,
-        title: "My AI agents (MCP)",
-        description: "What AI agents acting for you may do. The system-wide \
-            setting mcp.access is the most they can, whatever is chosen here.",
-        scope: Scope::Personal,
-        kind: Kind::Choice(ACCESS),
-        default: "\"read\"",
-        scripts: false,
-    },
-    Setting {
-        key: THEME,
-        title: "Colours",
-        description: "Light or dark pages, or as the computer is set.",
-        scope: Scope::Personal,
-        kind: Kind::Choice(&[
+        "[]",
+    )
+    .for_scripts(),
+    sys(
+        WEEK_START,
+        "First day of the week",
+        "For scripts that count in weeks, as run.config[\"calendar.week_start\"].",
+        Kind::Choice(&[
+            ("monday", "Monday"),
+            ("sunday", "Sunday"),
+            ("saturday", "Saturday"),
+        ]),
+        "\"monday\"",
+    )
+    .for_scripts(),
+    // ---- AI agents
+    sys(
+        MCP_ACCESS,
+        "AI agents (MCP)",
+        "What AI agents connected over MCP may do, at most, for anyone: nothing, only read what \
+         their user may read, or also change it as their user may. Each user can narrow it for \
+         their own agents. The MCP server is not built yet; it will follow this.",
+        Kind::Choice(ACCESS),
+        "\"off\"",
+    ),
+    sys(
+        MCP_IDLE_DAYS,
+        "Agent login unused",
+        "An AI agent's login ends when it has not been used for this long; its user then \
+         approves it again. For the MCP server to come.",
+        whole(1, 365, "days"),
+        "30",
+    ),
+    sys(
+        MCP_LONGEST_DAYS,
+        "Agent login at most",
+        "An AI agent's login ends this long after its user approved it, used or not. For the \
+         MCP server to come.",
+        whole(1, 3650, "days"),
+        "90",
+    ),
+    sys(
+        MCP_GOD,
+        "Agents in god mode",
+        "Whether an AI agent of an administrator may use god mode, past every access policy. \
+         For the MCP server to come.",
+        Kind::Bool,
+        "false",
+    ),
+    sys(
+        MCP_ACT_AS,
+        "Agents acting as another user",
+        "Whether an AI agent of an administrator may act in another user's name, where people \
+         may (login.act_as). For the MCP server to come.",
+        Kind::Bool,
+        "false",
+    ),
+    own(
+        MCP_MINE,
+        "My AI agents (MCP)",
+        "What AI agents acting for you may do. The system-wide setting mcp.access is the most \
+         they can, whatever is chosen here.",
+        Kind::Choice(ACCESS),
+        "\"read\"",
+    ),
+    // ---- the pages
+    own(
+        THEME,
+        "Colours",
+        "Light or dark pages, or as the computer is set.",
+        Kind::Choice(&[
             ("auto", "As the system"),
             ("light", "Light"),
             ("dark", "Dark"),
         ]),
-        default: "\"auto\"",
-        scripts: false,
-    },
-    Setting {
-        key: INBOX_REFRESH,
-        title: "Inbox refresh",
-        description: "How often the tree page looks for new entries in the inbox, \
-            such as offers to a group that someone else took.",
-        scope: Scope::Personal,
-        kind: Kind::Int {
-            min: 5,
-            max: 3600,
-            unit: "seconds",
-        },
-        default: "20",
-        scripts: false,
-    },
+        "\"auto\"",
+    ),
+    own(
+        TIME_ZONE,
+        "Time zone",
+        "The time zone times are shown in, such as Europe/Budapest. Empty: the computer's. \
+         Scripts read the system-wide value as run.config[\"ui.time_zone\"].",
+        Kind::TimeZone,
+        "\"\"",
+    )
+    .for_scripts(),
+    own(
+        DATE_FORMAT,
+        "Date format",
+        "How dates and times are written on the pages.",
+        Kind::Choice(&[
+            ("browser", "As the browser's language"),
+            ("iso", "2027-01-31 14:05"),
+            ("european", "31.01.2027 14:05"),
+            ("british", "31/01/2027 14:05"),
+            ("american", "01/31/2027 2:05 PM"),
+        ]),
+        "\"browser\"",
+    ),
+    own(
+        START_PAGE,
+        "After logging in",
+        "The page that opens after the login, unless the login was asked for by a page.",
+        Kind::Choice(&[
+            ("trees", "The first tree"),
+            ("last", "The folder I was in last"),
+            ("inbox", "The inbox"),
+        ]),
+        "\"trees\"",
+    ),
+    own(
+        SUBFOLDERS,
+        "Include subfolders",
+        "Whether a folder lists what is in its subfolders too, when the tree page opens.",
+        Kind::Bool,
+        "false",
+    ),
+    own(
+        SORT_BY,
+        "Sort folders by",
+        "The column a folder's list is sorted by when the tree page opens.",
+        Kind::Choice(&[
+            ("name", "Name"),
+            ("type", "Type"),
+            ("size", "Size"),
+            ("modified", "Modified"),
+            ("policy", "Access policy"),
+            ("owner", "Owner"),
+        ]),
+        "\"name\"",
+    ),
+    own(
+        SORT_ORDER,
+        "Sort order",
+        "Ascending or descending, with the column above.",
+        Kind::Choice(&[("asc", "Ascending"), ("desc", "Descending")]),
+        "\"asc\"",
+    ),
+    own(
+        OPEN_IN,
+        "Open in",
+        "Where editors, workflow runs and files open from the tree page.",
+        Kind::Choice(&[("new", "A new tab"), ("same", "The same tab")]),
+        "\"new\"",
+    ),
+    own(
+        INBOX_REFRESH,
+        "Inbox refresh",
+        "How often the tree page looks for new entries in the inbox, such as offers to a group \
+         that someone else took.",
+        whole(5, 3600, "seconds"),
+        "20",
+    ),
+    own(
+        LOG_PAGE,
+        "Activity log page",
+        "How many entries of the activity log load at once (administrators).",
+        whole(10, 1000, "entries"),
+        "100",
+    ),
 ];
 
 pub fn find(key: &str) -> Option<&'static Setting> {
@@ -253,6 +564,9 @@ fn default_of(s: &Setting) -> Value {
 /// The kind as the settings page reads it.
 fn describe(k: &Kind) -> Value {
     match k {
+        Kind::Bool => json!({"type": "bool"}),
+        Kind::DateTime => json!({"type": "datetime"}),
+        Kind::TimeZone => json!({"type": "timezone"}),
         Kind::Int { min, max, unit } => {
             json!({"type": "int", "min": min, "max": max, "unit": unit})
         }
@@ -294,6 +608,31 @@ fn is_date(s: &str) -> bool {
 /// without unknown fields. The error says what is wrong.
 fn check(k: &Kind, v: &Value) -> Result<Value, String> {
     match (k, v) {
+        (Kind::TimeZone, Value::String(s)) => {
+            let t = s.trim();
+            let ok = t.is_empty()
+                || (t.len() <= 64
+                    && t.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && t.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c)));
+            if ok {
+                Ok(json!(t))
+            } else {
+                Err("must be a time zone such as Europe/Budapest, or empty".into())
+            }
+        }
+        (Kind::TimeZone, _) => Err("must be a time zone such as Europe/Budapest".into()),
+        (Kind::Bool, Value::Bool(_)) => Ok(v.clone()),
+        (Kind::Bool, _) => Err("must be true or false".into()),
+        (Kind::DateTime, Value::String(s)) => {
+            use time::format_description::well_known::Rfc3339;
+            time::OffsetDateTime::parse(s.trim(), &Rfc3339)
+                .ok()
+                .and_then(|t| t.to_offset(time::UtcOffset::UTC).format(&Rfc3339).ok())
+                .map(Value::String)
+                .ok_or_else(|| "must be a moment such as 2027-01-31T13:05:00Z".into())
+        }
+        (Kind::DateTime, _) => Err("must be a moment such as 2027-01-31T13:05:00Z".into()),
         (Kind::Int { min, max, unit }, v) => match v.as_i64() {
             Some(n) if (*min..=*max).contains(&n) => Ok(json!(n)),
             Some(_) => Err(format!("must be from {min} to {max} {unit}")),
@@ -410,12 +749,36 @@ pub async fn for_scripts(db: &PgPool) -> AppResult<Value> {
     ))
 }
 
-/// The personal settings the pages apply, for the actor.
+/// What the pages apply for the actor: their `ui.*` settings without the
+/// prefix, the company's name, and the messages showing now.
 pub async fn ui(db: &PgPool, who: &Actor) -> AppResult<Value> {
-    Ok(json!({
-        "theme": for_user(db, who.user_id, THEME).await?,
-        "inbox_refresh_seconds": for_user(db, who.user_id, INBOX_REFRESH).await?,
-    }))
+    let mut out = Map::new();
+    for s in SETTINGS.iter().filter(|s| s.key.starts_with("ui.")) {
+        out.insert(
+            s.key["ui.".len()..].to_string(),
+            for_user(db, who.user_id, s.key).await?,
+        );
+    }
+    let v = system(db, &[COMPANY, MESSAGES]).await?;
+    out.insert("company".into(), v[0].clone());
+    let now = time::OffsetDateTime::now_utc();
+    let parse = |x: &Value| {
+        x.as_str().and_then(|s| {
+            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+        })
+    };
+    let showing: Vec<Value> = v[1]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            parse(&m["start"]).is_some_and(|s| s <= now)
+                && parse(&m["end"]).is_some_and(|e| now < e)
+        })
+        .cloned()
+        .collect();
+    out.insert("messages".into(), Value::Array(showing));
+    Ok(Value::Object(out))
 }
 
 /// A setting as the settings page shows it.
@@ -657,7 +1020,7 @@ mod tests {
             for_user(&db, mia.user_id, THEME).await.unwrap(),
             json!("dark")
         );
-        // Scripts see the holidays, and nothing else.
+        // Scripts see what is marked for them, and nothing else.
         set(
             &db,
             &admin,
@@ -669,7 +1032,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             for_scripts(&db).await.unwrap(),
-            json!({"calendar.holidays": [{"date": "2027-12-25", "name": "Christmas"}]})
+            json!({
+                "calendar.holidays": [{"date": "2027-12-25", "name": "Christmas"}],
+                "calendar.week_start": "monday",
+                "ui.time_zone": "",
+            })
         );
     }
 }

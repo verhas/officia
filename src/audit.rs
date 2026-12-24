@@ -245,7 +245,7 @@ pub async fn page(
     .bind(before)
     .bind(user)
     .bind(object)
-    .bind(limit.clamp(1, 500))
+    .bind(limit.clamp(1, 1000))
     .fetch_all(db)
     .await?;
     let all: Vec<Uuid> = entries.iter().flat_map(|e| e.ids.iter().copied()).collect();

@@ -103,7 +103,7 @@ async function api(method,path,body){
   return d;
 }
 let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),5000)}
-const when=d=>new Date(d).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
+const when=d=>window.officiaWhen?officiaWhen(d):new Date(d).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
 
 let V=null,TYPES={},RIGHTS={},frameKey='';
 /* Titles come from the version the run uses now; an older step may name

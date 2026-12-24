@@ -236,6 +236,17 @@ pub fn god_requested(headers: &axum::http::HeaderMap) -> bool {
     headers.get("x-officia-god").and_then(|v| v.to_str().ok()) == Some("1")
 }
 
+/// Whether administrators may act as others here: the setting
+/// `login.act_as`, where "development" means in development mode.
+pub async fn act_as_allowed(db: &PgPool, dev: bool) -> AppResult<bool> {
+    let v = crate::settings::system(db, &[crate::settings::ACT_AS]).await?;
+    Ok(match v[0].as_str() {
+        Some("always") => true,
+        Some("development") => dev,
+        _ => false,
+    })
+}
+
 /// Whether the logged-in user (not the one acted as) is an administrator.
 pub async fn login_is_admin(db: &PgPool, login: &str) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
@@ -309,11 +320,11 @@ impl FromRequestParts<AppState> for Actor {
             });
         }
         if login != name {
-            // Acting in someone else's name is for administrators, and only
-            // in development until standing in for others exists.
-            if !s.dev {
+            // Acting in someone else's name is for administrators, where the
+            // setting login.act_as allows it.
+            if !act_as_allowed(&s.db, s.dev).await? {
                 return Err(AppError::Forbidden(format!(
-                    "{login} may not act as {name}: acting as another user is for development only"
+                    "{login} may not act as {name}: acting as another user is not allowed here"
                 )));
             }
             let login_actor = Actor::user(&s.db, find(login.clone()).await?).await?;

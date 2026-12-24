@@ -55,6 +55,7 @@ ol{margin:0 0 12px;padding-left:20px}
   </section>
   <section aria-labelledby="h2fa">
     <h2 id="h2fa">Two-factor authentication</h2>
+    <p class="err" id="must2fa" hidden>Two-factor authentication is required here. Set it up below to use Officia.</p>
     <div id="tfa"></div>
   </section>
   <section aria-labelledby="hpw">
@@ -74,6 +75,7 @@ ol{margin:0 0 12px;padding-left:20px}
 <script src="/common/menu.js"></script>
 <script>
 {
+if(new URLSearchParams(location.search).has('need2fa'))document.querySelector('#must2fa').hidden=false;
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(method,path,body){

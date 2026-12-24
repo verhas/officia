@@ -11,6 +11,7 @@ mod error;
 mod exchange;
 mod groups;
 mod link;
+mod maintenance;
 mod owners;
 mod runs;
 mod script;
@@ -85,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
         Some((dir, folder)) => Some(link::Link::start(&db, dir.clone(), folder, fresh).await?),
         None => None,
     };
+    maintenance::start(db.clone());
     let state = AppState {
         db,
         link,

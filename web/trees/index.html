@@ -302,6 +302,7 @@ async function refresh(){
 }
 async function navigate(id){
   S.view=null;
+  if(id&&S.me?.login)localStorage.setItem('officia.last',JSON.stringify({login:S.me.login,node:id}));
   if(id!==S.cur){S.sel.clear();S.anchor=null;S.filter='';$('#flt').value=''}
   S.cur=id;await loadListing();
   if(S.cur&&location.hash.slice(1)!==S.cur)location.hash=S.cur;
@@ -350,7 +351,7 @@ function rows(){
   return words.length?[...ns.filter(hit),...ls.filter(hit)]:[...ns,...ls];
 }
 const size=b=>b==null?'':b<1024?b+' B':b<1048576?(b/1024).toFixed(1)+' KB':(b/1048576).toFixed(1)+' MB';
-const when=s=>{const d=new Date(s);return isNaN(d)?'':d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})};
+const when=s=>window.officiaWhen?officiaWhen(s):new Date(s).toLocaleString();
 const cutKeys=()=>new Set(S.clip?.mode==='move'?[...S.clip.nodes.map(i=>'n:'+i),...S.clip.leaves.map(i=>'l:'+i)]:[]);
 function renderList(){
   const el=$('#list');
@@ -646,10 +647,10 @@ $('#list').addEventListener('click',async e=>{
 
 /* ---------- activity log (administrators) ---------- */
 async function showLog(more){
-  const q=new URLSearchParams({limit:'100'});if(S.logUser)q.set('user',S.logUser);if(S.logObj)q.set('object',S.logObj);
+  const per=window.officiaPrefs?.().log_page_size||100,q=new URLSearchParams({limit:String(per)});if(S.logUser)q.set('user',S.logUser);if(S.logObj)q.set('object',S.logObj);
   if(more&&S.log?.entries.length)q.set('before',S.log.entries.at(-1).id);
   let pg;try{pg=await api('GET','/log?'+q)}catch(e){return fail(e)}
-  if(more&&S.log){S.log.entries.push(...pg.entries);Object.assign(S.log.refs,pg.refs);S.log.done=pg.entries.length<100}else S.log={...pg,done:pg.entries.length<100};
+  if(more&&S.log){S.log.entries.push(...pg.entries);Object.assign(S.log.refs,pg.refs);S.log.done=pg.entries.length<per}else S.log={...pg,done:pg.entries.length<per};
   S.view='log';S.sel.clear();if(location.hash!=='#log')history.replaceState(null,'','#log');render();
 }
 /* What one logged action changed, object by object. */
@@ -771,29 +772,31 @@ async function changeType(it){
    default (double click); the others are buttons. With none, the object is
    shown as data with a warning that says why. */
 const contentUrl=it=>`/api/objects/${it.object_id}/content`;
-const designer=(it,q='')=>window.open(`/form-designer/?object=${it.object_id}${q}`,'_blank');
-const formPage=(it,mode)=>window.open(`/form-designer/?data=${it.object_id}&mode=${mode}`,'_blank');
+/* Opens a page as the setting ui.open_in says: a new tab, or this one. */
+function go(url,_target,features){if(window.officiaPrefs?.().open_in==='same')location.assign(url);else window.open(url,'_blank',features)}
+const designer=(it,q='')=>go(`/form-designer/?object=${it.object_id}${q}`,'_blank');
+const formPage=(it,mode)=>go(`/form-designer/?data=${it.object_id}&mode=${mode}`,'_blank');
 const HANDLERS={
   'acl-editor':{kinds:['acl'],run:(it,o)=>editAcl(it.object_id,o.mode==='read')},
   'group-editor':{kinds:['principal'],run:(it,o)=>editGroup(it.object_id,o.mode==='read')},
   'form-designer':{kinds:['form'],tab:true,run:it=>designer(it)},
-  'workflow-designer':{kinds:['form'],tab:true,run:it=>window.open(`/workflow-designer/?object=${it.object_id}`,'_blank')},
-  'workflow-view':{kinds:['form'],tab:true,run:it=>window.open(`/workflow-designer/?object=${it.object_id}&view=1`,'_blank')},
+  'workflow-designer':{kinds:['form'],tab:true,run:it=>go(`/workflow-designer/?object=${it.object_id}`,'_blank')},
+  'workflow-view':{kinds:['form'],tab:true,run:it=>go(`/workflow-designer/?object=${it.object_id}&view=1`,'_blank')},
   // A run knows its workflow; data made before runs existed does not.
-  'workflow-run':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>window.open(`/workflow-run/?object=${it.object_id}`,'_blank')},
+  'workflow-run':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>go(`/workflow-run/?object=${it.object_id}`,'_blank')},
   'form-preview':{kinds:['form'],tab:true,run:it=>designer(it,'&tab=try&readonly=1')},
   // Filled forms open in the form they fill in; without one, these do not fit.
   'form-fill':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>formPage(it,'edit')},
   'form-view':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>formPage(it,'view')},
-  'script-editor':{kinds:['text'],tab:true,run:it=>window.open(`/script-editor/?object=${it.object_id}`,'_blank')},
-  'script-view':{kinds:['text'],tab:true,run:it=>window.open(`/script-editor/?object=${it.object_id}&view=1`,'_blank')},
+  'script-editor':{kinds:['text'],tab:true,run:it=>go(`/script-editor/?object=${it.object_id}`,'_blank')},
+  'script-view':{kinds:['text'],tab:true,run:it=>go(`/script-editor/?object=${it.object_id}&view=1`,'_blank')},
   'markdown-editor':{kinds:['text'],run:it=>editMarkdown(it,true)},
   'markdown-view':{kinds:['text'],run:it=>editMarkdown(it,false)},
   'text-editor':{kinds:['text'],run:it=>editText(it,true)},
   'text-view':{kinds:['text'],run:it=>editText(it,false)},
   'data-editor':{kinds:['form'],run:it=>editData(it)},
   'data-view':{run:it=>viewData(it)},
-  'file-open':{kinds:['file','blob'],tab:true,run:it=>window.open(contentUrl(it),'_blank','noopener')},
+  'file-open':{kinds:['file','blob'],tab:true,run:it=>go(contentUrl(it),'_blank','noopener')},
   'download':{kinds:['file','blob'],run:it=>{const a=document.createElement('a');a.href=contentUrl(it);a.download=it.name;document.body.append(a);a.click();a.remove()}},
 };
 function openers(it){
@@ -1442,6 +1445,10 @@ $('#who').addEventListener('change',async e=>{
   await refresh();toast(`Now acting as ${S.user}.`);
 });
 (async()=>{
+  // How lists start: the settings ui.include_subfolders, ui.sort_by and ui.sort_order.
+  const u=await(window.officiaUi||Promise.resolve({}));
+  S.deep=!!u.include_subfolders;
+  S.sort={by:{modified:'date',policy:'acl'}[u.sort_by]||u.sort_by||'name',dir:u.sort_order==='desc'?-1:1};
   await loadMe();
   try{S.trees=await api('GET','/trees')}catch(e){$('#list').innerHTML=`<div class="empty">The tree API is not available: ${esc(e.message)}.</div>`;return}
   const ids=[...S.open];await Promise.allSettled(ids.map(id=>loadKids(id).catch(()=>S.open.delete(id))));

@@ -26,8 +26,15 @@ use crate::{
     types, users, workflow,
 };
 
-/// Largest upload accepted, in bytes.
-const MAX_UPLOAD: usize = 100 * 1024 * 1024;
+/// The most an upload request may carry; the setting `files.max_upload_mib`
+/// sets the limit below it.
+const HARD_UPLOAD: usize = 1024 * 1024 * 1024;
+
+/// The upload limit of the settings, in bytes.
+async fn max_upload(db: &sqlx::PgPool) -> AppResult<usize> {
+    let mib = crate::settings::int(db, crate::settings::UPLOAD_MIB).await?;
+    Ok((mib.max(1) as usize * 1024 * 1024).min(HARD_UPLOAD))
+}
 
 /// Logging in and out: the routes that work without a session.
 pub fn public() -> Router<AppState> {
@@ -60,7 +67,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/nodes/{id}/objects", post(add_object))
         .route(
             "/api/nodes/{id}/upload",
-            post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
+            post(upload).layer(DefaultBodyLimit::max(HARD_UPLOAD)),
         )
         .route("/api/leaves", post(link_object))
         .route(
@@ -115,11 +122,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/link/import", post(link_import))
         .route(
             "/api/nodes/{id}/import/preview",
-            post(preview_import).layer(DefaultBodyLimit::max(exchange::MAX_UPLOAD)),
+            post(preview_import).layer(DefaultBodyLimit::max(exchange::HARD_MAX)),
         )
         .route(
             "/api/nodes/{id}/import",
-            post(run_import).layer(DefaultBodyLimit::max(exchange::MAX_UPLOAD)),
+            post(run_import).layer(DefaultBodyLimit::max(exchange::HARD_MAX)),
         )
         .route("/api/objects/{id}/locked", get(form_locked))
         .route("/api/workflows", get(startable_workflows))
@@ -412,15 +419,36 @@ async fn upload(
     State(s): State<AppState>,
     who: Actor,
     Path(node_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
     mut form: Multipart,
 ) -> AppResult<impl IntoResponse> {
+    let max = max_upload(&s.db).await?;
+    let too_large = || {
+        AppError::TooLarge(format!(
+            "the upload is too large: at most {} MiB can be uploaded at once",
+            max / (1024 * 1024)
+        ))
+    };
+    // Refused before reading when the browser says how much comes.
+    let said = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
+    if said.is_some_and(|n| n > max) {
+        return Err(too_large());
+    }
+    let upload_error = |e| upload_error(e, max);
     let mut created = Vec::new();
+    let mut total = 0usize;
     while let Some(field) = form.next_field().await.map_err(upload_error)? {
         let Some(name) = field.file_name().map(str::to_string) else {
             continue;
         };
         let content_type = field.content_type().map(str::to_string);
         let bytes = field.bytes().await.map_err(upload_error)?.to_vec();
+        total += bytes.len();
+        if total > max {
+            return Err(too_large());
+        }
         let content = Content::File {
             content_type,
             bytes,
@@ -531,7 +559,8 @@ async fn me(
         "admin": who.is_admin(),
         "acting_for_other": who.on_behalf_of.is_some(),
         "login_admin": login_admin, "god_allowed": login_admin && actor_admin, "god": who.god,
-        "login": login.name, "act_as_allowed": login_admin && s.dev,
+        "login": login.name,
+        "act_as_allowed": login_admin && access::act_as_allowed(&s.db, s.dev).await?,
         "totp": auth::has_totp(&s.db, login.id).await?,
     })))
 }
@@ -1389,7 +1418,11 @@ struct ImportFiles {
 
 /// The files of an import: a ZIP, or JSON `{"files": [{"path", "text"}]}`
 /// as a browser sends a directory.
-fn import_files(headers: &axum::http::HeaderMap, body: &[u8]) -> AppResult<Vec<(String, String)>> {
+fn import_files(
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+    lim: exchange::Limits,
+) -> AppResult<Vec<(String, String)>> {
     let json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1399,7 +1432,7 @@ fn import_files(headers: &axum::http::HeaderMap, body: &[u8]) -> AppResult<Vec<(
             .map_err(|e| AppError::BadRequest(format!("the files cannot be read: {e}")))?;
         Ok(f.files.into_iter().map(|f| (f.path, f.text)).collect())
     } else {
-        exchange::unzip(body)
+        exchange::unzip(body, lim)
     }
 }
 
@@ -1411,7 +1444,7 @@ async fn preview_import(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> AppResult<impl IntoResponse> {
-    let files = import_files(&headers, &body)?;
+    let files = import_files(&headers, &body, exchange::limits(&s.db).await?)?;
     Ok(Json(exchange::import(&s.db, &who, id, files, false).await?))
 }
 
@@ -1423,7 +1456,7 @@ async fn run_import(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> AppResult<impl IntoResponse> {
-    let files = import_files(&headers, &body)?;
+    let files = import_files(&headers, &body, exchange::limits(&s.db).await?)?;
     Ok(Json(exchange::import(&s.db, &who, id, files, true).await?))
 }
 
@@ -1572,16 +1605,16 @@ async fn put_type(
 }
 
 /// Limits the browser checks before it sends anything.
-async fn limits() -> Json<serde_json::Value> {
-    Json(json!({ "max_upload": MAX_UPLOAD }))
+async fn limits(State(s): State<AppState>) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(json!({ "max_upload": max_upload(&s.db).await? })))
 }
 
 /// Explains a failed upload; a body over the limit gets its own message.
-fn upload_error(e: axum::extract::multipart::MultipartError) -> AppError {
+fn upload_error(e: axum::extract::multipart::MultipartError, max: usize) -> AppError {
     if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
         AppError::TooLarge(format!(
             "the upload is too large: at most {} MiB can be uploaded at once",
-            MAX_UPLOAD / (1024 * 1024)
+            max / (1024 * 1024)
         ))
     } else {
         AppError::BadRequest(format!("the upload failed: {}", e.body_text()))
