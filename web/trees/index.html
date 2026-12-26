@@ -329,7 +329,7 @@ async function toggle(id,ctx){
   if(ctx.open.has(id)){ctx.open.delete(id);return}
   ctx.open.add(id);if(!S.kids.has(id))await loadKids(id);
 }
-function renderForest(){const n=(S.inbox||[]).length,side=S.view==='inbox'||S.view==='trash';$('#forest').innerHTML=`<div class="tn root${S.view==='inbox'?' cur':''}" id="inboxtn" data-inbox style="--d:0" role="button" tabindex="0">📥 <span class="nm">Inbox</span><span id="inboxn" class="badge"${n?'':' hidden'}>${n}</span></div>`+forestHTML({open:S.open,sel:side?null:S.cur,main:true})+`<div class="tn root trashtn${S.view==='trash'?' cur':''}" data-trash style="--d:0" role="button" tabindex="0">🗑 <span class="nm">Trash</span></div>`}
+function renderForest(){const n=(S.inbox||[]).length,side=S.view==='inbox'||S.view==='trash'||S.view==='log';$('#forest').innerHTML=`<div class="tn root${S.view==='inbox'?' cur':''}" id="inboxtn" data-inbox style="--d:0" role="button" tabindex="0">📥 <span class="nm">Inbox</span><span id="inboxn" class="badge"${n?'':' hidden'}>${n}</span></div>`+forestHTML({open:S.open,sel:side?null:S.cur,main:true})+`<div class="tn root trashtn${S.view==='trash'?' cur':''}" data-trash style="--d:0" role="button" tabindex="0">🗑 <span class="nm">Trash</span></div>`}
 $('#forest').addEventListener('click',async e=>{
   const tg=e.target.closest('[data-toggle]');
   if(tg){try{await toggle(tg.dataset.toggle,{open:S.open});saveOpen();renderForest()}catch(x){fail(x)}return}

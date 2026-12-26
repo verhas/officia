@@ -778,14 +778,28 @@ function runCheck(){
 function hl(json){return esc(json).replace(/(&quot;(?:\\.|[^&\\]|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|(-?\d+\.?\d*(?:e[+-]?\d+)?)/g,(m,s,c,b,n)=>s?(c?`<span class="jk">${s}</span>${c}`:`<span class="js">${s}</span>`):`<span class="jn">${m}</span>`)}
 function showData(){$('#pvdata').innerHTML=hl(JSON.stringify(pvData,null,2))}
 const pv=$('#pv');
+/* Numbers are checked as they are typed: keys that cannot be part of a
+   number are not taken, and a value that is wrong (too many decimals, out
+   of range) says so at once, not only when the form is saved. A decimal
+   comma counts as a point. */
+const NUMK=['integer','number','money'];
+const numText=t=>t.trim().replace(/\s+/g,'').replace(',','.');
+function showErr(p,msg){const s=pv.querySelector(`[data-err="${CSS.escape(p)}"]`);if(!s)return;s.textContent=msg;const c=document.getElementById(s.id.slice(0,-2));if(c)c.setAttribute('aria-invalid',msg?'true':'false')}
+function liveCheck(p,v){const f=fieldByPath(p);if(!f)return;showErr(p,v===undefined?'':typeof v!=='number'?'Enter a number, such as 1250.50.':checkValue(f,v))}
+pv.addEventListener('beforeinput',e=>{
+  const el=e.target,k=el.dataset?.k;if(!NUMK.includes(k)||!e.data||!e.inputType.startsWith('insert'))return;
+  const ok=k==='integer'?/^[0-9 -]*$/:/^[0-9 .,-]*$/;
+  if(!ok.test(e.data)){e.preventDefault();showErr(el.dataset.p,k==='integer'?'Only whole numbers: digits, and a minus sign.':'Only digits, a minus sign and one decimal point.')}
+});
 pv.addEventListener('input',e=>{
   const el=e.target,p=el.dataset.p,k=el.dataset.k;if(!p)return;let v;
   if(k==='multi')v=[...pv.querySelectorAll(`input[data-k=multi][data-p="${CSS.escape(p)}"]:checked`)].map(x=>x.value);
   else if(k==='boolean')v=el.checked;
-  else if(['integer','number','money'].includes(k)){const t=el.value.trim();v=t===''?undefined:isFinite(+t)?+t:t}
+  else if(NUMK.includes(k)){const t=numText(el.value);v=t===''?undefined:t!=='-'&&isFinite(+t)?+t:t}
   else if(k==='datetime')v=el.value?tz(el.value):undefined;
   else v=el.value===''?undefined:el.value;
   setAt(pvData,p,v);showData();if(pvChecked)runCheck();
+  if(NUMK.includes(k))liveCheck(p,v);
 });
 pv.addEventListener('click',e=>{const a=e.target.closest('[data-act]');if(!a)return;const p=a.dataset.p;
   if(a.dataset.act==='pickfolder'){const f=fieldByPath(p);pickFolder(getAt(pvData,p),!!f?.writable).then(id=>{if(id===undefined)return;setAt(pvData,p,id);renderTry(true);if(pvChecked)runCheck()});return}
