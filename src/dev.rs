@@ -140,8 +140,9 @@ fn ace(principal: uuid::Uuid, rights: &[&str]) -> Ace {
     }
 }
 
-const DEFINITION_TYPES: [&str; 4] = [
+const DEFINITION_TYPES: [&str; 5] = [
     "workflow-script",
+    "workflow-test",
     "workflow-definition",
     "form-definition",
     "workflow-action-form",
@@ -611,6 +612,14 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     )
     .await?;
     crate::workflow::publish(db, sys, leave.object_id, "1.0.0").await?;
+    // Tests of a script: samples/tests, explained in docs/script-tests.md.
+    add(
+        workflows,
+        crate::script_test::TYPE,
+        "Leave request: approve, tests",
+        text(LEAVE_APPROVE_TEST),
+    )
+    .await?;
 
     let invoice_form = add(
         forms,
@@ -920,6 +929,7 @@ const EXPENSE_SUBMIT: &str = include_str!("../samples/scripts/expense-submit.sta
 const EXPENSE_APPROVE: &str = include_str!("../samples/scripts/expense-approve.star");
 const LEAVE_SUBMIT: &str = include_str!("../samples/scripts/leave-submit.star");
 const LEAVE_APPROVE: &str = include_str!("../samples/scripts/leave-approve.star");
+const LEAVE_APPROVE_TEST: &str = include_str!("../samples/tests/leave-approve.test.star");
 const INVOICE_MATCH: &str = include_str!("../samples/scripts/invoice-match.star");
 const INVOICE_CLARIFIED: &str = include_str!("../samples/scripts/invoice-clarified.star");
 const INVOICE_APPROVE: &str = include_str!("../samples/scripts/invoice-approve.star");

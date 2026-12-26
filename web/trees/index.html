@@ -226,6 +226,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></symbol>
   <symbol id="i-workflow-definition" viewBox="0 0 24 24"><path d="M3.5 4h7v5h-7zM13.5 15h7v5h-7zM7 9v3.5h10V15"/></symbol>
   <symbol id="i-workflow-script" viewBox="0 0 24 24"><path d="M5 3.5h14v17H5zM10 9l-2.5 3 2.5 3M14 9l2.5 3-2.5 3"/></symbol>
+  <symbol id="i-workflow-test" viewBox="0 0 24 24"><path d="M5 3.5h14v17H5zM8.5 12.5l2.5 2.5 4.5-5"/></symbol>
   <symbol id="i-workflow-action-form" viewBox="0 0 24 24"><path d="M5 3.5h14v17H5zM8.5 8h7M8.5 12h3M12 17l2 2 4-4.5"/></symbol>
   <symbol id="i-workflow-instance" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM10 8.5v7l6-3.5z"/></symbol>
   <symbol id="i-other" viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 8h6M9 12h6"/></symbol>
@@ -241,7 +242,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
-const TYPES={note:'Note','markdown-note':'Markdown note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',group:'Group',role:'Role',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run','workflow-action-form':'Workflow action form','workflow-script':'Workflow script'};
+const TYPES={note:'Note','markdown-note':'Markdown note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',group:'Group',role:'Role',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run','workflow-action-form':'Workflow action form','workflow-script':'Workflow script','workflow-test':'Workflow test'};
 const tlabel=t=>t?(S.types||[]).find(x=>x.name===t)?.title||TYPES[t]||t:'Hidden';
 const can=(it,r)=>!!it?.rights?.includes(r);
 const BUILTIN={read:1,write:1,delete:1,'change-policy':1,'hand-over':1,'accept-ownership':1};
@@ -746,7 +747,7 @@ async function manageUsers(){
 }
 $('#usrbtn').addEventListener('click',manageUsers);
 $('#logout').addEventListener('click',()=>window.officiaLogout());
-const TEXTY=['note','markdown-note','workflow-script','workflow-definition','workflow-action-form','form-definition','form-data','workflow-instance'];
+const TEXTY=['note','markdown-note','workflow-script','workflow-test','workflow-definition','workflow-action-form','form-definition','form-data','workflow-instance'];
 /* Text and form data convert into each other, so a note made by mistake can become a filled form. */
 const KIND_TYPES={text:TEXTY,form:TEXTY,file:['file'],blob:['file']};
 const BUILTIN_ONLY=['acl','group','role','workflow-instance'];
@@ -790,6 +791,9 @@ const HANDLERS={
   'form-view':{kinds:['form'],needs:it=>!!it.form_schema,tab:true,run:it=>formPage(it,'view')},
   'script-editor':{kinds:['text'],tab:true,run:it=>go(`/script-editor/?object=${it.object_id}`,'_blank')},
   'script-view':{kinds:['text'],tab:true,run:it=>go(`/script-editor/?object=${it.object_id}&view=1`,'_blank')},
+  'test-editor':{kinds:['text'],tab:true,run:it=>go(`/script-editor/?object=${it.object_id}&test=1`,'_blank')},
+  'test-view':{kinds:['text'],tab:true,run:it=>go(`/script-editor/?object=${it.object_id}&test=1&view=1`,'_blank')},
+  'test-run':{kinds:['text'],tab:true,run:it=>runTests(it.object_id,it.name)},
   'markdown-editor':{kinds:['text'],run:it=>editMarkdown(it,true)},
   'markdown-view':{kinds:['text'],run:it=>editMarkdown(it,false)},
   'text-editor':{kinds:['text'],run:it=>editText(it,true)},
@@ -898,7 +902,16 @@ list.addEventListener('click',e=>{
    is part of the selection) or, on empty space, for the folder. In the forest
    a folder is opened first. Shift+F10 and the menu key open it too. Other
    places get the buttons near them from /common/menu.js. */
-const CMENU=[['open','Open','Enter'],'-',['mkdir'],['mkitem'],['upbtn'],'-',['rename',null,'F2'],['dup',null,'Ctrl/⌘+D'],['moveto'],['linkto'],'-',['del',null,'Del']];
+const CMENU=[['open','Open','Enter'],['runtests','Run tests'],'-',['mkdir'],['mkitem'],['upbtn'],'-',['rename',null,'F2'],['dup',null,'Ctrl/⌘+D'],['moveto'],['linkto'],'-',['del',null,'Del']];
+/* Tests belong to a test, a script, a workflow, or a folder and all below it. */
+const TESTED=['workflow-test','workflow-script','workflow-definition'];
+function testTarget(s,items){
+  if(!s.items.length)return S.listing?{id:S.cur,name:S.listing.node.name}:null;
+  if(s.nodes.length===1&&!s.leaves.length)return{id:s.nodes[0],name:s.items[0].name};
+  if(!s.nodes.length&&items.length===1&&TESTED.includes(items[0].object_type))return{id:items[0].object_id,name:items[0].name};
+  return null;
+}
+function runTests(id,name){go(`/tests/?target=${encodeURIComponent(id)}&name=${encodeURIComponent(name||'')}`,'_blank')}
 function openMenu(x,y){
   if(S.view||!S.listing)return;
   renderButtons();
@@ -908,6 +921,7 @@ function openMenu(x,y){
     if(e==='-')return e;
     const[id,label,key]=e;
     if(id==='open')return canOpen?{label,key,run:openSel}:'-';
+    if(id==='runtests'){const t=testTarget(s,items);return t?{label,run:()=>runTests(t.id,t.name)}:'-'}
     const b=$('#'+id);
     return{label:label||b.textContent,key,disabled:b.disabled,title:b.disabled?b.title:'',run:()=>b.click()};
   }));
@@ -1058,7 +1072,7 @@ async function manageActions(){
   },'Actions saved.');
 }
 $('#actbtn').addEventListener('click',manageActions);
-const HANDLER_INFO={'form-designer':'Form designer','workflow-designer':'Workflow designer','workflow-view':'Workflow viewer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','workflow-run':'Workflow run','script-editor':'Script editor','script-view':'Script viewer','markdown-editor':'Markdown editor','markdown-view':'Markdown viewer','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
+const HANDLER_INFO={'form-designer':'Form designer','workflow-designer':'Workflow designer','workflow-view':'Workflow viewer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','workflow-run':'Workflow run','script-editor':'Script editor','script-view':'Script viewer','test-editor':'Test editor','test-view':'Test viewer','test-run':'Test report','markdown-editor':'Markdown editor','markdown-view':'Markdown viewer','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
 async function manageTypes(){
   try{[S.types,S.actions]=await Promise.all([api('GET','/types'),api('GET','/actions')])}catch(e){return fail(e)}
   const w=S.me?.actions_rights?.includes('write');
@@ -1204,7 +1218,7 @@ async function newFolder(){
   let n;try{n=await api('POST','/nodes',{parent_id:S.cur,name:'New folder'})}catch(e){return fail(e)}
   S.kids.delete(S.cur);await refresh();S.sel=new Set(['n:'+n.id]);S.anchor='n:'+n.id;render();startRename('n:'+n.id);
 }
-const TEMPLATES={'form-data':'{}','workflow-instance':'','markdown-note':'','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-definition':'','workflow-action-form':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-script':'',acl:'',group:'',role:'',note:''};
+const TEMPLATES={'form-data':'{}','workflow-instance':'','markdown-note':'','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-definition':'','workflow-action-form':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-script':'','workflow-test':'',acl:'',group:'',role:'',note:''};
 /* A form-definition picker that stays usable with many forms: grouped by
    folder, with a search box that narrows the list as you type. */
 function formOptions(defs,cur,none,q=''){
@@ -1232,6 +1246,7 @@ async function newItem(){
     if(type==='acl')return{type,name,kind:'acl',content:[]};
     if(type==='group'||type==='role')return{type,name,kind:'group',content:[]};
     if(type==='workflow-script')return{type,name,kind:'text',content:SCRIPT_TEMPLATE};
+    if(type==='workflow-test')return{type,name,kind:'text',content:TEST_TEMPLATE};
     if(type==='workflow-definition')return{type,name,kind:'form',content:{title:name,states:[],actions:[],transitions:[]}};
     if(type==='workflow-instance'){if(!F.form.value)throw new Error('Choose the workflow to start.');return{type,name,kind:'run',workflow:F.form.value}}
     if(type==='form-data'&&F.form.value)return{type,name,kind:'form',content:{},form_schema:F.form.value};
@@ -1239,7 +1254,7 @@ async function newItem(){
     return{type,name,kind:text?'text':'form',content};
   });
   $('#dok').textContent='Create';
-  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='workflow-instance'?'':t==='workflow-script'?'A script for the actions of workflows. It opens in its editor next.':t==='workflow-definition'?'An empty workflow. It opens in the workflow designer next.':t==='note'?'Stored as text.':t==='markdown-note'?'Text with headings, lists, links and tables. It opens in its editor next.':'Stored as JSON form data.'};
+  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='workflow-instance'?'':t==='workflow-script'?'A script for the actions of workflows. It opens in its editor next.':t==='workflow-test'?'Tests of workflow scripts, with made-up runs. It opens in its editor next.':t==='workflow-definition'?'An empty workflow. It opens in the workflow designer next.':t==='note'?'Stored as text.':t==='markdown-note'?'Text with headings, lists, links and tables. It opens in its editor next.':'Stored as JSON form data.'};
   // Filled forms pick the form definition they fill in; with none, raw JSON.
   let defs=null,flows=null;
   const syncForm=async()=>{
@@ -1265,7 +1280,7 @@ async function newItem(){
   S.pendingSel='l:'+l.id;await refresh();
   if(v.kind==='acl')editAcl(l.object_id);
   if(v.kind==='group')editGroup(l.object_id);
-  if(v.form_schema||v.kind==='run'||['workflow-definition','workflow-script','markdown-note'].includes(v.type))openItem(l);
+  if(v.form_schema||v.kind==='run'||['workflow-definition','workflow-script','workflow-test','markdown-note'].includes(v.type))openItem(l);
 }
 async function upload(target,files){
   if(!files.length)return;

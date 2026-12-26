@@ -93,6 +93,7 @@ pub const SCRIPT_STEPS: &str = "scripts.max_steps";
 pub const SCRIPT_MIB: &str = "scripts.max_memory_mib";
 pub const SCRIPT_SECONDS: &str = "scripts.max_seconds";
 pub const SCRIPT_DEPTH: &str = "scripts.max_depth";
+pub const TESTS_BEFORE_PUBLISH: &str = "scripts.tests_before_publish";
 pub const UPLOAD_MIB: &str = "files.max_upload_mib";
 pub const IMPORT_MIB: &str = "import.max_mib";
 pub const IMPORT_FILES: &str = "import.max_files";
@@ -281,6 +282,19 @@ pub static SETTINGS: &[Setting] = &[
         "How deep functions of a script may call each other.",
         whole(20, 1000, "calls"),
         "200",
+    ),
+    sys(
+        TESTS_BEFORE_PUBLISH,
+        "Tests before publishing",
+        "Publishing a workflow runs the workflow tests that call its scripts. Off: it does \
+         not. Warn: it publishes, and says which tests do not pass. Require: it publishes \
+         only when none fails or is broken; skipped tests and those to do do not count.",
+        Kind::Choice(&[
+            ("off", "Off"),
+            ("warn", "Warn"),
+            ("require", "Require them to pass"),
+        ]),
+        "\"warn\"",
     ),
     // ---- files and import
     sys(
@@ -734,6 +748,20 @@ pub async fn for_user(db: &PgPool, user: Option<Uuid>, key: &str) -> AppResult<V
         }
     }
     Ok(system(db, &[key]).await?.remove(0))
+}
+
+/// `run.config` as a new installation has it: what tests give scripts.
+pub fn script_defaults() -> Value {
+    Value::Object(
+        SETTINGS
+            .iter()
+            .filter(|s| s.scripts)
+            .map(|s| {
+                let v = serde_json::from_str(s.default).unwrap_or(Value::Null);
+                (s.key.to_string(), v)
+            })
+            .collect(),
+    )
 }
 
 /// What scripts see as `run.config`.

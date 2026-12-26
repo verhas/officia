@@ -5,19 +5,21 @@
 //! not exist, without running any of it. Running calls one of the functions
 //! with limits on time, steps and memory. See `docs/workflow.md`.
 
-use std::collections::HashSet;
+use std::{cell::RefCell, collections::HashSet};
 
 use serde::Serialize;
 use starlark::{
     analysis::AstModuleLint,
+    any::ProvidesStaticType,
     codemap::{CodeMap, FileSpan, Span},
-    environment::{Globals, Module},
+    environment::{Globals, GlobalsBuilder, LibraryExtension, Module},
     eval::Evaluator,
+    starlark_module,
     syntax::{
         AstModule, Dialect,
         ast::{ParameterP, StmtP},
     },
-    values::{Heap, Value as Sv, structs::AllocStruct},
+    values::{Heap, Value as Sv, none::NoneType, structs::AllocStruct},
 };
 
 use crate::error::{AppError, AppResult};
@@ -28,7 +30,7 @@ pub const MAX_SIZE: usize = 64 * 1024;
 
 /// The parser recurses into nested code. A stack this big holds the deepest
 /// nesting that fits into [`MAX_SIZE`]; memory is used only as it is touched.
-const STACK: usize = 1024 * 1024 * 1024;
+pub const STACK: usize = 1024 * 1024 * 1024;
 
 /// Limits of one call: loop rounds and function calls, the Starlark heap,
 /// time, and how deep calls nest. The settings `scripts.max_*` set them.
@@ -69,12 +71,79 @@ pub async fn limits(db: &sqlx::PgPool) -> AppResult<Limits> {
 }
 
 /// The language: standard Starlark with f-strings, without `load`.
-fn dialect() -> Dialect {
+pub fn dialect() -> Dialect {
     Dialect {
         enable_load: false,
         enable_f_strings: true,
         ..Dialect::Standard
     }
+}
+
+/// How many explanations one call keeps, and how long each may be.
+const MAX_SAID: usize = 20;
+const MAX_SAID_CHARS: usize = 1000;
+
+/// What a call gathers besides its value: the explanations the script gave
+/// with `explain`, and, when tests run, what they need. See
+/// [`crate::script_test`].
+#[derive(ProvidesStaticType, Default)]
+pub struct Ctx {
+    pub said: RefCell<Vec<String>>,
+    pub tests: Option<crate::script_test::Tests>,
+}
+
+impl Ctx {
+    /// The explanations so far, taken away.
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.said.borrow_mut())
+    }
+}
+
+/// The context of a call, from inside a built-in function.
+pub fn ctx<'a>(eval: &'a Evaluator) -> Option<&'a Ctx> {
+    eval.extra.and_then(|e| e.downcast_ref::<Ctx>())
+}
+
+#[starlark_module]
+fn officia_globals(builder: &mut GlobalsBuilder) {
+    /// Says why: the people using the workflow see it next to the action or
+    /// the step.
+    fn explain(
+        #[starlark(require = pos)] why: Sv,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<NoneType> {
+        let text = why
+            .unpack_str()
+            .map_or_else(|| why.to_str(), str::to_string);
+        let text = text.trim();
+        if let Some(c) = ctx(eval)
+            && !text.is_empty()
+        {
+            let mut said = c.said.borrow_mut();
+            if said.len() < MAX_SAID {
+                said.push(text.chars().take(MAX_SAID_CHARS).collect());
+            }
+        }
+        Ok(NoneType)
+    }
+}
+
+/// What scripts can use: standard Starlark and `explain`.
+pub fn globals() -> Globals {
+    globals_with(|_| {})
+}
+
+/// [`globals`] with more, for tests.
+pub fn globals_with(more: impl FnOnce(&mut GlobalsBuilder)) -> Globals {
+    let mut b = GlobalsBuilder::extended_by(&[LibraryExtension::StructType]);
+    officia_globals(&mut b);
+    more(&mut b);
+    b.build()
+}
+
+/// The names [`globals`] has, for checking that a name exists.
+pub fn global_names(g: &Globals) -> HashSet<String> {
+    g.names().map(|n| n.as_str().to_string()).collect()
 }
 
 /// Something wrong in a script. Lines and columns count from 1.
@@ -94,7 +163,7 @@ pub struct Checked {
 }
 
 impl Checked {
-    fn problem(&mut self, at: Option<&FileSpan>, message: impl Into<String>) {
+    pub fn problem(&mut self, at: Option<&FileSpan>, message: impl Into<String>) {
         let at = at.map(|s| s.resolve_span().begin);
         self.problems.push(Problem {
             line: at.map(|p| p.line + 1),
@@ -183,11 +252,14 @@ fn check_now(source: String) -> Checked {
         );
     }
 
-    let names: HashSet<String> = Globals::standard()
-        .names()
-        .map(|n| n.as_str().to_string())
-        .collect();
-    for l in ast.lint(Some(&names)) {
+    lint(&ast, &global_names(&globals()), &mut c);
+    c.problems.sort_by_key(|p| (p.line, p.column));
+    c
+}
+
+/// Names that do not exist, and names used before they have a value.
+pub fn lint(ast: &AstModule, names: &HashSet<String>, c: &mut Checked) {
+    for l in ast.lint(Some(names)) {
         // The other findings are about style.
         if matches!(
             l.short_name.as_str(),
@@ -196,8 +268,6 @@ fn check_now(source: String) -> Checked {
             c.problem(Some(&l.location), l.problem);
         }
     }
-    c.problems.sort_by_key(|p| (p.line, p.column));
-    c
 }
 
 /// The two functions a script may have.
@@ -208,7 +278,7 @@ pub enum Function {
 }
 
 impl Function {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Function::Offered => "offered",
             Function::Result => "result",
@@ -223,6 +293,8 @@ pub struct Called {
     pub returned: Option<serde_json::Value>,
     /// `run.form` after the call, as the function may have changed it.
     pub form: serde_json::Value,
+    /// What the script said with `explain`, in order.
+    pub explained: Vec<String>,
 }
 
 /// Calls a function of a script. `run` is a JSON object: its members are
@@ -257,7 +329,7 @@ fn describe(e: starlark::Error) -> String {
 }
 
 /// [`describe`], naming the limits a call ran into.
-fn describe_within(e: starlark::Error, l: &Limits) -> String {
+pub fn describe_within(e: starlark::Error, l: &Limits) -> String {
     let at = e.span().cloned().or_else(|| {
         let frames = &e.call_stack().frames;
         frames.iter().rev().find_map(|f| f.location.clone())
@@ -290,7 +362,7 @@ fn to_struct<'v>(heap: Heap<'v>, o: &serde_json::Map<String, serde_json::Value>)
 }
 
 /// `run` as the script sees it, see [`call`].
-fn run_value<'v>(heap: Heap<'v>, run: &serde_json::Value) -> (Sv<'v>, Option<Sv<'v>>) {
+pub fn run_value<'v>(heap: Heap<'v>, run: &serde_json::Value) -> (Sv<'v>, Option<Sv<'v>>) {
     use serde_json::Value;
     let empty = serde_json::Map::new();
     let o = run.as_object().unwrap_or(&empty);
@@ -323,6 +395,61 @@ fn run_value<'v>(heap: Heap<'v>, run: &serde_json::Value) -> (Sv<'v>, Option<Sv<
     (heap.alloc(AllocStruct(fields)), form)
 }
 
+/// Sets the limits of a call on an evaluator; the clock starts now.
+/// Returns what turns an error into words, naming the clock when it ran out.
+pub fn limit(
+    eval: &mut Evaluator,
+    l: Limits,
+) -> Result<impl Fn(starlark::Error) -> String + use<>, String> {
+    let started = std::time::Instant::now();
+    let err = |e: anyhow::Error| e.to_string();
+    eval.set_max_tick_count(l.ticks).map_err(err)?;
+    eval.set_max_heap_size(l.heap).map_err(err)?;
+    eval.set_max_callstack_size(l.depth).map_err(err)?;
+    let max_time = l.time;
+    eval.set_check_cancelled(Box::new(move || started.elapsed() > max_time));
+    Ok(move |e: starlark::Error| {
+        let m = describe_within(e, &l);
+        if started.elapsed() <= l.time {
+            return m;
+        }
+        let at = m.split_once(": ").map_or("", |(at, _)| at);
+        let why = format!("it ran for more than {} seconds", l.time.as_secs());
+        if at.starts_with("line ") {
+            format!("{at}: {why}")
+        } else {
+            why
+        }
+    })
+}
+
+/// What a function returned, as the workflow takes it.
+pub fn returned(function: Function, out: Sv) -> Result<serde_json::Value, String> {
+    match function {
+        Function::Offered => out
+            .unpack_bool()
+            .map(serde_json::Value::Bool)
+            .ok_or_else(|| format!("offered returned {}, not True or False", out.get_type())),
+        Function::Result => out
+            .unpack_str()
+            .map(|s| serde_json::Value::String(s.into()))
+            .ok_or_else(|| {
+                format!(
+                    "result returned {}, not the key of a result",
+                    out.get_type()
+                )
+            }),
+    }
+}
+
+/// `run.form` as JSON again, after a call.
+pub fn form_json(f: Option<Sv>) -> Result<serde_json::Value, String> {
+    f.map_or(Ok(serde_json::Value::Null), |f| {
+        f.to_json_value()
+            .map_err(|e| format!("run.form cannot be stored any more: {e}"))
+    })
+}
+
 fn call_now(
     source: String,
     function: Function,
@@ -331,70 +458,33 @@ fn call_now(
     l: Limits,
 ) -> Result<Called, String> {
     let ast = AstModule::parse("script", source, &dialect()).map_err(describe)?;
-    let globals = Globals::standard();
-    let started = std::time::Instant::now();
+    let globals = globals();
+    let ctx = Ctx::default();
     Module::with_temp_heap(|module| {
         let mut eval = Evaluator::new(&module);
-        let limit = |e: anyhow::Error| e.to_string();
-        eval.set_max_tick_count(l.ticks).map_err(limit)?;
-        eval.set_max_heap_size(l.heap).map_err(limit)?;
-        eval.set_max_callstack_size(l.depth).map_err(limit)?;
-        let max_time = l.time;
-        eval.set_check_cancelled(Box::new(move || started.elapsed() > max_time));
-        // Stopped by the clock: where it was, and why.
-        let too_long = |m: String| {
-            if started.elapsed() <= l.time {
-                return m;
-            }
-            let at = m.split_once(": ").map_or("", |(at, _)| at);
-            let why = format!("it ran for more than {} seconds", l.time.as_secs());
-            if at.starts_with("line ") {
-                format!("{at}: {why}")
-            } else {
-                why
-            }
-        };
-        eval.eval_module(ast, &globals)
-            .map_err(|e| too_long(describe_within(e, &l)))?;
+        eval.extra = Some(&ctx);
+        let words = limit(&mut eval, l)?;
+        eval.eval_module(ast, &globals).map_err(&words)?;
+        // What the script said while it was set up does not count.
+        ctx.take();
         let heap = module.heap();
         let (run_v, form) = run_value(heap, &run);
-        let form_json = |f: Option<Sv>| -> Result<serde_json::Value, String> {
-            f.map_or(Ok(serde_json::Value::Null), |f| {
-                f.to_json_value()
-                    .map_err(|e| format!("run.form cannot be stored any more: {e}"))
-            })
-        };
         let Some(f) = module.get(function.name()) else {
             return Ok(Called {
                 returned: None,
                 form: form_json(form)?,
+                explained: Vec::new(),
             });
         };
         let mut args = vec![run_v];
         if function == Function::Result {
             args.push(heap.alloc(input.unwrap_or(serde_json::Value::Null)));
         }
-        let out = eval
-            .eval_function(f, &args, &[])
-            .map_err(|e| too_long(describe_within(e, &l)))?;
-        let returned = match function {
-            Function::Offered => out
-                .unpack_bool()
-                .map(serde_json::Value::Bool)
-                .ok_or_else(|| format!("offered returned {}, not True or False", out.get_type()))?,
-            Function::Result => out
-                .unpack_str()
-                .map(|s| serde_json::Value::String(s.into()))
-                .ok_or_else(|| {
-                    format!(
-                        "result returned {}, not the key of a result",
-                        out.get_type()
-                    )
-                })?,
-        };
+        let out = eval.eval_function(f, &args, &[]).map_err(&words)?;
         Ok(Called {
-            returned: Some(returned),
+            returned: Some(returned(function, out)?),
             form: form_json(form)?,
+            explained: ctx.take(),
         })
     })
 }
@@ -541,10 +631,7 @@ mod tests {
     fn the_editor_knows_the_built_ins() {
         let api: serde_json::Value =
             serde_json::from_str(include_str!("../web/common/script-api.json")).unwrap();
-        let have: HashSet<String> = Globals::standard()
-            .names()
-            .map(|n| n.as_str().to_string())
-            .collect();
+        let have = global_names(&globals());
         let missing: Vec<&String> = api["builtins"]
             .as_object()
             .unwrap()

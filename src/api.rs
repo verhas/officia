@@ -116,6 +116,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/trash", get(trash_list))
         .route("/api/trash/{id}/restore", post(trash_restore))
         .route("/api/scripts/check", post(check_script))
+        .route("/api/tests/check", post(check_test))
+        .route("/api/tests/run", post(run_tests))
+        .route("/api/tests/run-source", post(run_test_source))
         .route("/api/nodes/{id}/export", post(export_folder))
         .route("/api/link", get(link_status))
         .route("/api/link/import/preview", post(link_preview))
@@ -1328,6 +1331,48 @@ struct ScriptText {
     source: String,
 }
 
+/// Checks the text of a workflow test, which need not be saved. Nothing runs.
+async fn check_test(
+    State(s): State<AppState>,
+    _: Actor,
+    Json(b): Json<ScriptText>,
+) -> AppResult<impl IntoResponse> {
+    let max = script::max_size(&s.db).await?;
+    Ok(Json(crate::script_test::check(b.source, max).await?))
+}
+
+/// Runs the tests of a test, a script, a workflow or a folder.
+async fn run_tests(
+    State(s): State<AppState>,
+    who: Actor,
+    Json(b): Json<crate::script_test::Target>,
+) -> AppResult<impl IntoResponse> {
+    let ids = crate::script_test::tests_for(&s.db, &who, b.target).await?;
+    Ok(Json(
+        crate::script_test::run_tests(&s.db, &who, &ids).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct TestSource {
+    source: String,
+    /// The saved test it is the text of: relative paths start at its folder.
+    test: Option<Uuid>,
+    /// Only this case.
+    only: Option<String>,
+}
+
+/// Runs the text of a test, which need not be saved.
+async fn run_test_source(
+    State(s): State<AppState>,
+    who: Actor,
+    Json(b): Json<TestSource>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(
+        crate::script_test::run_source(&s.db, &who, b.source, b.test, b.only).await?,
+    ))
+}
+
 /// Checks the text of a script, which need not be saved. Nothing runs.
 async fn check_script(
     State(s): State<AppState>,
@@ -1570,9 +1615,9 @@ async fn publish_workflow(
     who: Actor,
     Path(id): Path<Uuid>,
     Json(b): Json<PublishBody>,
-) -> AppResult<StatusCode> {
-    workflow::publish(&s.db, &who, id, &b.version).await?;
-    Ok(StatusCode::NO_CONTENT)
+) -> AppResult<Json<Value>> {
+    let warnings = workflow::publish(&s.db, &who, id, &b.version).await?;
+    Ok(Json(json!({ "warnings": warnings })))
 }
 
 async fn workflow_version(

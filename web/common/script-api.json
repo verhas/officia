@@ -44,6 +44,7 @@
   },
   "builtins": {
     "fail": "fail(msg): stops the script; the user sees msg, as \"<Action>: msg\".",
+    "explain": "explain(why): says why, in words for the people using the workflow. In offered, they see it next to the action, or, when it is not offered, as the reason it is not; in result, it is kept with the step in the run's history. Call it as often as needed.",
     "len": "len(x): the number of items, or of characters of a string.",
     "str": "str(x): x as a string.",
     "int": "int(x): x as a whole number; int(\"12\") or int(12.7) == 12.",
@@ -100,5 +101,36 @@
     "find": "s.find(sub): where sub first is, or -1.",
     "format": "s.format(…): fills {} in s. f\"…\" strings work too.",
     "isdigit": "s.isdigit(): whether every character is a digit."
+  },
+  "test": {
+    "_": "What a workflow test has besides Starlark; see docs/script-tests.md.",
+    "builtins": {"script": "script(path): the script under test, by its path: \"Tree/Folder/Name\", or relative to the test's folder (\"Name\", \"../Other/Name\"). Write the path as plain text. Has .offered(run), .result(run, input = None) and .name.", "fake": "Made-up input, without the database: fake.user(name, groups = []), fake.run(state =, form =, history =, attachments =, user =, config =), fake.step(action =, by =, to_state =, …), fake.attachment(name =, kind =, data =).", "expect": "expect(value).to_be(want): a check. Also not_to_be, to_be_true, to_be_false, to_be_none, to_contain, not_to_contain, to_be_at_least, to_be_at_most. When it fails, the test is red and the report says what was expected and what came.", "expect_fail": "expect_fail(lambda: s.result(run), contains = \"…\"): the script must refuse with fail(…), saying something that contains the text.", "explained": "explained(): what the script said with explain() in the last call, as one text.", "skip": "skip(why): stops this test; it shows yellow, with the reason.", "todo": "todo(what): behaviour described but not built yet; it shows yellow."},
+    "fake": {
+      "user": {"type": "function", "doc": "fake.user(name, groups = [], id = None): a user that exists only in the test. The id is made from the name: the same in every call."},
+      "run": {"type": "function", "doc": "fake.run(state = \"start\", form = None, history = [], attachments = [], user = None, config = None, name = \"Test run\"): the run a script gets. config has the settings' defaults; give only what differs."},
+      "step": {"type": "function", "doc": "fake.step(action = None, by = None, to_state = None, from_state = None, result = None, input = None, at = \"2026-01-01T09:00:00Z\"): one step of run.history. by is a fake user or a name."},
+      "attachment": {"type": "function", "doc": "fake.attachment(name = \"attachment\", kind = \"form-data\", data = None): one of run.attachments."}
+    },
+    "expect": {
+      "to_be": {"type": "function", "doc": "to_be(want): the value equals want."},
+      "not_to_be": {"type": "function", "doc": "not_to_be(other): the value is anything but other."},
+      "to_be_true": {"type": "function", "doc": "to_be_true(): the value is True."},
+      "to_be_false": {"type": "function", "doc": "to_be_false(): the value is False."},
+      "to_be_none": {"type": "function", "doc": "to_be_none(): the value is None."},
+      "to_contain": {"type": "function", "doc": "to_contain(part): a text contains part, a list or dictionary has it."},
+      "not_to_contain": {"type": "function", "doc": "not_to_contain(part): the opposite of to_contain."},
+      "to_be_at_least": {"type": "function", "doc": "to_be_at_least(n): the value is n or more."},
+      "to_be_at_most": {"type": "function", "doc": "to_be_at_most(n): the value is n or less."}
+    },
+    "script": {
+      "offered": {"type": "function", "doc": "offered(run): calls the script's offered with a copy of run; True or False. Without offered, True."},
+      "result": {"type": "function", "doc": "result(run, input = None): calls the script's result with a copy of run; has .key (the result), .form (run.form as the script left it) and .why (what it explained)."},
+      "name": {"type": "text", "doc": "The script's name."}
+    },
+    "outcome": {
+      "key": {"type": "text", "doc": "The key of the result the script chose."},
+      "form": {"type": "dict", "doc": "run.form as the script left it."},
+      "why": {"type": "text", "doc": "What the script said with explain(), as one text."}
+    }
   }
 }

@@ -919,6 +919,7 @@ fn is_check(path: &str) -> bool {
     matches!(
         p.as_slice(),
         ["", "api", "scripts", "check"]
+            | ["", "api", "tests", "check" | "run" | "run-source"]
             | ["", "api", "objects", _, "workflow", "check"]
             | ["", "api", "nodes", _, "import", "preview"]
             | ["", "api", "link", "import", "preview"]
@@ -1007,6 +1008,7 @@ const GUIDES: &[(&str, &str)] = &[
     ("forms", "Form definitions: JSON Schema and its conventions"),
     ("workflows", "Workflows: states, actions, runs, versions"),
     ("scripts", "Workflow scripts in Starlark"),
+    ("tests", "Workflow tests: testing scripts with made-up runs"),
     ("briefs", "AI briefs: descriptions of what to make"),
     ("forest", "How trees, policies, owners and the Trash work"),
     ("settings", "The settings"),
@@ -1055,6 +1057,7 @@ fn guide(topic: &str) -> Option<String> {
         "forms" => section(README, "## Form designer").to_string(),
         "workflows" => include_str!("../docs/workflow.md").to_string(),
         "scripts" => include_str!("../docs/scripts.md").to_string(),
+        "tests" => include_str!("../docs/script-tests.md").to_string(),
         "briefs" => format!(
             "{BRIEFS}\n\n```json\n{}\n```\n",
             serde_json::to_string_pretty(&brief_form()).unwrap_or_default()
@@ -1115,7 +1118,18 @@ right *publish* on a workflow to publish it.
 `{"type": "workflow-script", "kind": "text", "name": "travel-approve", "content": "<Starlark>"}`.
 Check it first: `POST /api/scripts/check` with `{"source": "..."}` (api_read).
 Read the guide `scripts`: `offered(run)`, `result(run, input)`, `fail(...)`,
-the four-eyes pattern, `run.config`.
+`explain(...)`, the four-eyes pattern, `run.config`.
+
+## A workflow test
+
+Test every script you write: `POST /api/nodes/{folder}/objects` with
+`{"type": "workflow-test", "kind": "text", "name": "travel-approve, tests", "content": "<Starlark>"}`,
+next to the script. Read the guide `tests`. Each rule of the description is
+one `def test_…():` whose docstring says the rule in a sentence. Run it with
+`POST /api/tests/run` and `{"target": "<test, script, workflow or folder id>"}`
+(api_read); before saving, `POST /api/tests/run-source` with
+`{"source": "..."}` runs the text. Fix the script, or the test, until it is
+green, and tell the user which tests are yellow and why.
 
 ## A workflow
 
@@ -1153,16 +1167,21 @@ design:
 5. **The scripts.** Every rule the description states — amounts, four eyes,
    counting days, who may not decide on their own request — is a script:
    `offered(run)` for whether an action is offered, `result(run, input)` for
-   where it leads. Rules no script enforces are only hopes.
-6. **The policies of the states.** Who may read, write and act on the run in
+   where it leads. Rules no script enforces are only hopes. Where a rule
+   hides an action or picks a result, `explain("…")` says why to the people
+   using it.
+6. **The tests.** A workflow test for each script, with one test for each rule
+   it enforces: the tests are how the user sees that the rules are there.
+7. **The policies of the states.** Who may read, write and act on the run in
    each state, so that only the right people can take each step.
-7. **One folder.** Make a folder named after the workflow, inside the
+8. **One folder.** Make a folder named after the workflow, inside the
    brief's folder, and put the workflow and everything made for it there: the
-   forms, the action forms, the scripts, the policies. It is then one unit to
+   forms, the action forms, the scripts, their tests, the policies. It is then one unit to
    find, export and change.
 
 Then make the parts in this order: policies, forms, action forms, scripts
-(checked), the workflow (checked), and publish after the user agrees.
+(checked), their tests (green), the workflow (checked), and publish after the
+user agrees.
 
 ## Look at an example first
 

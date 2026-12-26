@@ -147,6 +147,37 @@ explains nothing. Use `offered` for who may act, and `fail` for what is
 wrong with the data. A `fail` (or any error) in `offered` shows the action
 disabled, in red, with the message.
 
+### Explain why
+
+`explain("…")` says why, in words for the people using the workflow, and the
+script goes on. Call it as often as needed; the texts are shown together.
+
+```python
+def offered(run):
+    me = run.user.name
+    matched_by = [_who(s.by) for s in run.history if s.action == "match"]
+    if matched_by and matched_by[-1] == me:
+        explain(me + " matched this invoice, so someone else approves it.")
+        return False
+    return True
+```
+
+- **In `offered`, returning `False`:** the run's page lists the action
+  under the state as *Why not “Approve”: frank matched this invoice, so
+  someone else approves it.* Without an explanation the action is simply not
+  there. A step tried anyway is refused with the explanation:
+  *“Approve” is not offered now: frank matched …*
+- **In `offered`, returning `True`:** the text shows under the action's
+  button, for a hint such as *Above 10,000 EUR: a manager approves.*
+- **In `result`:** the text is kept with the step, and the run's history
+  shows it under the step: *Unpaid leave … also goes to Finance for the
+  payroll.* Scripts see it nowhere; it is for people.
+- What a script explains before it fails is dropped: `fail`'s message says
+  why already.
+- At most 20 explanations a call are kept, each up to 1,000 characters.
+
+Tests can check an explanation: see [script-tests.md](script-tests.md).
+
 ## The language
 
 Starlark is Python without the parts that reach outside: no imports, no
@@ -157,7 +188,8 @@ files, no network, no clock. What a script knows comes from `run` and
   `range(...)`, list and dictionary comprehensions, `lambda`, f-strings,
   recursion, `%` formatting with `%s` and `%d`; `len`, `str`, `int`,
   `float`, `bool`, `abs`, `min`, `max`, `sorted`, `reversed`, `enumerate`,
-  `zip`, `any`, `all`, `type`, `hasattr`, `getattr`, `fail`; the usual
+  `zip`, `any`, `all`, `type`, `hasattr`, `getattr`, `fail`, `explain`,
+  `struct`; the usual
   methods of texts, lists and dictionaries (`split`, `join`, `startswith`,
   `get`, `append`, `pop`, …).
 - Not there: `while` (loop over a `range` instead), `round`, `%.2f`
@@ -386,5 +418,11 @@ may not approve it now; **francis** may.
 ### Tested
 
 `the_scripted_sample_workflows_work` in `src/tree.rs` goes through every
-branch of the three: the refusals, the four-eyes rules, the escalation. It is
-a template for testing a workflow of your own.
+branch of the three: the refusals, the four-eyes rules, the escalation.
+
+Inside Officia, a **workflow test** tests a script without running a
+workflow: *Leave request: approve, tests* in *Company / Workflows*
+([`samples/tests/leave-approve.test.star`](../samples/tests/leave-approve.test.star))
+describes every rule of the leave approval, and runs from its editor or with
+**Run tests** on the script, the workflow or the folder. See
+[script-tests.md](script-tests.md).

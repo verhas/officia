@@ -1463,7 +1463,10 @@ fn freeze(draft: &Value, d: &Definition, k: &Known) -> Value {
 
 /// Freezes the stored draft as version `v`, with its scripts and action
 /// forms. Needs the right to publish on the workflow and read on those.
-pub async fn publish(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<()> {
+/// The tests of its scripts run first, as the setting
+/// `scripts.tests_before_publish` says; what it returns are the tests that
+/// did not pass, when it only warns.
+pub async fn publish(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<Vec<String>> {
     let v: Version = v.parse()?;
     let (_, draft, rights) = load(db, who, id).await?;
     need(&rights, PUBLISH, "publish this workflow")?;
@@ -1477,6 +1480,7 @@ pub async fn publish(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<(
             all.join(" ")
         )));
     }
+    let warnings = run_tests(db, who, &d).await?;
     let frozen = freeze(&draft, &d, &k);
     let by = who.signature(db).await?;
 
@@ -1522,7 +1526,30 @@ pub async fn publish(db: &PgPool, who: &Actor, id: Uuid, v: &str) -> AppResult<(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(warnings)
+}
+
+/// Runs the tests of the scripts a workflow calls, as the setting says:
+/// refuses when they must pass and do not, or names those that do not.
+async fn run_tests(db: &PgPool, who: &Actor, d: &Definition) -> AppResult<Vec<String>> {
+    use crate::settings::TESTS_BEFORE_PUBLISH;
+    let how = crate::settings::system(db, &[TESTS_BEFORE_PUBLISH]).await?;
+    let how = how[0].as_str().unwrap_or("warn");
+    if how == "off" {
+        return Ok(Vec::new());
+    }
+    let scripts: HashSet<Uuid> = d.actions.iter().filter_map(|a| a.script).collect();
+    let tests = crate::script_test::tests_of(db, who, &scripts).await?;
+    let bad = crate::script_test::run_tests(db, who, &tests)
+        .await?
+        .not_green();
+    if how == "require" && !bad.is_empty() {
+        return Err(AppError::BadRequest(format!(
+            "this workflow cannot be published while its tests do not pass. {}",
+            bad.join(" ")
+        )));
+    }
+    Ok(bad)
 }
 
 /// Whether the object has published versions; it must stay a workflow then.

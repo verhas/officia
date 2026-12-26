@@ -93,7 +93,8 @@ docker context use rancher-desktop
 | Inbox | Each user has an inbox of objects waiting for them. |
 | Hand-over | A user can hand an object to another user, or to a group where the first to take it gets it. It lands in their inbox. |
 | Trees | Objects are placed in trees of folders that users navigate; one object can appear in many places. |
-| Workflows | States, actions and hand-overs, versioned; Starlark scripts decide what is offered and where a step leads. How to write them, with sample workflows: [docs/scripts.md](docs/scripts.md). |
+| Workflows | States, actions and hand-overs, versioned; Starlark scripts decide what is offered and where a step leads, and `explain()` tells people why. How to write them, with sample workflows: [docs/scripts.md](docs/scripts.md). |
+| Workflow tests | Starlark tests of scripts with made-up runs, users and steps; their docstrings describe the rules. Run from the editor, or from the trees on a test, script, workflow or folder, with a red, green and yellow report; publishing can require them to pass. [docs/script-tests.md](docs/script-tests.md). |
 
 ## Trees
 
@@ -290,7 +291,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/objects/{id}/versions/{history_id}` | One earlier version's form data |
 | `GET /api/objects/{id}/workflow` | A workflow: its draft, versions, problems and the suggested next version |
 | `POST /api/objects/{id}/workflow/check` | The problems of the draft in the body; saves nothing |
-| `POST /api/objects/{id}/workflow/publish` | Freeze the stored draft as a version: `{"version": "1.0.1"}`, with copies of its scripts and action forms; needs publish |
+| `POST /api/objects/{id}/workflow/publish` | Freeze the stored draft as a version: `{"version": "1.0.1"}`, with copies of its scripts and action forms; needs publish. Runs the tests of its scripts first, as `scripts.tests_before_publish` says; answers `{"warnings": [...]}`, the tests that did not pass |
 | `GET /api/objects/{id}/workflow/versions/{version}` | A published definition |
 | `PUT /api/nodes/{id}/types` | The types a folder offers, in order: `{"types": [...], "only": true, "recursive": false}`; needs change-policy |
 | `POST /api/nodes/{id}/export` | The definitions in a folder and below as a ZIP, see `docs/import-export.md` |
@@ -300,6 +301,9 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `POST /api/link/import/preview` | What importing the linked directory into its folder would do; changes nothing |
 | `POST /api/link/import` | Import it, as the import above. After any change, a response says in the `X-Officia-Link` header what could not be written (percent-encoded JSON, a list of sentences) |
 | `POST /api/scripts/check` | What is wrong in a script: `{"source": "..."}`; nothing is run |
+| `POST /api/tests/check` | What is wrong in a workflow test: `{"source": "..."}`; its cases and the scripts it calls; nothing is run |
+| `POST /api/tests/run` | Run the tests of a test, a script, a workflow or a folder: `{"target": "<id>"}`. See [docs/script-tests.md](docs/script-tests.md) |
+| `POST /api/tests/run-source` | Run the text of a test, saved or not: `{"source", "test"?, "only"?}` |
 | `GET /api/objects/{id}/locked` | Whether a filled form belongs to a finished run, so it does not change |
 | `GET /api/workflows` | The published workflows the user can start |
 | `POST /api/nodes/{id}/runs` | Starts a run and its main form: `{"workflow": id, "name": "..."}` |
@@ -442,9 +446,10 @@ web/trees/                tree browser
 web/login/, web/account/  logging in; one's password and two-factor setup
 web/settings/             settings: one's own, and the system-wide ones
 web/connect/              approving an AI agent (OAuth consent)
+web/script-editor/        workflow scripts and tests; web/tests/ the report of tests
 web/common/               shared by the pages: login redirect, right-click menus, the editor bundle
-docs/                     design documents; docs/scripts.md on writing workflow scripts; docs/mcp.md on AI agents
-samples/scripts/          the scripts of the sample workflows
+docs/                     design documents; docs/scripts.md on writing workflow scripts, docs/script-tests.md on testing them; docs/mcp.md on AI agents
+samples/scripts/          the scripts of the sample workflows; samples/tests/ a test of one
 tools/codemirror/         builds web/common/codemirror.js (`just codemirror`; needs Node)
 compose.yaml              development database
 justfile                  development commands

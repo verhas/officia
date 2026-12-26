@@ -33,6 +33,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:12px;padding:0 1
 .btn.pri{background:var(--mag);border-color:transparent;color:#fff}
 .btn.failed:disabled{opacity:1;border:2px solid #c62828;color:#c62828;background:light-dark(#fdecea,#3a1414)}
 .fail{color:light-dark(#b3261e,#ff8a80);font-size:14px;margin:6px 0 0}
+/* What scripts said with explain(): why an action is or is not offered, why a result. */
+.why{font-size:14px;margin:6px 0 0;padding:6px 10px;border-left:3px solid var(--line);background:var(--sunk);border-radius:0 7px 7px 0}
+.why b{font-weight:600}
+.hist .why{font-size:13.5px;margin-top:4px}
 .btn.sm{min-height:28px;padding:2px 9px;font-size:13px}
 :focus-visible{outline:3px solid var(--mag);outline-offset:2px}
 .state{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
@@ -134,6 +138,8 @@ function drawNow(){
    ${V.offered_to_me?`<div class="offer"><span>This run is being handed over to ${V.proposed_group?`everyone in ${esc(V.proposed_group)}: the first to take it over gets it`:'you'}. You can act on it without taking it over.</span><button class="btn" data-act="take">Take over</button></div>`:V.proposed_group?`<p class="hint">Offered to everyone in ${esc(V.proposed_group)}; nobody has taken it over yet.</p>`:V.proposed_owner?`<p class="hint">Handed to ${esc(V.proposed_owner)}, who has not taken it over yet.</p>`:''}
    ${acts.length?`<div class="acts">${acts.map((a,i)=>`<button class="btn${i===0&&a.allowed?' pri':''}${a.error?' failed':''}" data-step="${esc(a.key)}"${a.allowed?'':` disabled title="${a.error?esc(a.error):`You need the right “${esc(RIGHTS[a.right]||a.right)}” on this run`}"`}>${esc(a.title)}${a.form||asks(a)?'…':''}</button>`).join('')}</div>`:''}
    ${acts.filter(a=>a.error).map(a=>`<p class="fail">“${esc(a.title)}” cannot be done: ${esc(a.error.replace(/^the script of “[^”]*” failed, /,'its script failed, '))}. Whoever maintains the workflow can fix the script and publish it again.</p>`).join('')}
+   ${acts.filter(a=>a.why?.length).map(a=>`<p class="why"><b>${esc(a.title)}:</b> ${esc(a.why.join(' '))}</p>`).join('')}
+   ${(V.not_offered||[]).map(a=>`<p class="why"><b>Why not “${esc(a.title)}”:</b> ${esc(a.why.join(' '))}</p>`).join('')}
    ${none&&!acts.some(a=>a.error)?`<p class="hint">You may look, but these steps need the right ${rights}.</p>`:''}`;
 }
 /* The frame stays while nothing about it changes, so what is being typed into
@@ -174,7 +180,7 @@ function drawHist(){
   $('#hist').innerHTML=`<h2>History</h2><ol class="hist">${V.steps.slice().reverse().map(s=>{
     const a=s.action&&ac(s.action),many=a&&a.results.length>1;
     const what=s.step===0?'Started':`${esc(a?.title||s.action)}${many?` (${esc(a.results.find(r=>r.key===s.result)?.title||s.result)})`:''}`;
-    return`<li${s.automatic?' class="auto"':''}><b>${what}</b> ${s.to_state===s.from_state?`stays in ${esc(st(s.to_state))}`:`→ ${esc(st(s.to_state))}`}<small>${s.automatic?'Automatic, when opened by ':''}${esc(s.by_name)}, ${when(s.at)} · ${esc(s.version)}</small>${s.handed_to?`<small>Handed to ${esc(s.handed_to)}</small>`:''}${s.switched_policy?`<small>Access policy now ${s.policy?esc(s.policy):'one you may not read'}</small>`:''}${answers(s)}</li>`}).join('')}</ol>`;
+    return`<li${s.automatic?' class="auto"':''}><b>${what}</b> ${s.to_state===s.from_state?`stays in ${esc(st(s.to_state))}`:`→ ${esc(st(s.to_state))}`}<small>${s.automatic?'Automatic, when opened by ':''}${esc(s.by_name)}, ${when(s.at)} · ${esc(s.version)}</small>${s.handed_to?`<small>Handed to ${esc(s.handed_to)}</small>`:''}${s.switched_policy?`<small>Access policy now ${s.policy?esc(s.policy):'one you may not read'}</small>`:''}${s.explained?.length?`<p class="why">${esc(s.explained.join(' '))}</p>`:''}${answers(s)}</li>`}).join('')}</ol>`;
 }
 
 /* ---------- dialogs ---------- */

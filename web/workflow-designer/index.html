@@ -475,13 +475,16 @@ $('#pub').addEventListener('click',async()=>{
   const b=base(),gone=report.missing_states,[M]=report.suggested.split('.');
   const why=!versions.length?'The first version.':gone.length?`A new major version, because ${gone.map(s=>`“${esc(s)}”`).join(', ')} of version ${esc(b.version)} ${gone.length>1?'are':'is'} gone. Runs already going keep the newest version ${esc(b.version.split('.')[0])}.`:`Runs already going on version ${esc(M)} will follow this one. To leave them as they are, raise the first number.`;
   const v=await dialog(`<h2>Publish</h2><label class="f">Version<input name="version" class="mono" required pattern="\\d+\\.\\d+\\.\\d+" title="Three numbers, like 1.0.0" value="${esc(report.suggested)}"></label><p class="hint">${why}</p><p class="hint">A published version never changes. It keeps copies of the scripts and action forms as they are now.</p>${report.warnings.length?`<h3>Warnings</h3><ul>${report.warnings.map(p=>`<li>${esc(p.message)}</li>`).join('')}</ul>`:''}`,
-    [['cancel','Cancel'],['publish','Publish','pri']],v=>api('POST',`/objects/${ID}/workflow/publish`,{version:v.version}));
+    [['cancel','Cancel'],['publish','Publish','pri']],async v=>{pubWarn=(await api('POST',`/objects/${ID}/workflow/publish`,{version:v.version}))?.warnings||[]});
   if(v?.button!=='publish')return;
   // Only the version it follows changed, so the undo history stays useful.
   W.based_on=v.version.trim();hist=[];fut=[];
   try{const o2=await refresh();openDraft(o2.draft)}catch(e){toast(e.message)}
-  drawAll();drawSpec();toast(`Version ${v.version} is published.`);
+  drawAll();drawSpec();
+  if(pubWarn.length)dialog(`<h2>Published, but tests do not pass</h2><p>Version ${esc(v.version)} is published. These tests of its scripts are not green:</p><ul>${pubWarn.map(w=>`<li>${esc(w)}</li>`).join('')}</ul><p class="hint">The setting “Tests before publishing” can make publishing wait until they pass.</p>`,[['ok','Close','pri']]);
+  else toast(`Version ${v.version} is published.`);
 });
+let pubWarn=[];
 $('#vers').addEventListener('click',async()=>{
   try{await refresh()}catch(e){return toast(e.message)}
   check();

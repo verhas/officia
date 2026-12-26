@@ -889,7 +889,7 @@ fn refuse_bare_run(ty: &str) -> AppResult<()> {
 /// content except policies and principals.
 fn kinds_for(ty: &str) -> &'static [&'static str] {
     match ty {
-        "note" | "markdown-note" | "workflow-script" => &["text"],
+        "note" | "markdown-note" | "workflow-script" | "workflow-test" => &["text"],
         "file" => &["file", "blob"],
         "form-definition"
         | "form-data"
@@ -3040,6 +3040,134 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn script_tests_run_and_can_hold_publishing_back(db: PgPool) {
+        use crate::script_test::{Status, run_tests, tests_for};
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let one = |sql: &'static str, name: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(sql)
+                    .bind(name)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let obj = "select id from objects where name = $1";
+        let (script, leave, sample) = (
+            one(obj, "Leave request: approve").await,
+            one(
+                "select id from objects where type = 'workflow-definition' and name = $1",
+                "Leave request",
+            )
+            .await,
+            one(obj, "Leave request: approve, tests").await,
+        );
+        let workflows = one("select id from nodes where name = $1", "Workflows").await;
+        // The sample test belongs to its script, the workflow and the folder.
+        for target in [script, leave, workflows, sample] {
+            assert_eq!(tests_for(&db, &admin, target).await.unwrap(), [sample]);
+        }
+        let r = run_tests(&db, &admin, &[sample]).await.unwrap();
+        let o = &r.tests[0].outcome;
+        assert_eq!(o.problem, None);
+        let bad: Vec<_> = o
+            .cases
+            .iter()
+            .filter(|c| c.status != Status::Passed)
+            .map(|c| (c.name.as_str(), c.status, c.message.clone()))
+            .collect();
+        assert_eq!(
+            bad,
+            [(
+                "test_half_days",
+                Status::Todo,
+                Some("decide whether half days are allowed in the leave form".into())
+            )]
+        );
+        assert!(o.green());
+        assert_eq!(r.tests[0].scripts, [script]);
+
+        // A test that fails, next to the script.
+        let failing = add_object(
+            &db,
+            &admin,
+            workflows,
+            "workflow-test",
+            "Failing",
+            Content::Text(
+                "s = script(\"Leave request: approve\")\n\
+                 def test_wrong():\n    \"\"\"Everyone approves.\"\"\"\n    \
+                 expect(s.offered(fake.run(user = fake.user(\"x\"), history = [fake.step(by = \"y\")], form = {}))).to_be(True)\n"
+                    .into(),
+            ),
+        )
+        .await
+        .unwrap()
+        .object_id;
+        let set = |v: &'static str| {
+            let db = db.clone();
+            async move {
+                crate::settings::set(
+                    &db,
+                    &Actor::system(),
+                    crate::settings::TESTS_BEFORE_PUBLISH,
+                    crate::settings::Level::System,
+                    &json!(v),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let mut ids = tests_for(&db, &admin, leave).await.unwrap();
+        ids.sort();
+        let mut want = vec![sample, failing];
+        want.sort();
+        assert_eq!(ids, want);
+        // Each version needs a change.
+        let touch = |title: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query(
+                    "update objects set form_data = jsonb_set(form_data, '{title}', to_jsonb($2::text)) \
+                     where id = $1",
+                )
+                .bind(leave)
+                .bind(title)
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+        };
+        // Warn: it publishes, and names the test.
+        touch("Leave request 1").await;
+        let w = crate::workflow::publish(&db, &admin, leave, "1.0.1")
+            .await
+            .unwrap();
+        assert_eq!(w, ["“Failing”: Everyone approves."]);
+        // Require: it does not.
+        set("require").await;
+        touch("Leave request 2").await;
+        let e = crate::workflow::publish(&db, &admin, leave, "1.0.2")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("tests do not pass") && e.contains("Everyone approves"),
+            "{e}"
+        );
+        // Off: the tests do not run.
+        set("off").await;
+        assert!(
+            crate::workflow::publish(&db, &admin, leave, "1.0.2")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[sqlx::test]
     async fn publishing_freezes_scripts_and_forms(db: PgPool) {
         use crate::{runs, workflow};
         seeded(&db).await;
@@ -3979,8 +4107,21 @@ mod tests {
             (d["days"].as_i64(), d["employee"].as_str()),
             (Some(10), peter.user_id.map(|u| u.to_string()).as_deref())
         );
-        // Only managers approve; 10 days of annual leave need no payroll check.
-        assert!(err(step(&db, &frank, r, "approve", None, None).await).contains("not offered"));
+        // Only managers approve, and the script says so; 10 days of annual
+        // leave need no payroll check.
+        let e = err(step(&db, &frank, r, "approve", None, None).await);
+        assert!(
+            e.contains("not offered now: A manager approves leave."),
+            "{e}"
+        );
+        let v = view(&db, &frank, r).await.unwrap();
+        assert_eq!(
+            v.not_offered
+                .iter()
+                .map(|n| (n.key.as_str(), n.why.join(" ")))
+                .collect::<Vec<_>>(),
+            [("approve", "A manager approves leave.".to_string())]
+        );
         step(&db, &mia, r, "approve", None, None).await.unwrap();
         assert_eq!(state(r).await, "approved");
         // Unpaid: Finance too. Dates on a weekend, or the wrong way round, are refused.
@@ -4025,6 +4166,9 @@ mod tests {
         assert_eq!(data(r).await["days"], 5);
         step(&db, &mia, r, "approve", None, None).await.unwrap();
         assert_eq!(state(r).await, "payroll");
+        // The step keeps what the script explained about its result.
+        let steps = view(&db, &peter, r).await.unwrap().steps;
+        assert!(steps.last().unwrap().explained[0].contains("goes to Finance for the payroll"));
         // "Payroll check" put the run and its form under Payroll, where only
         // Finance approves.
         let policy_of = |id: Uuid| {

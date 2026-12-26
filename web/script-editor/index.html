@@ -9,7 +9,8 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
 <style>
 /* A workflow script in a CodeMirror editor (web/common/codemirror.js), and what is wrong in it.
-   Opened with ?object=<script id>, &view=1 to only look. */
+   Opened with ?object=<script id>, &view=1 to only look. With &test=1 it edits a
+   workflow test, and runs it: docs/script-tests.md. */
 :root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--magsoft:light-dark(#fde7ef,#3a1430);--ok:light-dark(#0b6b3a,#6fdc9f)}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
@@ -52,13 +53,21 @@ code{font:13px "Red Hat Mono",monospace;background:var(--sunk);border-radius:4px
 <script src="/common/auth.js"></script>
 <script src="/common/menu.js"></script>
 <script src="/common/link.js"></script>
+<script src="/common/test-report.js"></script>
 <script>if(localStorage.getItem('officia.god')==='1')document.body.classList.add('god')</script>
 <header class="top"><h1 id="title">Script</h1><span class="info" id="info">Loading…</span><button class="btn pri" id="save" hidden>Save</button></header>
 <main id="main" hidden>
   <div class="panel ed" id="ed"></div>
   <aside class="panel side">
     <section><h2>Check</h2><div id="probs" aria-live="polite"></div></section>
-    <section><h2>What a script does</h2>
+    <section id="runsec" hidden><h2>Run</h2><p><button class="btn pri" id="runall">▶ Run the tests</button></p><div id="runs" aria-live="polite"><p class="hint">Runs the text as it is now, saved or not. Ctrl+Enter runs it too.</p></div></section>
+    <section id="abouttest" hidden><h2>What a test does</h2>
+      <p>Each function whose name starts with <code>test_</code> is one test. Its docstring says in a sentence what it shows: the report reads like a description of the script.</p>
+      <p><code>s = script("Tree/Folder/Name")</code> names the script under test; a path without a tree, such as <code>"Approve"</code> or <code>"../Leave/Approve"</code>, starts at the test's folder. <code>s.offered(run)</code> and <code>s.result(run, input)</code> call it.</p>
+      <p><code>fake.user</code>, <code>fake.run</code>, <code>fake.step</code> and <code>fake.attachment</code> make up what the script gets; nothing comes from the database.</p>
+      <p><code>expect(x).to_be(y)</code> checks; <code>expect_fail(lambda: s.result(run), contains = "…")</code> expects a refusal; <code>explained()</code> is what the script explained last.</p>
+      <p class="hint">Green passed, red failed; yellow could not tell: <code>skip(…)</code>, <code>todo(…)</code>, or the test itself is wrong.</p></section>
+    <section id="aboutscript"><h2>What a script does</h2>
       <p><code>offered(run)</code> returns whether the action is offered now.</p>
       <p><code>result(run, input)</code> returns the key of the result of the step. <code>input</code> is what was filled in for it.</p>
       <p class="hint">Write one or both. The language is <a href="https://github.com/bazelbuild/starlark/blob/master/spec.md" target="_blank" rel="noopener" style="color:var(--mag)">Starlark</a>, which looks like Python.</p>
@@ -75,7 +84,8 @@ import {EditorView,keymap,lineNumbers,highlightActiveLine,highlightActiveLineGut
   searchKeymap,highlightSelectionMatches,autocompletion,completionKeymap,closeBrackets,closeBracketsKeymap,snippetCompletion,lintGutter,lintKeymap,setDiagnostics,python,tags as t} from '/common/codemirror.js';
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const Q=new URLSearchParams(location.search),ID=Q.get('object'),VIEW=Q.get('view')==='1';
+const Q=new URLSearchParams(location.search),ID=Q.get('object'),VIEW=Q.get('view')==='1',TEST=Q.get('test')==='1';
+const KIND=TEST?'test':'script',KINDS=TEST?'Workflow test':'Workflow script';
 async function api(method,path,body,raw){
   const h=body!==undefined?{'content-type':'application/json'}:{},u=localStorage.getItem('officia.user');
   if(u)h['x-officia-user']=u;if(localStorage.getItem('officia.god')==='1')h['x-officia-god']='1';
@@ -96,6 +106,11 @@ function kinds(src){
   for(const m of src.matchAll(/for\s+(\w+)\s+in\s+(?:reversed\(|sorted\()?run\.(history|attachments)\b/g))k[m[1]]=m[2]==='history'?'history':'attachment';
   for(const m of src.matchAll(/(\w+)\s*=\s*run\.(history|attachments)\s*\[/g))k[m[1]]=m[2]==='history'?'history':'attachment';
   for(const m of src.matchAll(/(\w+)\s*=\s*run\.user\b(?!\.)/g))k[m[1]]='user';
+  if(TEST){k.fake='fake';
+    for(const m of src.matchAll(/(\w+)\s*=\s*script\(/g))k[m[1]]='script';
+    for(const m of src.matchAll(/(\w+)\s*=\s*\w+\.result\(/g))k[m[1]]='outcome';
+    for(const m of src.matchAll(/(\w+)\s*=\s*fake\.user\(/g))k[m[1]]='user';
+    for(const m of src.matchAll(/(\w+)\s*=\s*fake\.run\(/g))k[m[1]]='run';}
   return k;
 }
 function kindOf(receiver,src){
@@ -104,14 +119,18 @@ function kindOf(receiver,src){
   if(/^run\.(history|attachments)\[[^\]]*\]$/.test(receiver))return receiver.startsWith('run.history')?'history':'attachment';
   return kinds(src)[receiver]||null;
 }
-const fieldInfo=(kind,name)=>{const f=API?.[kind]?.[name];return f&&{type:f.type,doc:f.doc}};
+const table=kind=>API?.[kind]||API?.test?.[kind];
+const fieldInfo=(kind,name)=>{const f=table(kind)?.[name];return f&&{type:f.type,doc:f.doc}};
+const BUILTINS=()=>TEST?{...API.builtins,...API.test.builtins}:API.builtins;
 function complete(ctx){
   if(!API)return null;
   const src=ctx.state.doc.toString();
   const dot=ctx.matchBefore(/[\w\]\[."']*\.\w*$/);
   if(dot){
     const i=dot.text.lastIndexOf('.'),recv=dot.text.slice(0,i),from=dot.from+i+1,kind=kindOf(recv,src);
-    if(kind)return{from,validFor:/^\w*$/,options:Object.entries(API[kind]).map(([n,f])=>({label:n,type:'property',detail:f.type,info:f.doc}))};
+    if(kind)return{from,validFor:/^\w*$/,options:Object.entries(table(kind)).map(([n,f])=>({label:n,type:'property',detail:f.type,info:f.doc}))};
+    if(TEST&&!recv&&/expect\(.*\)$/.test(ctx.state.doc.sliceString(ctx.state.doc.lineAt(dot.from).from,dot.from)))
+      return{from,validFor:/^\w*$/,options:Object.entries(API.test.expect).map(([n,f])=>({label:n,type:'method',info:f.doc}))};
     if(/^\d+$/.test(recv))return null;
     return{from,validFor:/^\w*$/,options:Object.entries(API.methods).map(([n,d])=>({label:n,type:'method',info:d}))};
   }
@@ -119,14 +138,15 @@ function complete(ctx){
   if(!w||(w.from===w.to&&!ctx.explicit))return null;
   const local=new Set([...src.matchAll(/\b(?:def\s+(\w+)|(\w+)\s*=(?!=)|for\s+(\w+)\s+in)/g)].map(m=>m[1]||m[2]||m[3]).filter(Boolean));
   const opts=[
-    ...Object.entries(API.params).map(([n,p])=>({label:n,type:'variable',info:p.doc,boost:3})),
-    ...Object.entries(API.builtins).map(([n,d])=>({label:n,type:/^[A-Z]/.test(n)?'constant':'function',info:d})),
+    ...(TEST?[]:Object.entries(API.params).map(([n,p])=>({label:n,type:'variable',info:p.doc,boost:3}))),
+    ...Object.entries(BUILTINS()).map(([n,d])=>({label:n,type:/^[A-Z]/.test(n)?'constant':'function',info:d,boost:TEST&&API.test.builtins[n]?2:0})),
     ...API.keywords.map(k=>({label:k,type:'keyword'})),
-    ...[...local].filter(n=>!API.params[n]&&!API.builtins[n]).map(n=>({label:n,type:'variable',boost:1})),
+    ...[...local].filter(n=>!API.params[n]&&!BUILTINS()[n]).map(n=>({label:n,type:'variable',boost:1})),
   ];
   const line=ctx.state.doc.lineAt(ctx.pos);
   if(/^\s*\w*$/.test(line.text.slice(0,ctx.pos-line.from))){
-    for(const[n,f]of Object.entries(API.functions))if(!new RegExp(`^def\\s+${n}\\b`,'m').test(src))
+    if(TEST)opts.push(snippetCompletion('def test_${name}():\n    """${What it shows, in a sentence.}"""\n    run = fake.run(${})\n    ',{label:'def test_',type:'keyword',detail:'snippet',info:'A new test: its docstring says what it shows.',boost:5}));
+    else for(const[n,f]of Object.entries(API.functions))if(!new RegExp(`^def\\s+${n}\\b`,'m').test(src))
       opts.push(snippetCompletion(f.sig+'\n    ${}',{label:'def '+n,type:'keyword',detail:'snippet',info:f.doc,boost:5}));
   }
   return{from:w.from,validFor:/^\w*$/,options:opts};
@@ -140,10 +160,10 @@ const hover=hoverTooltip((v,pos)=>{
   let head,body;
   const m=/([\w\]\[."']+)\.$/.exec(before);
   if(m){const kind=kindOf(m[1],v.state.doc.toString()),f=kind&&fieldInfo(kind,word);
-    if(f){head=`${m[1]}.${word}: ${f.type}`;body=f.doc}else if(!kind&&API.methods[word])body=API.methods[word]}
+    if(f){head=`${m[1]}.${word}: ${f.type}`;body=f.doc}else if(TEST&&API.test.expect[word])body=API.test.expect[word].doc;else if(!kind&&API.methods[word])body=API.methods[word]}
   else if(API.functions[word]&&/def\s+$/.test(before)){head=API.functions[word].sig;body=API.functions[word].doc}
   else if(API.params[word]){head=word;body=API.params[word].doc}
-  else if(API.builtins[word])body=API.builtins[word];
+  else if(BUILTINS()[word])body=BUILTINS()[word];
   if(!body)return null;
   return{pos:line.from+a,end:line.from+b,above:true,create(){const d=document.createElement('div');d.className='cm-doc';d.innerHTML=(head?`<b>${esc(head)}</b><br>`:'')+esc(body);return{dom:d}}};
 });
@@ -186,8 +206,8 @@ function editor(doc,editable){
     autocompletion({override:[complete],icons:false}),hover,
     python(),indentUnit.of('    '),EditorState.tabSize.of(4),theme,
     EditorState.readOnly.of(!editable),
-    EditorView.contentAttributes.of({'aria-label':'Script','aria-describedby':'keys',spellcheck:'false',autocapitalize:'off'}),
-    keymap.of([{key:'Mod-s',preventDefault:true,run:()=>{save();return true}},{key:'Mod-/',run:toggleComment},
+    EditorView.contentAttributes.of({'aria-label':TEST?'Test':'Script','aria-describedby':'keys',spellcheck:'false',autocapitalize:'off'}),
+    keymap.of([{key:'Mod-s',preventDefault:true,run:()=>{save();return true}},{key:'Mod-Enter',preventDefault:true,run:()=>{if(TEST)runTests();return TEST}},{key:'Mod-/',run:toggleComment},
       ...closeBracketsKeymap,...defaultKeymap,...searchKeymap,...historyKeymap,...foldKeymap,...completionKeymap,...lintKeymap,indentWithTab]),
     EditorView.updateListener.of(u=>{if(u.docChanged){state();clearTimeout(ct);ct=setTimeout(check,400)}}),
   ]})});
@@ -205,32 +225,46 @@ function diagnostics(){
 }
 function state(){const dirty=text()!==saved;$('#save').disabled=!dirty;$('#save').textContent=dirty?'Save':'Saved'}
 let seq=0,ct;async function check(){
-  const n=++seq,src=text();let r;try{r=await api('POST','/scripts/check',{source:src})}catch(e){if(n===seq)$('#probs').innerHTML=`<p class="hint">Not checked: ${esc(e.message)}</p>`;return}
+  const n=++seq,src=text();let r;try{r=await api('POST',TEST?'/tests/check':'/scripts/check',{source:src})}catch(e){if(n===seq)$('#probs').innerHTML=`<p class="hint">Not checked: ${esc(e.message)}</p>`;return}
   if(n!==seq||src!==text())return;probs=r.problems;view.dispatch(setDiagnostics(view.state,diagnostics()));
-  const has=[r.offered&&'offered',r.result&&'result'].filter(Boolean).map(f=>`<code>${f}</code>`).join(' and ');
-  $('#probs').innerHTML=probs.map((p,i)=>`<button class="prob" data-i="${i}"><b>${p.line?'Line '+p.line:'The script'}</b>${esc(p.message)}</button>`).join('')||`<p class="good">No problems.</p><p class="hint">It has ${has}.</p>`;
+  const has=TEST?(r.tests.length===1?'one test':`${r.tests.length} tests`)+(r.scripts.length?`, calling ${r.scripts.map(p=>`<code>${esc(p)}</code>`).join(', ')}`:''):[r.offered&&'offered',r.result&&'result'].filter(Boolean).map(f=>`<code>${f}</code>`).join(' and ');
+  $('#probs').innerHTML=probs.map((p,i)=>`<button class="prob" data-i="${i}"><b>${p.line?'Line '+p.line:'The '+KIND}</b>${esc(p.message)}</button>`).join('')||`<p class="good">No problems.</p><p class="hint">It has ${has}.</p>`;
 }
-$('#probs').addEventListener('click',e=>{
-  const p=probs[e.target.closest('.prob')?.dataset.i];if(!p?.line||p.line>view.state.doc.lines)return;
-  const l=view.state.doc.line(p.line),at=l.from+Math.min((p.column||1)-1,l.length);
-  view.dispatch({selection:{anchor:at},effects:EditorView.scrollIntoView(at,{y:'center'})});view.focus();
-});
+function goLine(line,col){if(!line||line>view.state.doc.lines)return;
+  const l=view.state.doc.line(line),at=l.from+Math.min((col||1)-1,l.length);
+  view.dispatch({selection:{anchor:at},effects:EditorView.scrollIntoView(at,{y:'center'})});view.focus();}
+$('#probs').addEventListener('click',e=>{const p=probs[e.target.closest('.prob')?.dataset.i];if(p)goLine(p.line,p.column)});
+
+/* ---------- running a test ---------- */
+let last=null;
+async function runTests(only){
+  const b=$('#runall');b.disabled=true;if(!only)$('#runs').innerHTML='<p class="hint">Running…</p>';
+  try{const o=await api('POST','/tests/run-source',{source:text(),test:ID,only:only||null});
+    if(only&&last&&!o.problem){const c=o.cases[0];last.cases=last.cases.map(x=>x.name===only&&c?c:x);if(!last.cases.some(x=>x.name===only)&&c)last.cases.push(c)}else last=o;
+    const R=TestReport;$('#runs').innerHTML=R.summary([last])+R.cases(last,{again:true,lines:true});
+  }catch(e){$('#runs').innerHTML=`<p class="hint">Not run: ${esc(e.message)}</p>`}
+  finally{b.disabled=false}
+}
+$('#runall').addEventListener('click',()=>runTests());
+$('#runs').addEventListener('click',e=>{const a=e.target.closest('[data-only]');if(a)return runTests(a.dataset.only);const l=e.target.closest('[data-line]');if(l)goLine(+l.dataset.line)});
 async function save(){
   if(!write||text()===saved)return;const s=text();
-  try{await api('PUT',`/objects/${ID}/content`,s);saved=s;state();await check();toast(probs.length?'Saved, with problems: a workflow cannot be published with it yet.':'Saved. Publish the workflow again to use it.')}catch(e){toast('Not saved: '+e.message)}
+  try{await api('PUT',`/objects/${ID}/content`,s);saved=s;state();await check();toast(TEST?(probs.length?'Saved, with problems.':'Saved.'):probs.length?'Saved, with problems: a workflow cannot be published with it yet.':'Saved. Publish the workflow again to use it.')}catch(e){toast('Not saved: '+e.message)}
 }
 $('#save').addEventListener('click',save);
 addEventListener('beforeunload',e=>{if(write&&view&&text()!==saved){e.preventDefault();e.returnValue=''}});
 (async()=>{
-  if(!ID){$('#info').textContent='No script was named. Open one from the trees.';return}
+  if(TEST){$('#runsec').hidden=$('#abouttest').hidden=false;$('#aboutscript').hidden=true;$('#title').textContent='Test';document.title='Test'}
+  if(!ID){$('#info').textContent=`No ${KIND} was named. Open one from the trees.`;return}
   try{
     const[src,rights,at,api_]=await Promise.all([api('GET',`/objects/${ID}/content`,undefined,true),api('GET',`/objects/${ID}/rights`),api('GET',`/objects/${ID}/placements`).catch(()=>[]),
       fetch('/common/script-api.json').then(r=>r.json()).catch(()=>null)]);
     API=api_;write=!VIEW&&rights.includes('write');saved=src.replace(/\r\n?/g,'\n');
-    const n=at[0]?.leaf_name||'Script';$('#title').textContent=n;document.title=n+' · Script';
-    $('#info').textContent=(write?'Workflow script':'Workflow script, read only')+(at[0]?` in ${at[0].path}`:'');
+    const n=at[0]?.leaf_name||(TEST?'Test':'Script');$('#title').textContent=n;document.title=n+(TEST?' · Test':' · Script');
+    $('#info').textContent=(write?KINDS:KINDS+', read only')+(at[0]?` in ${at[0].path}`:'');
     $('#save').hidden=!write;$('#main').hidden=false;view=editor(saved,write);state();check();if(write)view.focus();
-  }catch(e){$('#info').textContent='Could not open the script: '+e.message}
+    if(TEST&&Q.get('run')==='1')runTests();
+  }catch(e){$('#info').textContent=`Could not open the ${KIND}: ${e.message}`}
 })();
 </script>
 </body>

@@ -26,7 +26,8 @@ pub const IMPORT: &str = "import";
 
 /// The types that are exported and imported, with the end of their file
 /// names.
-pub const TYPES: [(&str, &str); 4] = [
+pub const TYPES: [(&str, &str); 5] = [
+    ("workflow-test", ".test.star"),
     ("workflow-script", ".star"),
     ("workflow-definition", ".workflow.json"),
     ("form-definition", ".form.json"),
@@ -357,7 +358,7 @@ pub async fn collect(db: &PgPool, who: &Actor, node_id: Uuid) -> AppResult<(Stri
             continue;
         };
         let content = match ty.as_str() {
-            "workflow-script" => text.unwrap_or_default(),
+            "workflow-script" | "workflow-test" => text.unwrap_or_default(),
             "workflow-definition" => {
                 pretty(&groups_to_names(db, form.unwrap_or(Value::Null)).await?)
             }
@@ -861,6 +862,12 @@ async fn import_object(
                 "{line}{}; a workflow that uses it cannot be published until it is fixed",
                 p.message
             ));
+        }
+        (Some(text.to_string()), None)
+    } else if meta.ty == crate::script_test::TYPE {
+        let max = script::max_size(db).await?;
+        if text.len() > max {
+            return Ok(item.fail(format!("a test can be at most {} KiB", max / 1024)));
         }
         (Some(text.to_string()), None)
     } else {

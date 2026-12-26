@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test report</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
+<style>
+/* The report of workflow tests: green passed, red failed, yellow could not tell.
+   Opened with ?target=<id> of a test, a script, a workflow or a folder, and
+   &name=<what it is called>. See docs/script-tests.md. */
+:root{color-scheme:light dark;--desk:light-dark(#0b1f4b,#070f26);--panel:light-dark(#ffffff,#111b3d);--sunk:light-dark(#f2f4fa,#0b1430);--ink:light-dark(#0e1530,#e8ecf7);--muted:light-dark(#5a6382,#9aa5c6);--line:light-dark(#d7dcea,#26325a);--mag:light-dark(#e0115f,#ff4d8d);--magsoft:light-dark(#fde7ef,#3a1430)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--desk);color:var(--ink);font:15px/1.45 "Red Hat Text",system-ui,sans-serif;min-height:100vh}
+body.god{background:#b3261e}
+button{font:inherit;color:inherit}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.15;margin:0}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 18px;color:#fff}
+.top h1{font-size:22px;overflow-wrap:anywhere}
+.top .info{color:#c9d3f0;font-size:14px;margin-right:auto}
+.btn{border:1px solid #5a74b8;background:transparent;color:#fff;border-radius:8px;padding:6px 14px;min-height:36px;cursor:pointer;font-weight:500}
+.btn:hover{border-color:var(--mag)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.pri{background:var(--mag);border-color:transparent}
+:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+main{max-width:980px;margin:0 auto;padding:0 12px 24px}
+.panel{background:var(--panel);border-radius:10px;padding:16px 18px;margin:0 0 12px}
+.hint{color:var(--muted);font-size:13.5px}
+.test{border-left:6px solid var(--line)}
+.test.pass{border-color:var(--t-pass)}.test.fail{border-color:var(--t-fail)}.test.warn{border-color:var(--t-warn-mark)}
+.test header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin:0 0 6px}
+.test h2{font-size:18px}
+.test h2 a{color:inherit;text-decoration:none}.test h2 a:hover{color:var(--mag);text-decoration:underline}
+.test .where{color:var(--muted);font-size:13.5px;margin-right:auto}
+.test .about{margin:0 0 10px;color:var(--muted)}
+.test .open{color:var(--mag);font-weight:600;font-size:13.5px}
+</style>
+</head>
+<body>
+<script src="/common/auth.js"></script>
+<script src="/common/test-report.js"></script>
+<script>if(localStorage.getItem('officia.god')==='1')document.body.classList.add('god')</script>
+<header class="top"><h1 id="title">Test report</h1><span class="info" id="info">Running…</span><button class="btn pri" id="again" disabled>▶ Run again</button></header>
+<main>
+  <section class="panel" id="sum" aria-live="polite"><p class="hint">Running the tests…</p></section>
+  <div id="list"></div>
+</main>
+<script>
+const $=s=>document.querySelector(s),R=TestReport,esc=R.esc;
+const Q=new URLSearchParams(location.search),TARGET=Q.get('target'),NAME=Q.get('name');
+async function api(method,path,body){
+  const h=body!==undefined?{'content-type':'application/json'}:{},u=localStorage.getItem('officia.user');
+  if(u)h['x-officia-user']=u;if(localStorage.getItem('officia.god')==='1')h['x-officia-god']='1';
+  let r;try{r=await fetch('/api'+path,{method,headers:h,body:body!==undefined?JSON.stringify(body):undefined})}catch(e){throw new Error('The server cannot be reached.')}
+  const t=await r.text();let d=null;try{d=t?JSON.parse(t):null}catch(e){}
+  if(!r.ok)throw new Error(d?.error||t||r.statusText);
+  return d;
+}
+function testHTML(t){
+  const c=R.colour(t),open=`/script-editor/?object=${t.id}&test=1`;
+  return `<section class="panel test ${c}"><header><h2><a href="${open}" target="_blank">${esc(t.name)}</a></h2><span class="where">${esc(t.path)}</span>${R.summary([t]).replace(/<div class="tbar"[\s\S]*$/,'')}</header>
+    ${t.doc?`<p class="about">${esc(t.doc)}</p>`:''}${R.cases(t)}</section>`;
+}
+async function run(){
+  const b=$('#again');b.disabled=true;$('#info').textContent='Running…';
+  try{
+    const r=await api('POST','/tests/run',{target:TARGET}),t=r.tests,n=R.count(t);
+    const when=new Date().toLocaleTimeString();
+    $('#info').textContent=`${t.length===1?'One test':t.length+' tests'} · run at ${when}`;
+    const verdict=!t.length?'There are no tests here yet.':n.failed?`${n.failed} failed.`:n.broken||n.skipped||n.todo?'Nothing failed, but not everything could be judged.':'All passed.';
+    $('#sum').innerHTML=`<p><b>${esc(verdict)}</b></p>${R.summary(t)}${!t.length?'<p class="hint">A workflow test is an item of the type “Workflow test”, in any folder. It names the scripts it calls with script("…").</p>':''}`;
+    // Red first, then yellow, then green: what needs attention is on top.
+    const order={fail:0,warn:1,pass:2};
+    $('#list').innerHTML=t.slice().sort((a,b)=>order[R.colour(a)]-order[R.colour(b)]).map(testHTML).join('');
+  }catch(e){$('#info').textContent='';$('#sum').innerHTML=`<p class="hint">The tests could not run: ${esc(e.message)}</p>`}
+  finally{b.disabled=false}
+}
+$('#again').addEventListener('click',run);
+if(NAME){$('#title').textContent='Tests of '+NAME;document.title='Tests · '+NAME}
+if(!TARGET){$('#sum').innerHTML='<p class="hint">Nothing was named. Choose “Run tests” on a folder, a test, a script or a workflow in the trees.</p>';$('#info').textContent=''}
+else run();
+</script>
+</body>
+</html>

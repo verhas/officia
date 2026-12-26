@@ -86,6 +86,8 @@ struct NewStep<'a> {
     input_form: Option<&'a Value>,
     automatic: bool,
     handed_to: Option<&'a str>,
+    /// What the script said with `explain` while choosing the result.
+    explained: Vec<String>,
     /// The policy the state entered names, and the objects (of the run and
     /// its main form) not under it yet, which the step puts under it.
     policy: Option<(Uuid, Vec<Uuid>)>,
@@ -120,8 +122,8 @@ async fn advance(
         .await?;
     sqlx::query(
         "insert into workflow_steps (run_id, step, user_id, by_name, version, from_state, \
-         action, result, to_state, input, input_form, automatic, handed_to, policy_id) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+         action, result, to_state, input, input_form, automatic, handed_to, policy_id, explained) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
     )
     .bind(run.id)
     .bind(run.step + 1)
@@ -137,6 +139,7 @@ async fn advance(
     .bind(s.automatic)
     .bind(s.handed_to)
     .bind(s.policy.as_ref().map(|(p, _)| *p))
+    .bind(&s.explained)
     .execute(&mut **tx)
     .await?;
     if let Some((policy, objects)) = &s.policy {
@@ -550,18 +553,21 @@ async fn call_script(
     )))
 }
 
-/// Whether the script of an action offers it now: `Err` says why it
-/// cannot tell.
+/// Whether the script of an action offers it now, and what it explained:
+/// `Err` says why it cannot tell.
 async fn script_offers(
     db: &PgPool,
     run: &Run,
     a: &Action,
     view: &Value,
-) -> AppResult<Result<bool, String>> {
+) -> AppResult<Result<(bool, Vec<String>), String>> {
     Ok(
         match call_script(db, run, a, Function::Offered, view, None).await? {
-            None => Ok(true),
-            Some(Ok(c)) => Ok(c.returned.and_then(|v| v.as_bool()).unwrap_or(true)),
+            None => Ok((true, Vec::new())),
+            Some(Ok(c)) => Ok((
+                c.returned.and_then(|v| v.as_bool()).unwrap_or(true),
+                c.explained,
+            )),
             Some(Err(e)) => Err(e),
         },
     )
@@ -720,14 +726,20 @@ pub async fn step(
         // The script says whether the action is offered, and its result.
         let mut result = a.first_result().to_string();
         let mut changes = Vec::new();
+        let mut explained = Vec::new();
         let schema = main_form_schema(db, run.main_form).await?;
         if a.script.is_some() {
             let view = script_view(db, who, &run).await?;
             match script_offers(db, &run, a, &view).await? {
-                Ok(true) => {}
-                Ok(false) => {
+                Ok((true, _)) => {}
+                Ok((false, why)) => {
+                    let why = if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", why.join(" "))
+                    };
                     return Err(AppError::Conflict(format!(
-                        "“{}” is not offered now",
+                        "“{}” is not offered now{why}",
                         a.title
                     )));
                 }
@@ -747,6 +759,7 @@ pub async fn step(
                 result = r;
             }
             changes = form_changes(a, schema.as_ref(), &view["form"], &called.form)?;
+            explained = called.explained;
             if !changes.is_empty() {
                 let r = rights_or_none(db, who, run.main_form).await?;
                 need(
@@ -829,6 +842,7 @@ pub async fn step(
                 Next::Person(c) => Some(&c.name),
                 Next::Group(_, name) => Some(name),
             },
+            explained,
             policy,
         };
         if !advance(&mut tx, who, &by, &run, new).await? {
@@ -904,6 +918,14 @@ pub async fn detach(db: &PgPool, who: &Actor, id: Uuid, object: Uuid) -> AppResu
     Ok(())
 }
 
+/// An action the script does not offer now, and why.
+#[derive(Debug, Serialize)]
+pub struct NotOffered {
+    pub key: String,
+    pub title: String,
+    pub why: Vec<String>,
+}
+
 /// An action as the run offers it to the user.
 #[derive(Debug, Serialize)]
 pub struct Offer {
@@ -916,6 +938,8 @@ pub struct Offer {
     pub form: Option<Value>,
     /// Why it cannot be done: its script failed.
     pub error: Option<String>,
+    /// What its script explained when it offered it.
+    pub why: Vec<String>,
     /// Where it leads; when it hands over to a chosen person, that state.
     pub to: String,
     /// Every state it can lead to, as its script chooses.
@@ -949,6 +973,8 @@ pub struct StepInfo {
     pub switched_policy: bool,
     /// That policy's name, when the user may read it.
     pub policy: Option<String>,
+    /// What the script said with `explain` about the result.
+    pub explained: Vec<String>,
 }
 
 #[derive(Debug, FromRow)]
@@ -998,6 +1024,10 @@ pub struct View {
     /// The user's rights on the main form; none when it is not readable.
     pub form_rights: Vec<String>,
     pub actions: Vec<Offer>,
+    /// Actions of the state that the scripts do not offer the user now,
+    /// with what they explained; those they explain nothing about are not
+    /// here.
+    pub not_offered: Vec<NotOffered>,
     pub attachments: Vec<Attached>,
     pub steps: Vec<StepInfo>,
 }
@@ -1038,17 +1068,28 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
     let form_rights = rights_or_none(db, who, run.main_form).await?;
     let may_hand_over = has(&rights, owners::HAND_OVER) && has(&form_rights, owners::HAND_OVER);
     let mut actions = Vec::new();
+    let mut not_offered = Vec::new();
     let mut seen = None;
     for a in run.offered().filter(|a| !a.epsilon) {
         let right = a.right.clone().unwrap_or_else(|| WRITE.into());
         let mut error = None;
+        let mut why = Vec::new();
         if a.script.is_some() {
             if seen.is_none() {
                 seen = Some(script_view(db, who, &run).await?);
             }
             match script_offers(db, &run, a, seen.as_ref().unwrap_or(&Value::Null)).await? {
-                Ok(true) => {}
-                Ok(false) => continue,
+                Ok((true, said)) => why = said,
+                Ok((false, said)) => {
+                    if !said.is_empty() {
+                        not_offered.push(NotOffered {
+                            key: a.key.clone(),
+                            title: a.title.clone(),
+                            why: said,
+                        });
+                    }
+                    continue;
+                }
                 Err(e) => error = Some(e),
             }
         }
@@ -1078,6 +1119,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
             right,
             form: if allowed { action_form(&run, a)? } else { None },
             error,
+            why,
             targets,
             candidates: match group {
                 Some(g) => {
@@ -1128,7 +1170,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
     }
     let steps = sqlx::query_as(concat!(
         "select step, at, by_name, version, from_state, action, result, to_state, input, \
-         input_form, automatic, handed_to, policy_id is not null as switched_policy, \
+         input_form, automatic, handed_to, policy_id is not null as switched_policy, explained, \
          (select o.name from objects o where o.id = policy_id and ",
         crate::can!("o.acl_id", "read", "$2"),
         ") as policy from workflow_steps where run_id = $1 order by step"
@@ -1154,6 +1196,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
         step: run.step,
         definition: workflow::without_copies(run.frozen),
         actions,
+        not_offered,
         attachments,
         steps,
     })

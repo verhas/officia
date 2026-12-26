@@ -17,6 +17,7 @@ mod oauth;
 mod owners;
 mod runs;
 mod script;
+mod script_test;
 mod settings;
 mod trash;
 mod tree;
