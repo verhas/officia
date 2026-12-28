@@ -126,7 +126,9 @@ details summary{cursor:pointer;font-size:14px;font-weight:600;margin:10px 0 4px}
 #fdlg .ftree{list-style:none;margin:0;padding:4px 12px;overflow:auto;max-height:420px}
 #fdlg .ftree ul{list-style:none;margin:0;padding-left:20px}
 #fdlg .frow{display:flex;align-items:center;gap:4px}
-#fdlg .tog{all:unset;cursor:pointer;width:24px;text-align:center;color:var(--muted)}
+#fdlg .tog{all:unset;cursor:pointer;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;border-radius:5px;color:var(--muted)}
+#fdlg .tog svg{width:17px;height:17px;fill:currentColor;transition:transform .12s}
+#fdlg li[aria-expanded=true]>.frow .tog svg{transform:rotate(90deg)}
 #fdlg .fbtn{all:unset;cursor:pointer;flex:1;padding:6px 8px;border-radius:6px}
 #fdlg .fbtn:hover:not([aria-disabled=true]),#fdlg .fbtn:focus-visible{background:var(--sunk,#0001)}
 #fdlg .fbtn[aria-disabled=true]{color:var(--muted);cursor:default}
@@ -831,7 +833,7 @@ function pickFolder(current,writable){
     d.innerHTML=`<header><h2 id="fdlgh">Choose a folder</h2><p class="help" style="margin:4px 0 0">${writable?'Folders you may add to can be chosen.':'Any folder you may see can be chosen.'}</p></header><ul class="ftree" role="tree" aria-labelledby="fdlgh"><li class="help">Loading…</li></ul><footer><button class="btn" data-x="cancel" type="button">Cancel</button><button class="btn pri" data-x="ok" type="button" disabled>Choose</button></footer>`;
     document.body.append(d);
     let chosen=current||null;const ok=d.querySelector('[data-x=ok]');ok.disabled=!chosen;
-    const row=(id,name,rights,kids)=>{const can=!writable||rights.includes('write');return`<li role="treeitem" aria-expanded="false" data-id="${id}"><div class="frow"><button class="tog" type="button" data-tog="${id}" aria-label="Open ${esc(name)}" ${kids?'':'style="visibility:hidden"'}>▸</button><button type="button" class="fbtn" data-pick="${id}" data-name="${esc(name)}" aria-selected="${id===chosen}" ${can?'':'aria-disabled="true" title="You may not add to this folder"'}>📁${VS} ${esc(name)}</button></div></li>`};
+    const row=(id,name,rights,kids)=>{const can=!writable||rights.includes('write');return`<li role="treeitem" aria-expanded="false" data-id="${id}"><div class="frow"><button class="tog" type="button" data-tog="${id}" aria-label="Open ${esc(name)}" ${kids?'':'style="visibility:hidden"'}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 1.5 14 8 3.5 14.5z"/></svg></button><button type="button" class="fbtn" data-pick="${id}" data-name="${esc(name)}" aria-selected="${id===chosen}" ${can?'':'aria-disabled="true" title="You may not add to this folder"'}>📁${VS} ${esc(name)}</button></div></li>`};
     const finish=v=>{d.close();d.remove();done(v)};
     d.addEventListener('cancel',e=>{e.preventDefault();finish(undefined)});
     d.addEventListener('click',async e=>{
@@ -840,8 +842,8 @@ function pickFolder(current,writable){
       if(x.dataset.x==='ok')return finish(chosen);
       if(x.dataset.pick){if(x.getAttribute('aria-disabled')==='true')return;chosen=x.dataset.pick;for(const b of d.querySelectorAll('[data-pick]'))b.setAttribute('aria-selected',String(b===x));ok.disabled=false;return}
       const li=x.closest('li');const open=li.getAttribute('aria-expanded')==='true';
-      if(open){li.querySelector('ul')?.remove();li.setAttribute('aria-expanded','false');x.textContent='▸';return}
-      li.setAttribute('aria-expanded','true');x.textContent='▾';
+      if(open){li.querySelector('ul')?.remove();li.setAttribute('aria-expanded','false');return}
+      li.setAttribute('aria-expanded','true');
       try{const kids=await papi(`/nodes/${x.dataset.tog}/children`);li.insertAdjacentHTML('beforeend',`<ul role="group">${kids.map(n=>row(n.id,n.name,n.rights||[],n.child_count>0)).join('')||'<li class="help">No folders inside</li>'}</ul>`)}
       catch(er){li.insertAdjacentHTML('beforeend',`<ul><li class="err">${esc(er.message)}</li></ul>`)}
     });

@@ -1,7 +1,7 @@
 //! Users: administrators add and remove them.
 //!
 //! A user is also a principal with the same id, kept in step by database
-//! triggers (see migrations 0004 and 0013), so policies and groups can name
+//! triggers (see `migrations/0001_schema.sql`), so policies and groups can name
 //! users directly.
 
 use serde::Serialize;

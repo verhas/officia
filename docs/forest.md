@@ -140,8 +140,8 @@ Two principals have fixed ids that the server knows:
 | `00000000-0000-0000-0000-000000000002` | group **Administrators** | Granted everything by the system ACL |
 
 The **system ACL** `00000000-0000-0000-0000-0000000000a1`, named *Administrators
-only*, gives Administrators read, write and delete. It controls itself. The
-migration put everything that existed before access control under it.
+only*, gives Administrators every built-in right, and publish. It controls itself, and
+the built-in groups and roles are under it.
 
 Groups and roles are objects so they can be placed in trees and protected like
 everything else; see [Groups and roles](#groups-and-roles).
@@ -177,7 +177,7 @@ is, write granted by the ACL that controls it.
 ### Where change-policy may switch to
 
 An entry that grants change-policy may also limit where its holders switch
-things to (`aces.policy_targets`, migration 0026). The list names policies and
+things to (`aces.policy_targets`). The list names policies and
 folders; a folder stands for every policy in it or below it, so "Access
 policies / Finance" covers Finance's policies, new ones included. No list (null)
 means any policy, as before; an empty list, or a list on an entry without
@@ -327,8 +327,7 @@ object.
 An entry for a role in an ACL gives its rights, on each object the ACL
 controls, to whoever has the role on that object. The `can_obj!` and
 `rights_obj!` macros add that to the checks on objects; folders and leaves
-have no roles. Adding members to a role is refused (OF008), and the migration
-turned roles that had members into groups.
+have no roles. Adding members to a role is refused (OF008).
 
 ### The inbox
 

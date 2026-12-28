@@ -41,8 +41,8 @@ just dev
 ```
 
 Then open http://localhost:8080. `just dev` starts PostgreSQL 17, waits until
-it is ready, then builds and runs the server. On start the server applies the
-migrations in [`migrations/`](migrations). On an empty database it creates the
+it is ready, then builds and runs the server. On start the server creates the
+schema from [`migrations/`](migrations). On an empty database it creates the
 user `admin` with password `admin`, and the demo users below. That only happens
 when `OFFICIA_DEV=1` and only in debug builds. Outside development, an empty
 database gets `admin` with a random password, printed once in the log.
@@ -439,7 +439,7 @@ is not kept; the designer and the form pages show fields in `x-order` order.
 
 ```
 src/                      the server (axum, sqlx)
-migrations/               SQL migrations, applied at start-up
+migrations/               the SQL schema, applied at start-up; one file until the first release
 web/                      static web client, served as is
 web/form-designer/        form schema designer
 web/trees/                tree browser

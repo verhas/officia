@@ -25,7 +25,7 @@ pub const EVERYONE: Uuid = Uuid::from_u128(1);
 pub const ADMINISTRATORS: Uuid = Uuid::from_u128(2);
 /// The role of an object's owner.
 pub const OWNER_ROLE: Uuid = Uuid::from_u128(3);
-/// "Administrators only": the ACL the migration puts on everything.
+/// "Administrators only": the system ACL, which controls itself and the built-ins.
 pub const SYSTEM_ACL: Uuid = Uuid::from_u128(0xa1);
 
 pub const READ: &str = "read";
