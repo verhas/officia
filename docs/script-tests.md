@@ -37,8 +37,11 @@ approve, tests*.
 
 ## The script under test
 
-`script("…")` names the script a test calls, by its path:
+`script("…")` names the script a test calls, by its id or its path:
 
+- `"6f0b3c1e-…"`: its id, which stays when the script is moved, renamed,
+  exported and imported. *Insert script…* in the test editor writes it,
+  with the script's name in a comment;
 - `"Company/Workflows/Leave request: approve"`: from the top, starting with
   the tree's name;
 - `"Leave request: approve"`, `"./Leave request: approve"`,
@@ -71,9 +74,10 @@ without those users.
 | | |
 |---|---|
 | `fake.user(name, groups = [], id = None)` | a user only the test knows. The id is made from the name: `fake.user("mia").id` is the same in every call and every run, and nobody's real id. |
-| `fake.run(state = "start", form = None, history = [], attachments = [], user = None, config = None, name = "Test run", version = "1.0.0")` | the `run` a script gets. `config` starts with the settings' defaults, which `config = {…}` changes. `step` counts the history. |
+| `fake.run(state = "start", form = None, history = [], attachments = [], related = [], user = None, config = None, name = "Test run", version = "1.0.0")` | the `run` a script gets. `config` starts with the settings' defaults, which `config = {…}` changes. `step` counts the history. |
 | `fake.step(action = None, by = None, to_state = None, from_state = None, result = None, input = None, at = "2026-01-01T09:00:00Z")` | one step of `run.history`. `by` is a fake user, or a signature such as `"admin/paul"`. Leave `action` out for the start. |
 | `fake.attachment(name = "attachment", kind = "form-data", data = None)` | one of `run.attachments`. |
+| `fake.related(relation, name = "related", kind = None, outgoing = True, type = "form-data", data = None)` | one of `run.related`: what the run's form is to another object, as `fake.related("belongs to", name = "Contract 7", data = {"limit": 1000})`. `fake.run(related = […])` takes them. |
 
 ## Checks
 

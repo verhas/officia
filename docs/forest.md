@@ -430,7 +430,68 @@ the settings of its parent.
 
 The type `markdown-note` is text shown formatted. `web/common/markdown.js`
 renders it in the browser. HTML in a note shows as text, and links lead only
-to web pages, mail addresses and this site.
+to web pages, mail addresses and this site. *Link to an object…* in the
+editor writes `[name](/o/<id>)`, a link that stays when the object moves.
+
+## Relations
+
+Any two objects can be related: an invoice *belongs to* a contract, a
+project is the *parent of* a subproject. A relation shows on both objects,
+each with its own name, so a **relation kind** has two: `title`, what the
+first object is to the second (*contains*), and `inverse_title`, what the
+second is to the first (*contained by*). A kind that reads the same both
+ways (*related to*) has the same name twice. A kind may take only some
+types as its first or its second object; the database checks it (OF011).
+
+| Table | What it holds |
+|---|---|
+| `relation_kinds` | `name` (fixed, like a type's), `title`, `inverse_title`, `description`, `from_types`, `to_types` (empty: any type) |
+| `relations` | `kind`, `from_id`, `to_id`, who made it and when; one of each kind between the same two objects |
+| `relations_history` | removed relations, with `replaced_at` |
+
+**Rights.** A relation is a fact about both objects, so the rule is the
+same on both sides: making or removing one needs **read** and **relate** on
+both objects. Relate is a built-in right; administrators have it where they
+have write, and a policy can grant it without write, so that people relate
+objects they may not change. Managing the kinds needs write on the actions
+policy, like managing types and actions. A kind in use cannot be removed.
+Relations go with their objects when an object is deleted for good.
+
+**Where they show.** The info panel of an object lists its relations under
+*Related*, each with the other object's name and the name of the relation
+as read from this object; a click goes to the other object, × removes the
+relation, *Relate to…* (also in the right-click menu) makes one: choose how
+this object relates, then search for the other by name or id. Relations to
+objects the user may not read are only counted.
+
+**References from the content** show there too, under *From the content*,
+read-only: a filled form *fills in* its form definition, a run *follows*
+its workflow, *has the form* and *has attached*; a workflow *uses* its
+scripts and forms; any object *refers to* (a note or a test: *mentions*)
+the objects whose ids are in its content, and the other side reads *used
+by*, *filled in by*, *referred to by*, *mentioned in*. The ids in an
+object's content are kept in the generated column `objects.refs`, indexed,
+so the other side is found quickly.
+
+**Scripts** see the relations of a run's main form as `run.related`
+([scripts.md](scripts.md)); tests make them with `fake.related`.
+
+Export and import carry definitions, not relations; relations are for
+backup and restore, later. Relations may get form data of their own later
+(a *parent* relation with "type: mother").
+
+### Ids and links
+
+An object's id never changes: not when it is moved or renamed, and not
+through export and import, which keep it in the `.meta.json` beside each
+file. So references are made by id: workflows name their scripts and forms
+by id, a test may name its script as `script("<id>")` (*Insert script…* in
+the test editor writes it), and every object has a **permanent link**,
+`/o/<id>`, shown in its info panel (*Copy*) and the right-click menu (*Copy
+link*). The link opens the trees at a place of the object the user may see
+and opens it. Import finds objects by id anywhere, so importing the same
+files into a second folder moves or updates the objects, it does not copy
+them.
 
 ### Activity log
 

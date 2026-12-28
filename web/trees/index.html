@@ -106,6 +106,16 @@ pre.diff{margin:4px 0;padding:8px;background:#fafafa;border:1px solid var(--line
 .places a{color:var(--ink);text-decoration:none;display:block;padding:5px 8px;border-radius:6px;background:var(--sunk);overflow-wrap:anywhere}
 .places a:hover{outline:1px solid var(--mag)}
 .places a.here{background:var(--magsoft)}
+.rels{list-style:none;margin:0;padding:0;font-size:14px}
+.rels li{display:flex;align-items:center;gap:6px;margin:2px 0}
+.rels .lb{flex:none;color:var(--muted);font-size:13px;min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rels a{flex:1;min-width:0;color:var(--ink);text-decoration:none;padding:5px 8px;border-radius:6px;background:var(--sunk);overflow-wrap:anywhere;display:flex;gap:6px;align-items:center}
+.rels a:hover{outline:1px solid var(--mag)}
+.rels a .ic{width:16px;height:16px}
+.rels.refs a{background:none;border:1px dashed var(--line)}
+.rels .rm{flex:none}
+.linkrow{display:flex;gap:6px;align-items:center}
+.linkrow code{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .hint{color:var(--muted);font-size:13px;margin:8px 0}
 dialog{border:0;border-radius:12px;padding:20px;background:var(--panel);color:var(--ink);width:min(520px,calc(100vw - 32px));box-shadow:0 20px 60px #0008}
 dialog::backdrop{background:#0b1f4b99}
@@ -188,6 +198,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <button class="btn" id="usrbtn" title="Add and remove users (administrators)" hidden>Users</button>
   <button class="btn" id="actbtn" title="The actions access policies can grant">Actions</button>
   <button class="btn" id="typbtn" title="Object types and the actions that apply to each">Types</button>
+  <button class="btn" id="relbtn" title="Relation kinds: how one object can be related to another, named from both sides">Relations</button>
   <button class="btn" id="newtree">New tree</button>
 </header>
 <div class="app">
@@ -241,6 +252,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
 <script src="/common/link.js"></script>
 <script src="/common/markdown.js"></script>
 <script src="/common/script-template.js"></script>
+<script src="/common/object-picker.js"></script>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -439,7 +451,8 @@ async function renderInfo(){
   if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}${typesRow(it)}${linkRow(it)}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button>${exchangeButtons(it)}</div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:it.proposed_group_name?`<dt>Offered to</dt><dd>everyone in ${esc(it.proposed_group_name)}</dd>`:''}</dl>${ownerButtons(it)}
-  ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul>`;
+  ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul><h3>Related</h3><div id="related" class="hint">Loading…</div><h3>Link</h3><div class="linkrow"><code title="Opens this object wherever it is; it stays when the object is moved or renamed">${location.origin}/o/${it.object_id}</code><button class="btn" style="min-height:28px;padding:2px 8px" data-act="copylink">Copy</button></div>`;
+  loadRelated(it,token);
   if(it.kind==='principal')api('GET',`/groups/${it.object_id}`).then(g=>{if(token===S.infoToken)$('#grpv').outerHTML=membersList(g)},e=>{if(token===S.infoToken)$('#grpv').textContent=e.message});
   if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces,aclColumns(a.aces,a.object_types),a.targets)},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
   try{
@@ -447,8 +460,54 @@ async function renderInfo(){
     $('#places').innerHTML=P.map(p=>`<li><a href="#${p.node_id}" data-goto="${p.node_id}" data-leaf="${p.leaf_id}" class="${p.leaf_id===it.id?'here':''}">${esc(p.path)}${p.leaf_name!==it.name?` <span class="hint">as “${esc(p.leaf_name)}”</span>`:''}</a></li>`).join('');
   }catch(e){if(token===S.infoToken)$('#places').innerHTML=`<li class="hint">${esc(e.message)}</li>`}
 }
+/* Related: the relations people made, then the references the content
+   makes (a filled form and its form, a workflow and its scripts, a link in
+   a note). A click shows the other object in its folder. */
+async function loadRelated(it,token){
+  let r;try{r=await api('GET',`/objects/${it.object_id}/related`)}catch(e){if(token===S.infoToken)$('#related').textContent=e.message;return}
+  if(token!==S.infoToken)return;
+  const line=(label,o,rm)=>`<li><span class="lb" title="${esc(label)}">${esc(label)}</span><a href="/o/${o.id}" data-show="${o.id}" title="${esc(tlabel(o.type))}"><svg class="ic"><use href="#i-${icon(o.type)}"/></svg><span>${esc(o.name)}</span></a>${rm?`<button type="button" class="rm" data-unrel="${rm}" aria-label="Remove the relation ${esc(label)} ${esc(o.name)}">×</button>`:''}</li>`;
+  const rels=r.relations.map(x=>line(x.label,x.other,x.may_remove&&x.id)).join('');
+  const refs=r.references.map(x=>line(x.label,x.other)).join('');
+  $('#related').outerHTML=`<div id="related">${rels?`<ul class="rels">${rels}</ul>`:'<p class="hint" style="margin:0">No relations yet.</p>'}${r.may_relate?'<div class="acts" style="margin-top:6px"><button class="btn" data-act="relate">Relate to…</button></div>':''}${refs?`<h3 style="font-size:13px;color:var(--muted)">From the content</h3><ul class="rels refs">${refs}</ul>`:''}${r.more?'<p class="hint">Only the first 100 of each are listed.</p>':''}${r.hidden?`<p class="hint">And ${r.hidden} you may not see.</p>`:''}</div>`;
+}
+/* Shows an object in a folder of it the user may see. */
+async function showObject(id){
+  const at=(await api('GET',`/objects/${id}/placements`).catch(()=>[]))[0];
+  if(!at)return toast('You may read it, but it is in no folder you can see. Its link opens it: /o/'+id,true);
+  S.pendingSel='l:'+at.leaf_id;navigate(at.node_id);
+}
+async function copyLink(it){
+  const u=`${location.origin}/o/${it.object_id}`;
+  try{await navigator.clipboard.writeText(u);toast('Link copied: '+u)}catch(e){toast(u)}
+}
+/* Relates the object to another: a relation kind, read from this side, and
+   the other object. */
+async function relateTo(it){
+  let kinds;try{kinds=await api('GET','/relation-kinds')}catch(e){return fail(e)}
+  const fits=(list,t)=>!list.length||list.includes(t);
+  // Both sides of each kind, as this object would read: "belongs to", "has".
+  const opts=[];
+  for(const k of kinds){
+    if(fits(k.from_types,it.object_type))opts.push({k,out:true,label:k.title,other:k.to_types});
+    if(k.inverse_title!==k.title&&fits(k.to_types,it.object_type))opts.push({k,out:false,label:k.inverse_title,other:k.from_types});
+  }
+  if(!opts.length)return toast(kinds.length?`No relation kind fits ${tlabel(it.object_type)}. Administrators set them under Relations.`:'There are no relation kinds yet. Administrators make them under Relations.',true);
+  let chosen=null,picker;
+  const p=openDialog(`<h2>Relate “${esc(it.name)}”</h2><label>It<select name="rel">${opts.map((o,i)=>`<option value="${i}">${esc(o.label)}</option>`).join('')}</select></label><div id="relpk" style="margin-top:8px"></div><p class="hint" id="relhint"></p><p class="hint">The relation shows on both objects, each with its own name. It needs Relate on both.</p>`,f=>{if(!chosen)throw new Error('Choose the other object.');return{o:opts[+f.elements.rel.value],to:chosen}});
+  $('#dok').textContent='Relate';dlg.classList.add('wide');
+  const mountPk=()=>{const o=opts[+dlg.querySelector('[name=rel]').value];chosen=null;
+    $('#relhint').textContent=`${it.name} ${o.label} …`+(o.other.length?` (only ${o.other.map(tlabel).join(', ')})`:'');
+    picker=ObjectPicker.mount($('#relpk'),{api,types:o.other,exclude:[it.object_id],onPick:x=>{chosen=x;if(x)$('#relhint').textContent=`${it.name} ${o.label} ${x.name}`},onChoose:x=>{chosen=x;$('#dok').click()}});picker.focus()};
+  dlg.querySelector('[name=rel]').addEventListener('change',mountPk);mountPk();
+  const v=await p;if(!v)return;
+  try{await api('POST','/relations',{kind:v.o.k.name,from_id:v.o.out?it.object_id:v.to.id,to_id:v.o.out?v.to.id:it.object_id});toast(`Related: ${it.name} ${v.o.label} ${v.to.name}.`)}catch(e){fail(e)}
+  renderInfo();
+}
 $('#info').addEventListener('click',e=>{
   const g=e.target.closest('[data-goto]');if(g){e.preventDefault();S.pendingSel='l:'+g.dataset.leaf;navigate(g.dataset.goto);return}
+  const sh=e.target.closest('[data-show]');if(sh){if(e.metaKey||e.ctrlKey||e.shiftKey||e.button===1)return;e.preventDefault();showObject(sh.dataset.show);return}
+  const un=e.target.closest('[data-unrel]');if(un){(async()=>{try{await api('DELETE',`/relations/${un.dataset.unrel}`);toast('Relation removed.')}catch(x){fail(x)}renderInfo()})();return}
   const a=e.target.closest('[data-act]');if(!a)return;
   if(a.dataset.act==='acl')return changeAcl(a.dataset.target,a.dataset.id,a.dataset.cur);
   if(a.dataset.act==='ftypes'){const n=[S.listing?.node,...(S.listing?.nodes||[])].find(x=>x?.id===a.dataset.id);return n&&folderTypes(n)}
@@ -456,7 +515,7 @@ $('#info').addEventListener('click',e=>{
   if(a.dataset.act==='export')return exportFolder(a.dataset.id,a);
   if(a.dataset.act==='import')return importInto(a.dataset.id,a.dataset.name);
   if(a.dataset.act==='linkimport')return importLinked();
-  ({open:()=>openSel(),rencur:renameCurrent,deltree:deleteTree,chtype:()=>changeType(selected().items[0]),handover:()=>handOver(selected().items[0]),cancelho:()=>cancelHandOver(selected().items[0]),takeover:()=>takeOver(selected().items[0]),setowner:()=>setOwner(selected().items[0])})[a.dataset.act]?.();
+  ({open:()=>openSel(),relate:()=>relateTo(selected().items[0]),copylink:()=>copyLink(selected().items[0]),rencur:renameCurrent,deltree:deleteTree,chtype:()=>changeType(selected().items[0]),handover:()=>handOver(selected().items[0]),cancelho:()=>cancelHandOver(selected().items[0]),takeover:()=>takeOver(selected().items[0]),setowner:()=>setOwner(selected().items[0])})[a.dataset.act]?.();
 });
 /* ---------- export and import of definitions ---------- */
 function exchangeButtons(n){
@@ -786,7 +845,7 @@ async function changeType(it){
    shown as data with a warning that says why. */
 const contentUrl=it=>`/api/objects/${it.object_id}/content`;
 /* Opens a page as the setting ui.open_in says: a new tab, or this one. */
-function go(url,_target,features){if(window.officiaPrefs?.().open_in==='same')location.assign(url);else window.open(url,'_blank',features)}
+function go(url,_target,features){if(S.permalink||window.officiaPrefs?.().open_in==='same')location.assign(url);else window.open(url,'_blank',features)}
 const designer=(it,q='')=>go(`/form-designer/?object=${it.object_id}${q}`,'_blank');
 const formPage=(it,mode)=>go(`/form-designer/?data=${it.object_id}&mode=${mode}`,'_blank');
 const HANDLERS={
@@ -874,12 +933,20 @@ async function editText(it,w){
 async function editMarkdown(it,w){
   w=w&&can({rights:it.object_rights},'write');
   let t;try{t=await rawContent(it)}catch(e){return fail(e)}
-  const p=openDialog(`<h2>${esc(it.name)}</h2>${w?`<p class="hint">Markdown: <code># Heading</code>, <code>**bold**</code>, <code>*italic*</code>, <code>- list</code>, <code>- [ ] task</code>, <code>[text](https://…)</code></p><div class="mdsplit"><textarea name="t" class="code" spellcheck="true" aria-label="Markdown">${esc(t)}</textarea><div class="md" id="mdv" aria-label="Preview"></div></div>`:`<div class="md" id="mdv"></div>`}`,f=>w?f.elements.t.value:null);
+  const p=openDialog(`<h2>${esc(it.name)}</h2>${w?`<p class="hint">Markdown: <code># Heading</code>, <code>**bold**</code>, <code>*italic*</code>, <code>- list</code>, <code>- [ ] task</code>, <code>[text](https://…)</code> <button type="button" class="btn" id="mdlink" style="min-height:28px;padding:2px 8px;margin-left:6px" title="A link that opens the object wherever it is moved">Link to an object…</button></p><div class="mdsplit"><textarea name="t" class="code" spellcheck="true" aria-label="Markdown">${esc(t)}</textarea><div class="md" id="mdv" aria-label="Preview"></div></div>`:`<div class="md" id="mdv"></div>`}`,f=>w?f.elements.t.value:null);
   dlg.classList.add('wide');if(w)dlg.classList.add('xwide');$('#dok').textContent=w?'Save':'Close';
   const v=$('#mdv'),draw=x=>{v.innerHTML=markdown(x)};draw(t);
   if(w){
     const ta=dlg.querySelector('textarea');let tm;ta.focus();
     ta.addEventListener('input',()=>{clearTimeout(tm);tm=setTimeout(()=>draw(ta.value),120)});
+    // [Its name](/o/<id>): the link stays when the object is moved or renamed.
+    $('#mdlink').addEventListener('click',async()=>{
+      const a=ta.selectionStart,b=ta.selectionEnd;
+      const o=await ObjectPicker.pick({api,title:'Link to an object',hint:'The link opens the object wherever it is, also after it is moved or renamed.',exclude:[it.object_id],ok:'Insert link'});
+      ta.focus();if(!o)return;
+      const label=ta.value.slice(a,b)||o.name.replace(/[[\]]/g,''),md=`[${label}](/o/${o.id})`;
+      ta.setRangeText(md,a,b,'end');draw(ta.value);
+    });
     ta.addEventListener('scroll',()=>{const m=ta.scrollHeight-ta.clientHeight;if(m>0)v.scrollTop=ta.scrollTop/m*(v.scrollHeight-v.clientHeight)});
     // Escape must not throw away what was written.
     dlg.addEventListener('cancel',e=>{if(dlg.contains(ta)&&ta.value!==t&&!confirm('Discard your changes to this note?'))e.preventDefault()});
@@ -914,7 +981,7 @@ list.addEventListener('click',e=>{
    is part of the selection) or, on empty space, for the folder. In the forest
    a folder is opened first. Shift+F10 and the menu key open it too. Other
    places get the buttons near them from /common/menu.js. */
-const CMENU=[['open','Open','Enter'],['runtests','Run tests'],'-',['mkdir'],['mkitem'],['upbtn'],'-',['rename',null,'F2'],['dup',null,'Ctrl/⌘+D'],['moveto'],['linkto'],'-',['del',null,'Del']];
+const CMENU=[['open','Open','Enter'],['runtests','Run tests'],'-',['relate','Relate to…'],['copylink','Copy link'],'-',['mkdir'],['mkitem'],['upbtn'],'-',['rename',null,'F2'],['dup',null,'Ctrl/⌘+D'],['moveto'],['linkto'],'-',['del',null,'Del']];
 /* Tests belong to a test, a script, a workflow, or a folder and all below it. */
 const TESTED=['workflow-test','workflow-script','workflow-definition'];
 function testTarget(s,items){
@@ -934,6 +1001,9 @@ function openMenu(x,y){
     const[id,label,key]=e;
     if(id==='open')return canOpen?{label,key,run:openSel}:'-';
     if(id==='runtests'){const t=testTarget(s,items);return t?{label,run:()=>runTests(t.id,t.name)}:'-'}
+    const one=!s.nodes.length&&items.length===1?items[0]:null;
+    if(id==='relate'){const ok=one&&can({rights:one.object_rights},'relate');return one?{label,disabled:!ok,title:ok?'':'Its access policy does not give you Relate',run:()=>relateTo(one)}:'-'}
+    if(id==='copylink')return one?{label,run:()=>copyLink(one)}:'-';
     const b=$('#'+id);
     return{label:label||b.textContent,key,disabled:b.disabled,title:b.disabled?b.title:'',run:()=>b.click()};
   }));
@@ -1023,7 +1093,7 @@ function pick(title,ok,lock,hint,exclude,pol){
 /* ---------- access ---------- */
 function mayText(it,folder){
   const r=it.rights||[],w=folder?{read:'see what is inside',write:'add and remove things','delete':'delete it'}:{read:'see it',write:'rename it','delete':'remove it'};
-  w['change-policy']='change its policy';w['hand-over']='hand it over';w['accept-ownership']='accept ownership';
+  w['change-policy']='change its policy';w['hand-over']='hand it over';w['accept-ownership']='accept ownership';w.relate='relate it to others';
   const out=r.map(x=>w[x]||actionTitle(x).toLowerCase());
   return out.length?esc(out.join(', ')):'nothing';
 }
@@ -1137,6 +1207,52 @@ async function editType(t){
   manageTypes();
 }
 $('#typbtn').addEventListener('click',manageTypes);
+/* Relation kinds: how one object can be related to another. Each has a
+   name for both sides ("contains", "contained by") and may limit the
+   types on each side. */
+async function manageRelations(){
+  let kinds;try{[kinds,S.types]=await Promise.all([api('GET','/relation-kinds'),api('GET','/types')])}catch(e){return fail(e)}
+  const w=S.me?.actions_rights?.includes('write');
+  const types=l=>l.length?l.map(t=>esc(tlabel(t))).join(', '):'<span class="hint">any</span>';
+  const row=k=>`<tr data-name="${esc(k.name)}"><td><code>${esc(k.name)}</code></td><td>${esc(k.title)}</td><td>${esc(k.inverse_title)}</td><td>${types(k.from_types)}</td><td>${types(k.to_types)}</td><td class="num hint" title="Relations of this kind">${k.relations}</td><td style="white-space:nowrap"><button type="button" class="btn ed" style="min-height:28px;padding:2px 8px">${w?'Edit…':'View…'}</button>${w&&!k.relations?' <button type="button" class="rm" aria-label="Remove relation kind">×</button>':''}</td></tr>`;
+  const p=openDialog(`<h2>Relation kinds</h2><p class="hint">A relation connects two objects and shows on both, each side with its own name: the first object <i>contains</i> the second, the second is <i>contained by</i> the first. A kind may take only some types on either side.</p>
+    <div style="overflow-x:auto"><table class="aces"><thead><tr><th>Name</th><th>The first …</th><th>The second …</th><th>First types</th><th>Second types</th><th class="num">In use</th><th></th></tr></thead><tbody id="rks">${kinds.map(row).join('')||'<tr><td colspan="7" class="hint">None yet.</td></tr>'}</tbody></table></div>
+    ${w?'<div class="acts" style="margin-top:10px"><button type="button" class="btn" id="rkadd">Add a relation kind…</button></div>':''}`,()=>null);
+  dlg.classList.add('xwide');$('#dok').textContent='Close';dlg.querySelector('.dacts [value=cancel]').hidden=true;
+  const leave=async fn=>{await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});await fn()};
+  $('#rks').addEventListener('click',e=>{
+    const tr=e.target.closest('tr[data-name]');if(!tr)return;const k=kinds.find(x=>x.name===tr.dataset.name);
+    if(e.target.closest('.ed'))leave(()=>editRelationKind(k));
+    if(e.target.closest('.rm'))leave(async()=>{try{await api('DELETE',`/relation-kinds/${k.name}`);toast('Relation kind removed.')}catch(x){fail(x)}manageRelations()});
+  });
+  $('#rkadd')?.addEventListener('click',()=>leave(()=>editRelationKind(null)));
+  await p;
+}
+async function editRelationKind(k){
+  const w=S.me?.actions_rights?.includes('write'),dis=w?'':' disabled';
+  const chips=(side,sel)=>`<div class="chips">${typeOrder().map(t=>`<label><input type="checkbox" data-${side}="${esc(t)}"${sel.includes(t)?' checked':''}${dis}>${esc(tlabel(t))}</label>`).join('')}</div>`;
+  const p=openDialog(`<h2>${k?`Relation kind: ${esc(k.title)}`:'New relation kind'}</h2>
+    ${k?`<p class="hint"><code>${esc(k.name)}</code> · ${k.relations} relation${k.relations===1?'':'s'}</p>`:'<label>Name<input name="name" required pattern="[a-z][a-z0-9_\-]*" maxlength="63" placeholder="e.g. contains"></label><p class="hint">Fixed once made: lower-case letters, digits, _ and -.</p>'}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><label>The first object …<input name="title" value="${esc(k?.title||'')}" required maxlength="255" placeholder="contains"${dis}></label><label>The second object …<input name="inverse" value="${esc(k?.inverse_title||'')}" required maxlength="255" placeholder="contained by"${dis}></label></div>
+    <p class="hint">For a relation that reads the same both ways, such as “related to”, give the same name twice.</p>
+    <label>Description<input name="description" value="${esc(k?.description||'')}" maxlength="1000"${dis}></label>
+    <h3>The first object may be</h3>${chips('f',k?.from_types||[])}
+    <h3>The second object may be</h3>${chips('t',k?.to_types||[])}
+    <p class="hint">None ticked: any type. Relations made before a change stay.</p>`,f=>{
+      if(!w)return null;
+      const b={title:f.elements.title.value.trim(),inverse_title:f.elements.inverse.value.trim(),description:f.elements.description.value.trim(),
+        from_types:[...f.querySelectorAll('[data-f]:checked')].map(c=>c.dataset.f),to_types:[...f.querySelectorAll('[data-t]:checked')].map(c=>c.dataset.t)};
+      if(!k)b.name=f.elements.name.value.trim();
+      if(!b.title||!b.inverse_title)throw new Error('Give both names.');
+      return b;
+    });
+  dlg.classList.add('wide');$('#dok').textContent=w?'Save':'Close';
+  const v=await p;
+  if(v){try{if(k)await api('PUT',`/relation-kinds/${k.name}`,v);else await api('POST','/relation-kinds',v);toast('Relation kind saved.')}catch(e){fail(e)}}
+  else await new Promise(r=>setTimeout(r));
+  manageRelations();
+}
+$('#relbtn').addEventListener('click',manageRelations);
 function typesRow(n){
   const t=n.types.map(x=>esc(tlabel(x))).join(', ');
   return`<dt>New items</dt><dd>${n.types_only?(t?`only ${t}`:'none: folders only'):t?`first ${t}`:'any type'}${can(n,'change-policy')?` <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="ftypes" data-id="${n.id}">Change…</button>`:''}</dd>`;
@@ -1491,7 +1607,9 @@ $('#who').addEventListener('change',async e=>{
   if(want){history.replaceState(null,'',location.pathname);at=(await api('GET',`/objects/${want}/placements`).catch(()=>[]))[0];if(at){S.cur=at.node_id;S.pendingSel='l:'+at.leaf_id}else toast('You may open this object, but not the folder it is in.',true)}
   if(!S.types)S.types=await api('GET','/types').catch(()=>null);
   await loadListing();await loadInbox();render();if(h==='log')showLog();
-  const it=at&&S.listing?.leaves.find(l=>l.id===at.leaf_id);if(it&&!HANDLERS[openers(it).usable[0]?.handler]?.tab)openItem(it);
+  // A permanent link (/o/<id>) opens the object: in this tab, when it opens
+  // in a page of its own.
+  const it=at&&S.listing?.leaves.find(l=>l.id===at.leaf_id);if(it){S.permalink=true;try{openItem(it)}finally{S.permalink=false}}
 })();
 }
 </script>

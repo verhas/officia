@@ -21,7 +21,19 @@ def _fake_step(action = None, by = None, to_state = None, from_state = None, res
 def _fake_attachment(name = "attachment", kind = "form-data", data = None, id = None):
     return {"id": id or _fake_id("attachment:" + name), "name": name, "type": kind, "data": data}
 
-def _fake_run(state = "start", form = None, history = [], attachments = [], user = None, config = None, name = "Test run", version = "1.0.0", step = None, id = None):
+def _fake_related(relation, name = "related", kind = None, outgoing = True, type = "form-data", data = None, id = None):
+    """One of run.related: what the run's form is to another object, as "belongs to"."""
+    return {
+        "kind": kind or relation.replace(" ", "-"),
+        "relation": relation,
+        "outgoing": outgoing,
+        "id": id or _fake_id("related:" + name),
+        "name": name,
+        "type": type,
+        "data": data,
+    }
+
+def _fake_run(state = "start", form = None, history = [], attachments = [], related = [], user = None, config = None, name = "Test run", version = "1.0.0", step = None, id = None):
     steps = []
     for i, h in enumerate(history):
         h = dict(h)
@@ -39,11 +51,12 @@ def _fake_run(state = "start", form = None, history = [], attachments = [], user
         form = form,
         history = steps,
         attachments = list(attachments),
+        related = list(related),
         user = user or _fake_user(),
         config = c,
     )
 
-fake = struct(user = _fake_user, step = _fake_step, attachment = _fake_attachment, run = _fake_run)
+fake = struct(user = _fake_user, step = _fake_step, attachment = _fake_attachment, related = _fake_related, run = _fake_run)
 
 def expect(actual):
     """Checks a value: expect(x).to_be(y)."""

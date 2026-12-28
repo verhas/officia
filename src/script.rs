@@ -298,7 +298,7 @@ pub struct Called {
 }
 
 /// Calls a function of a script. `run` is a JSON object: its members are
-/// attributes of `run`, and the members `history`, `attachments` and `user`
+/// attributes of `run`, and the members `history`, `attachments`, `related` and `user`
 /// are made attributes too, one level deep; everything else, the forms
 /// above all, are dictionaries. `input` is given to `result` only. An `Err`
 /// is the script's failure, said for the people using the workflow.
@@ -371,7 +371,7 @@ pub fn run_value<'v>(heap: Heap<'v>, run: &serde_json::Value) -> (Sv<'v>, Option
         .iter()
         .map(|(k, v)| {
             let sv = match (k.as_str(), v) {
-                ("history" | "attachments", Value::Array(all)) => {
+                ("history" | "attachments" | "related", Value::Array(all)) => {
                     let items: Vec<Sv<'v>> = all
                         .iter()
                         .map(|x| match x {

@@ -4,7 +4,7 @@
 -- From the first release on, each change between two releases is a migration
 -- of its own after this one.
 --
--- The triggers raise errors with codes OF001..OF010, which src/error.rs
+-- The triggers raise errors with codes OF001..OF011, which src/error.rs
 -- turns into HTTP answers. gen_random_uuid() is built into PostgreSQL 13 and later.
 
 
@@ -188,10 +188,14 @@ $$;
 create trigger object_types_guard before update or delete on object_types
     for each row execute function object_types_guard();
 
--- A removed type leaves the folders that offered it.
+-- A removed type leaves the folders that offered it, and the relation kinds
+-- that named it.
 create function object_types_leave_folders() returns trigger language plpgsql as $$
 begin
     update nodes set types = array_remove(types, old.name) where old.name = any (types);
+    update relation_kinds set from_types = array_remove(from_types, old.name),
+                              to_types = array_remove(to_types, old.name)
+        where old.name = any (from_types) or old.name = any (to_types);
     return null;
 end $$;
 create trigger object_types_leave_folders after delete on object_types
@@ -235,6 +239,13 @@ create table object_type_openers (
 -- Objects
 -- ===========================================================================
 
+-- Every id written in a text, in lower case and without repeats.
+create function uuids_in(t text) returns uuid[] language sql immutable parallel safe as $$
+    select coalesce(array_agg(distinct lower(m[1])::uuid), '{}')
+    from regexp_matches(coalesce(t, ''),
+        '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})', 'g') m
+$$;
+
 -- `kind` says how the content is stored; `type` what the object is.
 -- Groups and roles are of kind 'principal'; access policies of kind 'acl'
 -- keep their entries in `aces`.
@@ -264,6 +275,10 @@ create table objects (
     proposed_at    timestamptz,
     created_at     timestamptz not null default now(),
     updated_at     timestamptz not null default now(),
+    -- The ids written in the content: the scripts and forms a workflow
+    -- uses, the objects a form's fields name, links in a note, scripts a
+    -- test calls by id. The Related list shows them both ways.
+    refs           uuid[] not null generated always as (uuids_in(coalesce(form_data::text, text_content))) stored,
     -- Each kind carries exactly its own kind of content.
     constraint objects_content check (
         (kind in ('file', 'blob') and bytes is not null and text_content is null and form_data is null) or
@@ -280,6 +295,8 @@ create index objects_owner on objects (owner_id);
 create index objects_type on objects (type);
 create index objects_acl on objects (acl_id);
 create index objects_form_data on objects using gin (form_data jsonb_path_ops);
+create index objects_form_schema on objects (form_schema);
+create index objects_refs on objects using gin (refs);
 
 alter table principals add foreign key (object_id) references objects (id) on delete cascade;
 
@@ -591,6 +608,88 @@ create index activity_log_actor on activity_log (actor_id, at desc);
 
 
 -- ===========================================================================
+-- Relations (docs/forest.md)
+-- ===========================================================================
+
+-- What can relate one object to another. A kind has two names, one for each
+-- side: the invoice "belongs to" the contract, the contract "has" the
+-- invoice. A symmetric kind has the same name twice. It may limit the types
+-- on each side; an empty list takes any type. Administrators manage the
+-- kinds, with the right that manages types and actions.
+create table relation_kinds (
+    name          text primary key check (name ~ '^[a-z][a-z0-9_-]*$' and length(name) <= 63),
+    title         text not null check (btrim(title) <> '' and length(title) <= 255),
+    inverse_title text not null check (btrim(inverse_title) <> '' and length(inverse_title) <= 255),
+    description   text not null default '',
+    from_types    text[] not null default '{}',
+    to_types      text[] not null default '{}',
+    created_at    timestamptz not null default now()
+);
+
+-- One relation: `from_id` is to `to_id` what the kind's title says, and
+-- `to_id` to `from_id` what its inverse title says. Making or removing one
+-- needs read and relate on both objects. A kind in use cannot be removed.
+create table relations (
+    id              uuid primary key default gen_random_uuid(),
+    kind            text not null references relation_kinds (name) on update restrict on delete restrict,
+    from_id         uuid not null references objects (id) on delete cascade,
+    to_id           uuid not null references objects (id) on delete cascade,
+    created_by      uuid references users (id) on delete set null,
+    -- The name at the time; `login/user` when acting in someone's name.
+    created_by_name text not null,
+    created_at      timestamptz not null default now(),
+    unique (kind, from_id, to_id),
+    check (from_id <> to_id)
+);
+create index relations_from on relations (from_id);
+create index relations_to on relations (to_id);
+
+create function relations_check() returns trigger language plpgsql as $$
+declare
+    k relation_kinds;
+    ty text;
+begin
+    select * into k from relation_kinds where name = new.kind;
+    if cardinality(k.from_types) > 0 then
+        select type into ty from objects where id = new.from_id;
+        if ty <> all (k.from_types) then
+            raise exception '“%” relates only %, not %', k.title,
+                (select string_agg(t.title, ', ') from object_types t where t.name = any (k.from_types)),
+                (select title from object_types where name = ty)
+                using errcode = 'OF011';
+        end if;
+    end if;
+    if cardinality(k.to_types) > 0 then
+        select type into ty from objects where id = new.to_id;
+        if ty <> all (k.to_types) then
+            raise exception '“%” relates to %, not to %', k.title,
+                (select string_agg(t.title, ', ') from object_types t where t.name = any (k.to_types)),
+                (select title from object_types where name = ty)
+                using errcode = 'OF011';
+        end if;
+    end if;
+    return new;
+end $$;
+create trigger relations_check before insert or update on relations
+    for each row execute function relations_check();
+
+-- Removed relations, like the history of policies and groups.
+create table relations_history (like relations);
+alter table relations_history add column replaced_at timestamptz not null default now();
+alter table relations_history add column history_id bigserial primary key;
+create index relations_history_from on relations_history (from_id, replaced_at desc);
+create index relations_history_to on relations_history (to_id, replaced_at desc);
+
+create function relations_keep_history() returns trigger language plpgsql as $$
+begin
+    insert into relations_history select old.*, now();
+    return null;
+end $$;
+create trigger relations_history after update or delete on relations
+    for each row execute function relations_keep_history();
+
+
+-- ===========================================================================
 -- Inbox
 -- ===========================================================================
 
@@ -713,6 +812,7 @@ create table workflow_attachments (
     by_name   text not null,
     primary key (run_id, object_id)
 );
+create index workflow_attachments_object on workflow_attachments (object_id);
 
 
 -- ===========================================================================
@@ -840,6 +940,7 @@ insert into actions (name, title, description, builtin) values
     ('change-policy', 'Change policy', 'Put it under another access policy.', true),
     ('hand-over', 'Hand over', 'Propose another user as the owner.', true),
     ('accept-ownership', 'Accept ownership', 'Become the owner when proposed.', true),
+    ('relate', 'Relate', 'Relate it to other objects, and remove its relations. Needed on both objects.', true),
     ('publish', 'Publish', 'Put a new version of a workflow in effect, with its scripts.', false),
     ('import', 'Import', 'A folder: import definitions from files into it.', true);
 
@@ -924,7 +1025,7 @@ insert into principals (id, kind, name, object_id) values
 
 insert into aces (acl_id, position, principal_id, rights) values
     ('00000000-0000-0000-0000-0000000000a1', 0, '00000000-0000-0000-0000-000000000002',
-     array['read', 'write', 'delete', 'change-policy', 'publish', 'import']);
+     array['read', 'write', 'delete', 'change-policy', 'relate', 'publish', 'import']);
 
 insert into forest (acl_id, actions_acl_id) values
     ('00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000a1');

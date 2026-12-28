@@ -15,6 +15,7 @@ mod maintenance;
 mod mcp;
 mod oauth;
 mod owners;
+mod relations;
 mod runs;
 mod script;
 mod script_test;

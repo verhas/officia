@@ -54,8 +54,9 @@ code{font:13px "Red Hat Mono",monospace;background:var(--sunk);border-radius:4px
 <script src="/common/menu.js"></script>
 <script src="/common/link.js"></script>
 <script src="/common/test-report.js"></script>
+<script src="/common/object-picker.js"></script>
 <script>if(localStorage.getItem('officia.god')==='1')document.body.classList.add('god')</script>
-<header class="top"><h1 id="title">Script</h1><span class="info" id="info">Loading…</span><button class="btn pri" id="save" hidden>Save</button></header>
+<header class="top"><h1 id="title">Script</h1><span class="info" id="info">Loading…</span><button class="btn" id="insref" hidden title="Name a script by its id, which stays when the script is moved or renamed">Insert script…</button><button class="btn pri" id="save" hidden>Save</button></header>
 <main id="main" hidden>
   <div class="panel ed" id="ed"></div>
   <aside class="panel side">
@@ -63,7 +64,7 @@ code{font:13px "Red Hat Mono",monospace;background:var(--sunk);border-radius:4px
     <section id="runsec" hidden><h2>Run</h2><p><button class="btn pri" id="runall">▶ Run the tests</button></p><div id="runs" aria-live="polite"><p class="hint">Runs the text as it is now, saved or not. Ctrl+Enter runs it too.</p></div></section>
     <section id="abouttest" hidden><h2>What a test does</h2>
       <p>Each function whose name starts with <code>test_</code> is one test. Its docstring says in a sentence what it shows: the report reads like a description of the script.</p>
-      <p><code>s = script("Tree/Folder/Name")</code> names the script under test; a path without a tree, such as <code>"Approve"</code> or <code>"../Leave/Approve"</code>, starts at the test's folder. <code>s.offered(run)</code> and <code>s.result(run, input)</code> call it.</p>
+      <p><code>s = script("Tree/Folder/Name")</code> names the script under test; a path without a tree, such as <code>"Approve"</code> or <code>"../Leave/Approve"</code>, starts at the test's folder. An id, as <b>Insert script…</b> writes it, finds the script wherever it is moved. <code>s.offered(run)</code> and <code>s.result(run, input)</code> call it.</p>
       <p><code>fake.user</code>, <code>fake.run</code>, <code>fake.step</code> and <code>fake.attachment</code> make up what the script gets; nothing comes from the database.</p>
       <p><code>expect(x).to_be(y)</code> checks; <code>expect_fail(lambda: s.result(run), contains = "…")</code> expects a refusal; <code>explained()</code> is what the script explained last.</p>
       <p class="hint">Green passed, red failed; yellow could not tell: <code>skip(…)</code>, <code>todo(…)</code>, or the test itself is wrong.</p></section>
@@ -224,10 +225,25 @@ function diagnostics(){
   });
 }
 function state(){const dirty=text()!==saved;$('#save').disabled=!dirty;$('#save').textContent=dirty?'Save':'Saved'}
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,NAMES=new Map();
+/* script("<id>") at the cursor, with the script's name in a comment at the
+   end of the line, for the reader. */
+async function insertRef(){
+  const o=await ObjectPicker.pick({api,title:'Insert a script',hint:'The test names the script by its id, which stays when the script is moved, renamed, exported and imported.',types:['workflow-script'],ok:'Insert'});
+  if(!o)return view.focus();
+  NAMES.set(o.id,o.name);
+  const sel=view.state.selection.main,line=view.state.doc.lineAt(sel.to),call=`script("${o.id}")`;
+  const changes=[{from:sel.from,to:sel.to,insert:call}];
+  if(!line.text.includes('#'))changes.push({from:line.to,insert:`  # ${o.name}`});
+  view.dispatch({changes,selection:{anchor:sel.from+call.length}});view.focus();
+}
+$('#insref').addEventListener('click',insertRef);
 let seq=0,ct;async function check(){
   const n=++seq,src=text();let r;try{r=await api('POST',TEST?'/tests/check':'/scripts/check',{source:src})}catch(e){if(n===seq)$('#probs').innerHTML=`<p class="hint">Not checked: ${esc(e.message)}</p>`;return}
   if(n!==seq||src!==text())return;probs=r.problems;view.dispatch(setDiagnostics(view.state,diagnostics()));
-  const has=TEST?(r.tests.length===1?'one test':`${r.tests.length} tests`)+(r.scripts.length?`, calling ${r.scripts.map(p=>`<code>${esc(p)}</code>`).join(', ')}`:''):[r.offered&&'offered',r.result&&'result'].filter(Boolean).map(f=>`<code>${f}</code>`).join(' and ');
+  if(TEST)await Promise.all(r.scripts.filter(p=>UUID.test(p)&&!NAMES.has(p)).map(p=>api('GET','/search?q='+p).then(f=>NAMES.set(p,f[0]?.name||'a script you cannot see'),()=>NAMES.set(p,p))));
+  if(n!==seq)return;
+  const has=TEST?(r.tests.length===1?'one test':`${r.tests.length} tests`)+(r.scripts.length?`, calling ${[...new Set(r.scripts.map(p=>NAMES.get(p)||p))].map(n=>`<code>${esc(n)}</code>`).join(', ')}`:''):[r.offered&&'offered',r.result&&'result'].filter(Boolean).map(f=>`<code>${f}</code>`).join(' and ');
   $('#probs').innerHTML=probs.map((p,i)=>`<button class="prob" data-i="${i}"><b>${p.line?'Line '+p.line:'The '+KIND}</b>${esc(p.message)}</button>`).join('')||`<p class="good">No problems.</p><p class="hint">It has ${has}.</p>`;
 }
 function goLine(line,col){if(!line||line>view.state.doc.lines)return;
@@ -262,7 +278,7 @@ addEventListener('beforeunload',e=>{if(write&&view&&text()!==saved){e.preventDef
     API=api_;write=!VIEW&&rights.includes('write');saved=src.replace(/\r\n?/g,'\n');
     const n=at[0]?.leaf_name||(TEST?'Test':'Script');$('#title').textContent=n;document.title=n+(TEST?' · Test':' · Script');
     $('#info').textContent=(write?KINDS:KINDS+', read only')+(at[0]?` in ${at[0].path}`:'');
-    $('#save').hidden=!write;$('#main').hidden=false;view=editor(saved,write);state();check();if(write)view.focus();
+    $('#save').hidden=!write;$('#insref').hidden=!(write&&TEST);$('#main').hidden=false;view=editor(saved,write);state();check();if(write)view.focus();
     if(TEST&&Q.get('run')==='1')runTests();
   }catch(e){$('#info').textContent=`Could not open the ${KIND}: ${e.message}`}
 })();

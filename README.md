@@ -93,6 +93,7 @@ docker context use rancher-desktop
 | Inbox | Each user has an inbox of objects waiting for them. |
 | Hand-over | A user can hand an object to another user, or to a group where the first to take it gets it. It lands in their inbox. |
 | Trees | Objects are placed in trees of folders that users navigate; one object can appear in many places. |
+| Relations | Any two objects can be related, with kinds administrators define, named from both sides (*contains* / *contained by*). Each object lists its relations and the references its content makes, and has a permanent link, `/o/<id>`, that survives moves, renames, export and import. [docs/forest.md](docs/forest.md#relations). |
 | Workflows | States, actions and hand-overs, versioned; Starlark scripts decide what is offered and where a step leads, and `explain()` tells people why. How to write them, with sample workflows: [docs/scripts.md](docs/scripts.md). |
 | Workflow tests | Starlark tests of scripts with made-up runs, users and steps; their docstrings describe the rules. Run from the editor, or from the trees on a test, script, workflow or folder, with a red, green and yellow report; publishing can require them to pass. [docs/script-tests.md](docs/script-tests.md). |
 
@@ -258,6 +259,12 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET`, `PATCH` `{name}`, `DELETE /api/leaves/{id}` | Read, rename or remove a leaf |
 | `GET /api/objects/{id}/content` | An object's content; served sandboxed, because uploads are untrusted |
 | `GET /api/objects/{id}/placements` | Every place an object appears that you may see |
+| `GET /api/objects/{id}/related` | Its relations, both ways, and the references its content makes, to what you may read; `hidden` counts the rest |
+| `POST /api/relations` `{kind, from_id, to_id}` | Relate two objects; needs read and relate on both |
+| `DELETE /api/relations/{id}` | Remove a relation; needs read and relate on both |
+| `GET /api/relation-kinds`; `POST` `{name, title, inverse_title, description?, from_types?, to_types?}`; `PUT`, `DELETE /api/relation-kinds/{name}` | Relation kinds; changing them needs write on the actions policy |
+| `GET /api/search?q=&types=&limit=` | Objects you may read whose name contains `q`, or with the id `q`; `types` separated by commas |
+| `GET /o/{id}` | An object's permanent link: opens it wherever it is now |
 | `GET /api/me` | The acting user and their rights on the forest |
 | `POST /api/login`, `/api/login/code`, `/api/logout`; `GET /api/session` | Logging in and out; see [docs/login.md](docs/login.md#api) |
 | `PUT /api/me/password`; `POST`, `DELETE /api/me/totp`; `POST /api/me/totp/confirm` | One's own password and two-factor authentication |

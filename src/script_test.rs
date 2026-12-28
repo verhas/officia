@@ -659,9 +659,38 @@ fn run_now(
 
 // ---------- finding tests and scripts ----------
 
-/// Finds a script by its path: `Tree/Folder/Name` from the top, or
-/// relative to the folder `base` of the test: `Name`, `./Name`, `../Other/Name`.
+/// Finds a script by its id, which stays when the script is moved, renamed,
+/// exported and imported; or by its path: `Tree/Folder/Name` from the top,
+/// or relative to the folder `base` of the test: `Name`, `./Name`,
+/// `../Other/Name`.
 pub async fn resolve(db: &PgPool, who: &Actor, base: Option<Uuid>, path: &str) -> AppResult<Found> {
+    if let Ok(id) = Uuid::parse_str(path.trim()) {
+        let rights = match tree::object_rights(db, who, id).await {
+            Err(AppError::NotFound(_)) => {
+                return Ok(Err(format!(
+                    "there is no script with the id {id}, or you may not read it"
+                )));
+            }
+            r => r?,
+        };
+        if !has(&rights, READ) {
+            return Ok(Err(format!("you may not read the script {id}")));
+        }
+        let (ty, name, source): (String, String, Option<String>) =
+            sqlx::query_as("select type, name, text_content from objects where id = $1")
+                .bind(id)
+                .fetch_one(db)
+                .await?;
+        if ty != "workflow-script" {
+            return Ok(Err(format!("{id} is “{name}”, not a workflow script")));
+        }
+        let name = tree::placements(db, who, id)
+            .await?
+            .into_iter()
+            .next()
+            .map_or(name, |p| p.leaf_name);
+        return Ok(Ok((id, name, source.unwrap_or_default())));
+    }
     let parts: Vec<&str> = path
         .split('/')
         .map(str::trim)
@@ -982,6 +1011,52 @@ def result(run, input):
             .iter()
             .map(|c| (c.name.clone(), c.status, c.message.clone()))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn scripts_see_related_objects() {
+        const WITHIN: &str = r#"
+def offered(run):
+    contracts = [r for r in run.related if r.relation == "belongs to"]
+    if not contracts:
+        explain("It belongs to no contract.")
+        return False
+    return run.form["amount"] <= contracts[0].data["limit"]
+"#;
+        let found = vec![(
+            "Within".to_string(),
+            Ok((Uuid::nil(), "Within".to_string(), WITHIN.to_string())),
+        )];
+        let o = run(
+            r#""""Within the contract."""
+s = script("Within")
+c = fake.related("belongs to", name = "Contract 7", data = {"limit": 1000})
+
+def test_within():
+    """Within the contract's limit."""
+    expect(s.offered(fake.run(form = {"amount": 900}, related = [c]))).to_be_true()
+    expect(s.offered(fake.run(form = {"amount": 1100}, related = [c]))).to_be_false()
+
+def test_no_contract():
+    """Without a contract."""
+    other = fake.related("has", outgoing = False)
+    expect(s.offered(fake.run(form = {"amount": 1}, related = [other]))).to_be_false()
+    expect(explained()).to_contain("no contract")
+    expect(other["kind"]).to_be("has")
+"#
+            .into(),
+            found,
+            None,
+            serde_json::json!({}),
+            Limits::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            o.cases.iter().all(|c| c.status == Status::Passed),
+            "{:?}",
+            statuses(&o)
+        );
     }
 
     #[tokio::test]

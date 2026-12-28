@@ -508,6 +508,7 @@ async fn script_view(db: &PgPool, who: &Actor, run: &Run) -> AppResult<Value> {
     .bind(who.p().unwrap_or_default())
     .fetch_all(db)
     .await?;
+    let related = crate::relations::for_script(db, who, run.id, run.main_form).await?;
     Ok(json!({
         "id": run.id,
         "name": name,
@@ -517,6 +518,7 @@ async fn script_view(db: &PgPool, who: &Actor, run: &Run) -> AppResult<Value> {
         "form": form,
         "history": history,
         "attachments": attachments,
+        "related": related,
         "user": {
             "id": who.user_id.map(|u| u.to_string()),
             "name": user.unwrap_or_else(|| "system".into()),

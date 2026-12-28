@@ -63,6 +63,7 @@ server, only what a short text needs.
 | `run.form` | The main form's data as a dictionary, or `None` when the user may not read it |
 | `run.history` | The steps so far, oldest first (see below) |
 | `run.attachments` | The attached objects the user may read (see below) |
+| `run.related` | The objects the run or its main form is related to, that the user may read (see below) |
 | `run.user.name` | The user who looks or acts |
 | `run.user.id` | Their id, as Person and People fields store users |
 | `run.user.groups` | The names of their groups and roles, groups inside groups included |
@@ -82,6 +83,16 @@ Each item of **`run.history`** has:
 Each item of **`run.attachments`** has `id`, `name`, `type` (such as
 `"form-data"` for a filled form or `"note"`) and `data`: a dictionary for a
 filled form, the text of a text item, else `None`.
+
+Each item of **`run.related`** is a [relation](forest.md#relations) of the
+run's main form (or of the run) to another object:
+
+| Attribute | What it is |
+|---|---|
+| `relation` | What the form is to the other object, as people read it: `"belongs to"` |
+| `kind`, `outgoing` | The relation kind's name, and whether the form is its first object |
+| `id`, `name`, `type` | The other object |
+| `data` | Its content, as for attachments |
 
 ### `input`
 
@@ -313,6 +324,17 @@ orders = [a for a in run.attachments
 
 An attachment the user may not read is not in the list, so a script should
 not conclude that something is missing only because it does not see it.
+
+### Use what it is related to
+
+```python
+contracts = [r for r in run.related if r.relation == "belongs to" and r.type == "form-data"]
+if contracts and run.form["amount"] > contracts[0].data.get("limit", 0):
+    explain("It is above the limit of %s." % contracts[0].name)
+    return False
+```
+
+The same holds as for attachments: what the user may not read is not there.
 
 ### Count rounds and escalate
 

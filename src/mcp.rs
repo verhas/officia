@@ -709,6 +709,30 @@ impl Cx {
             }
             _ => {}
         }
+        // Its relations, and what its content refers to, both ways.
+        if let Ok(rel) = self
+            .get(&format!("/api/objects/{object}/related"))
+            .await
+            .ok()
+        {
+            let line = |label: &Value, o: &Value| json!({ "relation": label, "id": o["id"], "name": o["name"], "type": o["type"] });
+            let rels: Vec<Value> = rel["relations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| line(&r["label"], &r["other"]))
+                .collect();
+            let refs: Vec<Value> = rel["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| line(&r["label"], &r["other"]))
+                .collect();
+            if !rels.is_empty() || !refs.is_empty() {
+                out["related"] = json!({ "relations": rels, "by_content": refs });
+            }
+        }
+        out["link"] = json!(format!("/o/{object}"));
         Ok(out)
     }
 

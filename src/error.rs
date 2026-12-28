@@ -49,7 +49,10 @@ impl From<sqlx::Error> for AppError {
                 // Raised by the nodes_check_move trigger.
                 Some("OF001" | "OF002" | "OF003") => return AppError::Conflict(msg),
                 // Raised by memberships_check and acl_id_check.
-                Some("OF004" | "OF005" | "OF007" | "OF008") => return AppError::BadRequest(msg),
+                // And by relations_check (OF011).
+                Some("OF004" | "OF005" | "OF007" | "OF008" | "OF011") => {
+                    return AppError::BadRequest(msg);
+                }
                 // Raised by actions_guard.
                 Some("OF006") => return AppError::Conflict(msg),
                 // Raised when a folder does not take a type.

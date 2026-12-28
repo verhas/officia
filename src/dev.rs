@@ -192,12 +192,13 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         group("Approver").await?,
         group("Approval authority").await?,
     );
-    const OWN: &[&str] = &["read", "write", "delete", "hand-over"];
+    const OWN: &[&str] = &["read", "write", "delete", "hand-over", "relate"];
     const ALL: &[&str] = &[
         "read",
         "write",
         "delete",
         "change-policy",
+        "relate",
         "publish",
         "import",
     ];
@@ -367,6 +368,69 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         file("text/plain", "Invoice 2026-1042\nAmount: EUR 3120.00\n"),
     )
     .await?;
+    // Relation kinds, each with a name for both sides, and a few relations
+    // between the samples: see docs/forest.md.
+    for (name, title, inverse, description) in [
+        (
+            "belongs-to",
+            "belongs to",
+            "has",
+            "An offer, order or invoice under a contract or a project.",
+        ),
+        (
+            "contains",
+            "contains",
+            "contained by",
+            "A whole and its parts.",
+        ),
+        (
+            "parent-of",
+            "parent of",
+            "child of",
+            "A parent and its child, such as a project and a subproject.",
+        ),
+        (
+            "supersedes",
+            "supersedes",
+            "superseded by",
+            "A new version in place of an old one.",
+        ),
+        (
+            "related-to",
+            "related to",
+            "related to",
+            "Related, the same both ways.",
+        ),
+    ] {
+        crate::relations::create_kind(
+            db,
+            sys,
+            &crate::relations::KindIn {
+                name: Some(name.into()),
+                title: Some(title.into()),
+                inverse_title: Some(inverse.into()),
+                description: Some(description.into()),
+                from_types: None,
+                to_types: None,
+            },
+        )
+        .await?;
+    }
+    for (from, to) in [
+        (acme_offer.object_id, acme_contract.object_id),
+        (invoice.object_id, acme_contract.object_id),
+    ] {
+        crate::relations::relate(
+            db,
+            sys,
+            &crate::relations::NewRelation {
+                kind: "belongs-to".into(),
+                from_id: from,
+                to_id: to,
+            },
+        )
+        .await?;
+    }
     add(
         invoices,
         "file",

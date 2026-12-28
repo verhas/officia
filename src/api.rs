@@ -21,7 +21,7 @@ use crate::{
     access::{self, Ace, ActionIn, Actor, Target},
     auth,
     error::{AppError, AppResult},
-    exchange, groups, owners, runs, script,
+    exchange, groups, owners, relations, runs, script,
     tree::{self, Content},
     types, users, workflow,
 };
@@ -43,6 +43,13 @@ pub fn public() -> Router<AppState> {
         .route("/api/login/code", post(log_in_code))
         .route("/api/logout", post(log_out))
         .route("/api/session", get(session_state))
+        .route("/o/{id}", get(permalink))
+}
+
+/// The permanent link of an object: `/o/<id>` opens it wherever it is now.
+/// The trees page finds a place of it the user may see, and opens it there.
+async fn permalink(Path(id): Path<Uuid>) -> impl IntoResponse {
+    axum::response::Redirect::to(&format!("/trees/?open={id}"))
 }
 
 /// The data API: every route needs a verified session.
@@ -149,6 +156,18 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/limits", get(limits))
         .route("/api/objects/{id}/placements", get(placements))
+        .route("/api/objects/{id}/related", get(related))
+        .route("/api/relations", post(relate))
+        .route("/api/relations/{id}", axum::routing::delete(unrelate))
+        .route(
+            "/api/relation-kinds",
+            get(relation_kinds).post(create_relation_kind),
+        )
+        .route(
+            "/api/relation-kinds/{name}",
+            axum::routing::put(update_relation_kind).delete(delete_relation_kind),
+        )
+        .route("/api/search", get(search))
         .route("/api/me", get(me))
         .route("/api/actions", get(list_actions).post(create_action))
         .route(
@@ -530,6 +549,95 @@ async fn placements(
     Path(id): Path<Uuid>,
 ) -> AppResult<impl IntoResponse> {
     Ok(Json(tree::placements(&s.db, &who, id).await?))
+}
+
+async fn related(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(relations::related(&s.db, &who, id).await?))
+}
+
+async fn relate(
+    State(s): State<AppState>,
+    who: Actor,
+    Json(b): Json<relations::NewRelation>,
+) -> AppResult<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(relations::relate(&s.db, &who, &b).await?),
+    ))
+}
+
+async fn unrelate(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(id): Path<Uuid>,
+) -> AppResult<impl IntoResponse> {
+    relations::unrelate(&s.db, &who, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn relation_kinds(State(s): State<AppState>, _who: Actor) -> AppResult<impl IntoResponse> {
+    Ok(Json(relations::kinds(&s.db).await?))
+}
+
+async fn create_relation_kind(
+    State(s): State<AppState>,
+    who: Actor,
+    Json(b): Json<relations::KindIn>,
+) -> AppResult<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(relations::create_kind(&s.db, &who, &b).await?),
+    ))
+}
+
+async fn update_relation_kind(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(name): Path<String>,
+    Json(b): Json<relations::KindIn>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(relations::update_kind(&s.db, &who, &name, &b).await?))
+}
+
+async fn delete_relation_kind(
+    State(s): State<AppState>,
+    who: Actor,
+    Path(name): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    relations::delete_kind(&s.db, &who, &name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    /// Types, separated by commas.
+    #[serde(default)]
+    types: String,
+    limit: Option<i64>,
+}
+
+/// Objects by name or id, for pickers.
+async fn search(
+    State(s): State<AppState>,
+    who: Actor,
+    Query(q): Query<SearchQuery>,
+) -> AppResult<impl IntoResponse> {
+    let types: Vec<String> = q
+        .types
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect();
+    Ok(Json(
+        relations::search(&s.db, &who, &q.q, &types, q.limit.unwrap_or(30)).await?,
+    ))
 }
 
 /// The acting user and whether they may create trees.

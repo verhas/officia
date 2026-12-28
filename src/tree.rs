@@ -3040,6 +3040,350 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn relations_need_relate_on_both_objects(db: PgPool) {
+        use crate::relations::{self, KindIn, NewRelation};
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let sally = as_user(&db, "sally").await;
+        let root = create_tree(&db, &sys(), "Lab").await.unwrap().root_id;
+        let policy = |name: &'static str, aces: Vec<(Uuid, &'static [&'static str])>| {
+            let db = db.clone();
+            async move {
+                add_object(
+                    &db,
+                    &sys(),
+                    root,
+                    "acl",
+                    name,
+                    Content::Acl(
+                        aces.into_iter()
+                            .map(|(p, r)| Ace {
+                                principal_id: p,
+                                principal_kind: None,
+                                principal_name: None,
+                                rights: r.iter().map(|x| x.to_string()).collect(),
+                                policy_targets: None,
+                            })
+                            .collect(),
+                    ),
+                )
+                .await
+                .unwrap()
+                .object_id
+            }
+        };
+        let relating = policy(
+            "Everyone relates",
+            vec![(access::EVERYONE, &["read", "relate"])],
+        )
+        .await;
+        let reading = policy(
+            "Everyone reads",
+            vec![
+                (access::EVERYONE, &["read"]),
+                (access::ADMINISTRATORS, &["read", "relate"]),
+            ],
+        )
+        .await;
+        let hidden = policy(
+            "Nobody",
+            vec![(access::ADMINISTRATORS, &["read", "relate"])],
+        )
+        .await;
+        let note = |name: &'static str, acl: Uuid| {
+            let db = db.clone();
+            async move {
+                let id = add_object(&db, &sys(), root, "note", name, Content::Text("x".into()))
+                    .await
+                    .unwrap()
+                    .object_id;
+                access::set_acl(&db, &sys(), Target::Object, id, acl, false)
+                    .await
+                    .unwrap();
+                id
+            }
+        };
+        let contract = note("Contract", relating).await;
+        let invoice = note("Invoice", relating).await;
+        let report = note("Report", reading).await;
+        let secret = note("Secret", hidden).await;
+
+        // Kinds are managed by administrators, with two names.
+        let kin = |name: &str, title: &str, inverse: &str, to: Vec<String>| KindIn {
+            name: Some(name.into()),
+            title: Some(title.into()),
+            inverse_title: Some(inverse.into()),
+            description: None,
+            from_types: None,
+            to_types: Some(to),
+        };
+        assert!(matches!(
+            relations::create_kind(&db, &sally, &kin("has", "has", "belongs to", vec![])).await,
+            Err(AppError::Forbidden(_))
+        ));
+        relations::create_kind(&db, &admin, &kin("has", "has", "belongs to", vec![]))
+            .await
+            .unwrap();
+        relations::create_kind(
+            &db,
+            &admin,
+            &kin("filled", "filled by", "fills", vec!["form-data".into()]),
+        )
+        .await
+        .unwrap();
+
+        // Relate is needed on both sides, whatever the direction.
+        let new = |kind: &str, from: Uuid, to: Uuid| NewRelation {
+            kind: kind.into(),
+            from_id: from,
+            to_id: to,
+        };
+        for (from, to) in [(contract, report), (report, contract)] {
+            assert!(matches!(
+                relations::relate(&db, &sally, &new("has", from, to)).await,
+                Err(AppError::Forbidden(_))
+            ));
+        }
+        assert!(matches!(
+            relations::relate(&db, &sally, &new("has", contract, secret)).await,
+            Err(AppError::NotFound(_))
+        ));
+        let r = relations::relate(&db, &sally, &new("has", contract, invoice))
+            .await
+            .unwrap();
+        assert_eq!(r.label, "has");
+        assert!(matches!(
+            relations::relate(&db, &sally, &new("has", contract, invoice)).await,
+            Err(AppError::Conflict(_))
+        ));
+        // The kind's types are checked by the database.
+        assert!(matches!(
+            relations::relate(&db, &sally, &new("filled", contract, invoice)).await,
+            Err(AppError::BadRequest(m)) if m.contains("Filled form")
+        ));
+        // Administrators relate what Everyone may not; sally does not see it.
+        relations::relate(&db, &admin, &new("has", contract, secret))
+            .await
+            .unwrap();
+        relations::relate(&db, &admin, &new("has", report, contract))
+            .await
+            .unwrap();
+
+        // Each side sees it with its own name.
+        let seen = relations::related(&db, &sally, contract).await.unwrap();
+        let mut got: Vec<(String, String, bool)> = seen
+            .relations
+            .iter()
+            .map(|r| (r.label.clone(), r.other.name.clone(), r.may_remove))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("belongs to".into(), "Report".into(), false),
+                ("has".into(), "Invoice".into(), true),
+            ]
+        );
+        assert_eq!(seen.hidden, 1);
+        assert!(seen.may_relate);
+        let seen = relations::related(&db, &sally, invoice).await.unwrap();
+        assert_eq!(seen.relations[0].label, "belongs to");
+        assert_eq!(seen.relations[0].other.id, contract);
+
+        // Removing needs relate on both too, and is kept in the history.
+        let to_report = relations::related(&db, &admin, contract)
+            .await
+            .unwrap()
+            .relations
+            .into_iter()
+            .find(|r| r.other.id == report)
+            .unwrap();
+        assert!(matches!(
+            relations::unrelate(&db, &sally, to_report.id).await,
+            Err(AppError::Forbidden(_))
+        ));
+        relations::unrelate(&db, &sally, r.id).await.unwrap();
+        let kept: i64 = sqlx::query_scalar("select count(*) from relations_history where id = $1")
+            .bind(r.id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(kept, 1);
+
+        // A kind in use stays.
+        assert!(matches!(
+            relations::delete_kind(&db, &admin, "has").await,
+            Err(AppError::Conflict(_))
+        ));
+        relations::delete_kind(&db, &admin, "filled").await.unwrap();
+    }
+
+    #[sqlx::test]
+    async fn references_by_content_and_search(db: PgPool) {
+        use crate::relations;
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let one = |sql: &'static str, name: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(sql)
+                    .bind(name)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let script = one(
+            "select id from objects where name = $1",
+            "Leave request: approve",
+        )
+        .await;
+        let leave = one(
+            "select id from objects where type = 'workflow-definition' and name = $1",
+            "Leave request",
+        )
+        .await;
+        let form = one(
+            "select id from objects where type = 'form-definition' and name = $1",
+            "Leave",
+        )
+        .await;
+        let labels = |r: &relations::Related| {
+            let mut v: Vec<(String, Uuid)> = r
+                .references
+                .iter()
+                .map(|x| (x.label.clone(), x.other.id))
+                .collect();
+            v.sort();
+            v
+        };
+        // A workflow uses its scripts and forms; they are used by it.
+        let w = relations::related(&db, &admin, leave).await.unwrap();
+        assert!(
+            labels(&w).contains(&("uses".into(), script)),
+            "{:?}",
+            labels(&w)
+        );
+        assert!(labels(&w).contains(&("uses".into(), form)));
+        let s = relations::related(&db, &admin, script).await.unwrap();
+        assert!(labels(&s).contains(&("used by".into(), leave)));
+        // A filled form fills in its form; a run follows its workflow.
+        let f = relations::related(&db, &admin, form).await.unwrap();
+        assert!(f.references.iter().any(|r| r.label == "filled in by"));
+
+        // A note that links to the script mentions it.
+        let root = create_tree(&db, &sys(), "Notes").await.unwrap().root_id;
+        let note = add_object(
+            &db,
+            &sys(),
+            root,
+            "markdown-note",
+            "About leave",
+            Content::Text(format!("See [the script](/o/{script}).")),
+        )
+        .await
+        .unwrap()
+        .object_id;
+        let n = relations::related(&db, &admin, note).await.unwrap();
+        assert_eq!(labels(&n), [("mentions".to_string(), script)]);
+        let s = relations::related(&db, &admin, script).await.unwrap();
+        assert!(labels(&s).contains(&("mentioned in".into(), note)));
+
+        // Search: by a part of the name, by type, by id.
+        let found = relations::search(&db, &admin, "request: APP", &[], 30)
+            .await
+            .unwrap();
+        assert!(found.iter().any(|f| f.id == script));
+        let found = relations::search(&db, &admin, "leave", &["workflow-definition".into()], 30)
+            .await
+            .unwrap();
+        assert_eq!(found.iter().map(|f| f.id).collect::<Vec<_>>(), [leave]);
+        assert_eq!(found[0].path.as_deref(), Some("Company / Workflows"));
+        let found = relations::search(&db, &admin, &script.to_string(), &[], 30)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        // Only what the user may read is found.
+        access::set_acl(&db, &sys(), Target::Object, note, access::SYSTEM_ACL, false)
+            .await
+            .unwrap();
+        let sally = as_user(&db, "sally").await;
+        let found = relations::search(&db, &sally, "About leave", &[], 30)
+            .await
+            .unwrap();
+        assert!(found.is_empty());
+        assert_eq!(
+            relations::search(&db, &admin, "About leave", &[], 30)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // A script sees the relations of the run's form, with the data.
+        let (run, main): (Uuid, Uuid) =
+            sqlx::query_as("select run_id, main_form from workflow_runs order by run_id limit 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        relations::create_kind(
+            &db,
+            &admin,
+            &relations::KindIn {
+                name: Some("explained-by".into()),
+                title: Some("explained by".into()),
+                inverse_title: Some("explains".into()),
+                description: None,
+                from_types: None,
+                to_types: None,
+            },
+        )
+        .await
+        .unwrap();
+        relations::relate(
+            &db,
+            &admin,
+            &relations::NewRelation {
+                kind: "explained-by".into(),
+                from_id: main,
+                to_id: note,
+            },
+        )
+        .await
+        .unwrap();
+        let seen = relations::for_script(&db, &admin, run, main).await.unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["relation"], "explained by");
+        assert_eq!(seen[0]["name"], "About leave");
+        assert!(seen[0]["data"].as_str().unwrap().contains("/o/"));
+        // sally may not read the note, so her scripts do not see it.
+        assert!(
+            relations::for_script(&db, &sally, run, main)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // A test names its script by id, and still finds it after a move.
+        let src = format!(
+            "s = script(\"{script}\")\n\
+             def test_it():\n    \"\"\"Peter does not approve his own.\"\"\"\n    \
+             p = fake.user(\"peter\")\n    \
+             expect(s.offered(fake.run(user = p, history = [fake.step(by = p)], form = {{}}))).to_be_false()\n"
+        );
+        let checked = crate::script_test::check(src.clone(), 100_000)
+            .await
+            .unwrap();
+        assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+        assert_eq!(checked.scripts, [script.to_string()]);
+        let out = crate::script_test::run_source(&db, &admin, src, None, None)
+            .await
+            .unwrap();
+        assert!(out.green(), "{out:?}");
+        assert_eq!(out.cases[0].status, crate::script_test::Status::Passed);
+    }
+
+    #[sqlx::test]
     async fn the_sample_script_tests_pass(db: PgPool) {
         use crate::script_test::{Status, run_tests, tests_for};
         seeded(&db).await;
