@@ -1,5 +1,12 @@
 """Leave request, approve: who may approve a leave request, and where an approval leads."""
 
+# This sample shows:
+#   - out.why and explained(): what the script said with explain(), after
+#     result() and after offered();
+#   - four eyes across two states: the manager who approved does not also
+#     approve for the payroll;
+#   - todo(): a rule written down before it is built. It shows yellow.
+
 approve = script("Leave request: approve")
 
 sally = fake.user("sally")

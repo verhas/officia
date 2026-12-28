@@ -612,14 +612,6 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     )
     .await?;
     crate::workflow::publish(db, sys, leave.object_id, "1.0.0").await?;
-    // Tests of a script: samples/tests, explained in docs/script-tests.md.
-    add(
-        workflows,
-        crate::script_test::TYPE,
-        "Leave request: approve, tests",
-        text(LEAVE_APPROVE_TEST),
-    )
-    .await?;
 
     let invoice_form = add(
         forms,
@@ -680,6 +672,11 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     )
     .await?;
     crate::workflow::publish(db, sys, invoice_wf.object_id, "1.0.0").await?;
+    // The tests of the scripts, next to them: samples/tests, explained in
+    // docs/script-tests.md. Each sample shows another way of testing.
+    for (name, source) in SCRIPT_TESTS {
+        add(workflows, crate::script_test::TYPE, name, text(source)).await?;
+    }
     let supplier_invoices = tree::create_node(db, sys, finance, "Supplier invoices")
         .await?
         .id;
@@ -929,10 +926,44 @@ const EXPENSE_SUBMIT: &str = include_str!("../samples/scripts/expense-submit.sta
 const EXPENSE_APPROVE: &str = include_str!("../samples/scripts/expense-approve.star");
 const LEAVE_SUBMIT: &str = include_str!("../samples/scripts/leave-submit.star");
 const LEAVE_APPROVE: &str = include_str!("../samples/scripts/leave-approve.star");
-const LEAVE_APPROVE_TEST: &str = include_str!("../samples/tests/leave-approve.test.star");
 const INVOICE_MATCH: &str = include_str!("../samples/scripts/invoice-match.star");
 const INVOICE_CLARIFIED: &str = include_str!("../samples/scripts/invoice-clarified.star");
 const INVOICE_APPROVE: &str = include_str!("../samples/scripts/invoice-approve.star");
+/// The sample tests, by the name they get, in the order to read them.
+pub const SCRIPT_TESTS: [(&str, &str); 8] = [
+    (
+        "Not on your own request, tests",
+        include_str!("../samples/tests/not-own.test.star"),
+    ),
+    (
+        "Expense claim: submit, tests",
+        include_str!("../samples/tests/expense-submit.test.star"),
+    ),
+    (
+        "Expense claim: approve, tests",
+        include_str!("../samples/tests/expense-approve.test.star"),
+    ),
+    (
+        "Leave request: submit, tests",
+        include_str!("../samples/tests/leave-submit.test.star"),
+    ),
+    (
+        "Leave request: approve, tests",
+        include_str!("../samples/tests/leave-approve.test.star"),
+    ),
+    (
+        "Supplier invoice: match, tests",
+        include_str!("../samples/tests/invoice-match.test.star"),
+    ),
+    (
+        "Supplier invoice: clarified, tests",
+        include_str!("../samples/tests/invoice-clarified.test.star"),
+    ),
+    (
+        "Supplier invoice: approve, tests",
+        include_str!("../samples/tests/invoice-approve.test.star"),
+    ),
+];
 
 /// Makes fields hidden until a workflow shows them: adds `X_visible`.
 fn with_hidden(mut form: serde_json::Value, keys: &[&str]) -> serde_json::Value {

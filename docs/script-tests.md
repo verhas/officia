@@ -127,6 +127,27 @@ A test object is green when none of its cases failed or broke.
 The code is in `src/script_test.rs`; the names a test has besides
 Starlark's are written in Starlark in `src/script_test_prelude.star`.
 
+## The samples
+
+[`samples/tests`](../samples/tests) has a test for each sample script; the
+development data puts them next to their scripts in *Company / Workflows*.
+Each shows another way of testing, and says so at the top:
+
+| Test | Shows |
+|---|---|
+| [`not-own`](../samples/tests/not-own.test.star) | the parts of a test, on the smallest script: read it first |
+| [`expense-submit`](../samples/tests/expense-submit.test.star) | refusals with `expect_fail`; what a script writes into the form; limits on both sides of the edge |
+| [`expense-approve`](../samples/tests/expense-approve.test.star) | a history built by helpers; several rows checked in one case |
+| [`leave-submit`](../samples/tests/leave-submit.test.star) | settings in `run.config`: public holidays |
+| [`leave-approve`](../samples/tests/leave-approve.test.star) | `explained()` and `out.why`; four eyes; `todo` |
+| [`invoice-match`](../samples/tests/invoice-match.test.star) | attachments |
+| [`invoice-clarified`](../samples/tests/invoice-clarified.test.star) | the input of a step, from its own form |
+| [`invoice-approve`](../samples/tests/invoice-approve.test.star) | an explanation for each refusal |
+
+A case that checks several rows does it in a loop, and puts the row into
+the check, so a failure says which row:
+`expect([amount, out.key]).to_be([amount, want])`.
+
 ## Later
 
 Table-driven tests, in the style of Cucumber or GreenPepper, for people who

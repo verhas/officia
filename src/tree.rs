@@ -3040,6 +3040,48 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn the_sample_script_tests_pass(db: PgPool) {
+        use crate::script_test::{Status, run_tests, tests_for};
+        seeded(&db).await;
+        let admin = as_user(&db, "admin").await;
+        let workflows: Uuid = sqlx::query_scalar("select id from nodes where name = 'Workflows'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let ids = tests_for(&db, &admin, workflows).await.unwrap();
+        assert_eq!(ids.len(), crate::dev::SCRIPT_TESTS.len());
+        let r = run_tests(&db, &admin, &ids).await.unwrap();
+        let mut cases = 0;
+        let mut not_passed = Vec::new();
+        for t in &r.tests {
+            assert_eq!(t.outcome.problem, None, "{}", t.name);
+            assert!(!t.outcome.cases.is_empty(), "{}", t.name);
+            for c in &t.outcome.cases {
+                cases += 1;
+                if c.status != Status::Passed {
+                    not_passed.push((
+                        t.name.as_str(),
+                        c.name.as_str(),
+                        c.status,
+                        c.message.clone(),
+                    ));
+                }
+            }
+        }
+        // Only the case that describes what is not built yet.
+        assert_eq!(
+            not_passed,
+            [(
+                "Leave request: approve, tests",
+                "test_half_days",
+                Status::Todo,
+                Some("decide whether half days are allowed in the leave form".into())
+            )]
+        );
+        assert!(cases > 60, "{cases}");
+    }
+
+    #[sqlx::test]
     async fn script_tests_run_and_can_hold_publishing_back(db: PgPool) {
         use crate::script_test::{Status, run_tests, tests_for};
         seeded(&db).await;
@@ -3066,9 +3108,13 @@ mod tests {
         );
         let workflows = one("select id from nodes where name = $1", "Workflows").await;
         // The sample test belongs to its script, the workflow and the folder.
-        for target in [script, leave, workflows, sample] {
+        for target in [script, sample] {
             assert_eq!(tests_for(&db, &admin, target).await.unwrap(), [sample]);
         }
+        let of_leave = tests_for(&db, &admin, leave).await.unwrap();
+        assert!(of_leave.contains(&sample), "{of_leave:?}");
+        let in_folder = tests_for(&db, &admin, workflows).await.unwrap();
+        assert!(in_folder.contains(&sample), "{in_folder:?}");
         let r = run_tests(&db, &admin, &[sample]).await.unwrap();
         let o = &r.tests[0].outcome;
         assert_eq!(o.problem, None);
@@ -3122,7 +3168,7 @@ mod tests {
         };
         let mut ids = tests_for(&db, &admin, leave).await.unwrap();
         ids.sort();
-        let mut want = vec![sample, failing];
+        let mut want = [of_leave, vec![failing]].concat();
         want.sort();
         assert_eq!(ids, want);
         // Each version needs a change.
