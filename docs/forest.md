@@ -443,10 +443,18 @@ second is to the first (*contained by*). A kind that reads the same both
 ways (*related to*) has the same name twice. A kind may take only some
 types as its first or its second object; the database checks it (OF011).
 
+A kind relates the same two objects **once**, unless it is **parallel**:
+an invoice belongs to a contract once, but a document may be *commented on*
+many times by the same person. A kind with the same name on both sides
+relates two objects once either way round (OF012). A kind can be made
+parallel at any time; it stops being parallel only when no two objects are
+related by it more than once. That matters most once relations carry data
+of their own.
+
 | Table | What it holds |
 |---|---|
-| `relation_kinds` | `name` (fixed, like a type's), `title`, `inverse_title`, `description`, `from_types`, `to_types` (empty: any type) |
-| `relations` | `kind`, `from_id`, `to_id`, who made it and when; one of each kind between the same two objects |
+| `relation_kinds` | `name` (fixed, like a type's), `title`, `inverse_title`, `description`, `from_types`, `to_types` (empty: any type), `parallel` |
+| `relations` | `kind`, `from_id`, `to_id`, who made it and when; `parallel`, copied from the kind for the partial unique index `relations_once` |
 | `relations_history` | removed relations, with `replaced_at` |
 
 **Rights.** A relation is a fact about both objects, so the rule is the
@@ -460,9 +468,15 @@ Relations go with their objects when an object is deleted for good.
 **Where they show.** The info panel of an object lists its relations under
 *Related*, each with the other object's name and the name of the relation
 as read from this object; a click goes to the other object, × removes the
-relation, *Relate to…* (also in the right-click menu) makes one: choose how
-this object relates, then search for the other by name or id. Relations to
-objects the user may not read are only counted.
+relation, *Relate to…* (also in the right-click menu) makes one. The dialog
+lists every kind as a pair, one side per column: *this belongs to …* or
+*this has …*; the side this object's type cannot take is greyed. With more
+than six kinds a filter narrows the list by either name, and the kinds used
+last come first, the very last one chosen already. Below, search for the
+other object by name or id. The sentence at the bottom says what will be
+made, and only *Relate* makes it. Relations to objects the user may not
+read are only counted. A relation is not edited: remove it and make
+another.
 
 **References from the content** show there too, under *From the content*,
 read-only: a filled form *fills in* its form definition, a run *follows*

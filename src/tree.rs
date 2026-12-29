@@ -3116,6 +3116,7 @@ mod tests {
             description: None,
             from_types: None,
             to_types: Some(to),
+            parallel: None,
         };
         assert!(matches!(
             relations::create_kind(&db, &sally, &kin("has", "has", "belongs to", vec![])).await,
@@ -3216,6 +3217,70 @@ mod tests {
             Err(AppError::Conflict(_))
         ));
         relations::delete_kind(&db, &admin, "filled").await.unwrap();
+
+        // A kind with the same name both ways relates two objects once,
+        // either way round.
+        relations::create_kind(&db, &admin, &kin("see", "see also", "see also", vec![]))
+            .await
+            .unwrap();
+        relations::relate(&db, &admin, &new("see", contract, invoice))
+            .await
+            .unwrap();
+        assert!(matches!(
+            relations::relate(&db, &admin, &new("see", invoice, contract)).await,
+            Err(AppError::Conflict(m)) if m.contains("see also")
+        ));
+        // A parallel kind relates them as often as asked; it cannot stop
+        // being parallel while two are related twice.
+        relations::update_kind(
+            &db,
+            &admin,
+            "see",
+            &KindIn {
+                parallel: Some(true),
+                ..kin("see", "see also", "see also", vec![])
+            },
+        )
+        .await
+        .unwrap();
+        relations::relate(&db, &admin, &new("see", invoice, contract))
+            .await
+            .unwrap();
+        let twice = relations::relate(&db, &admin, &new("see", contract, invoice))
+            .await
+            .unwrap();
+        let once = KindIn {
+            parallel: Some(false),
+            ..kin("see", "see also", "see also", vec![])
+        };
+        assert!(matches!(
+            relations::update_kind(&db, &admin, "see", &once).await,
+            Err(AppError::Conflict(m)) if m.contains("more than once")
+        ));
+        relations::unrelate(&db, &admin, twice.id).await.unwrap();
+        // Still both ways round.
+        assert!(matches!(
+            relations::update_kind(&db, &admin, "see", &once).await,
+            Err(AppError::Conflict(m)) if m.contains("both ways round")
+        ));
+        let other_way = relations::related(&db, &admin, invoice)
+            .await
+            .unwrap()
+            .relations
+            .into_iter()
+            .find(|r| r.kind == "see" && r.outgoing)
+            .unwrap();
+        relations::unrelate(&db, &admin, other_way.id)
+            .await
+            .unwrap();
+        let k = relations::update_kind(&db, &admin, "see", &once)
+            .await
+            .unwrap();
+        assert!(!k.parallel);
+        assert!(matches!(
+            relations::relate(&db, &admin, &new("see", contract, invoice)).await,
+            Err(AppError::Conflict(_))
+        ));
     }
 
     #[sqlx::test]
@@ -3336,6 +3401,7 @@ mod tests {
                 description: None,
                 from_types: None,
                 to_types: None,
+                parallel: None,
             },
         )
         .await

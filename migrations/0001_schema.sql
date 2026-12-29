@@ -4,7 +4,7 @@
 -- From the first release on, each change between two releases is a migration
 -- of its own after this one.
 --
--- The triggers raise errors with codes OF001..OF011, which src/error.rs
+-- The triggers raise errors with codes OF001..OF012, which src/error.rs
 -- turns into HTTP answers. gen_random_uuid() is built into PostgreSQL 13 and later.
 
 
@@ -614,7 +614,9 @@ create index activity_log_actor on activity_log (actor_id, at desc);
 -- What can relate one object to another. A kind has two names, one for each
 -- side: the invoice "belongs to" the contract, the contract "has" the
 -- invoice. A symmetric kind has the same name twice. It may limit the types
--- on each side; an empty list takes any type. Administrators manage the
+-- on each side; an empty list takes any type. A kind is `parallel` if two
+-- objects may be related by it more than once; otherwise once at most, and a
+-- symmetric kind not the other way round either. Administrators manage the
 -- kinds, with the right that manages types and actions.
 create table relation_kinds (
     name          text primary key check (name ~ '^[a-z][a-z0-9_-]*$' and length(name) <= 63),
@@ -623,6 +625,7 @@ create table relation_kinds (
     description   text not null default '',
     from_types    text[] not null default '{}',
     to_types      text[] not null default '{}',
+    parallel      boolean not null default false,
     created_at    timestamptz not null default now()
 );
 
@@ -638,9 +641,12 @@ create table relations (
     -- The name at the time; `login/user` when acting in someone's name.
     created_by_name text not null,
     created_at      timestamptz not null default now(),
-    unique (kind, from_id, to_id),
+    -- The kind's `parallel`, kept here for the unique index below; the
+    -- triggers set it.
+    parallel        boolean not null default false,
     check (from_id <> to_id)
 );
+create unique index relations_once on relations (kind, from_id, to_id) where not parallel;
 create index relations_from on relations (from_id);
 create index relations_to on relations (to_id);
 
@@ -650,6 +656,18 @@ declare
     ty text;
 begin
     select * into k from relation_kinds where name = new.kind;
+    new.parallel := k.parallel;
+    -- A symmetric kind relates the two either way round, once.
+    if not k.parallel and k.title = k.inverse_title and exists (
+        select 1 from relations r where r.kind = new.kind and r.from_id = new.to_id
+            and r.to_id = new.from_id and r.id <> new.id) then
+        raise exception 'these two are related as “%” already', k.title
+            using errcode = 'OF012';
+    end if;
+    if tg_op = 'UPDATE' and new.kind = old.kind and new.from_id = old.from_id
+        and new.to_id = old.to_id then
+        return new;
+    end if;
     if cardinality(k.from_types) > 0 then
         select type into ty from objects where id = new.from_id;
         if ty <> all (k.from_types) then
@@ -673,6 +691,17 @@ end $$;
 create trigger relations_check before insert or update on relations
     for each row execute function relations_check();
 
+-- A kind made parallel, or no longer, passes it on to its relations; the
+-- unique index refuses the change while two objects are related twice.
+create function relation_kinds_parallel() returns trigger language plpgsql as $$
+begin
+    update relations set parallel = new.parallel where kind = new.name;
+    return null;
+end $$;
+create trigger relation_kinds_parallel after update of parallel on relation_kinds
+    for each row when (old.parallel is distinct from new.parallel)
+    execute function relation_kinds_parallel();
+
 -- Removed relations, like the history of policies and groups.
 create table relations_history (like relations);
 alter table relations_history add column replaced_at timestamptz not null default now();
@@ -685,7 +714,7 @@ begin
     insert into relations_history select old.*, now();
     return null;
 end $$;
-create trigger relations_history after update or delete on relations
+create trigger relations_history after update of kind, from_id, to_id or delete on relations
     for each row execute function relations_keep_history();
 
 

@@ -412,6 +412,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
                 description: Some(description.into()),
                 from_types: None,
                 to_types: None,
+                parallel: None,
             },
         )
         .await?;

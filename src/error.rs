@@ -55,8 +55,9 @@ impl From<sqlx::Error> for AppError {
                 }
                 // Raised by actions_guard.
                 Some("OF006") => return AppError::Conflict(msg),
-                // Raised when a folder does not take a type.
-                Some("OF010") => return AppError::Conflict(msg),
+                // Raised when a folder does not take a type, and by
+                // relations_check when a symmetric kind relates two twice.
+                Some("OF010" | "OF012") => return AppError::Conflict(msg),
                 Some("23505") => {
                     return AppError::Conflict("that item is already in the target folder".into());
                 }

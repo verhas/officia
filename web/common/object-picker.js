@@ -4,7 +4,9 @@
 
    ObjectPicker.mount(el, {api, types, exclude, onPick, onChoose, placeholder})
      puts the picker into el; onPick(obj) on a click or the arrow keys,
-     onChoose(obj) on a double click or Enter. Returns {focus(), chosen()}.
+     onChoose(obj) on a double click or Enter. Returns {focus(), chosen(),
+     setTypes(types)}; setTypes searches again among those types. The list
+     shows only once there is something typed.
    ObjectPicker.pick({api, title, hint, types, exclude, ok})
      a dialog of its own; resolves to the object, or undefined.
 
@@ -14,7 +16,8 @@
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const css=`.opk{display:flex;flex-direction:column;gap:8px;min-width:0}
 .opk input[type=search]{width:100%;box-sizing:border-box;font:inherit;padding:8px 10px;border:1px solid var(--line,#ccd);border-radius:7px;background:var(--panel,#fff);color:inherit}
-.opk ul{list-style:none;margin:0;padding:0;max-height:300px;min-height:120px;overflow:auto;border:1px solid var(--line,#ccd);border-radius:7px}
+.opk ul[hidden]{display:none}
+.opk ul{list-style:none;margin:0;padding:0;max-height:260px;overflow:auto;border:1px solid var(--line,#ccd);border-radius:7px}
 .opk li{padding:6px 10px;cursor:pointer;border-bottom:1px solid var(--line,#eee);display:flex;flex-direction:column;gap:1px}
 .opk li:last-child{border-bottom:0}
 .opk li:hover{background:var(--hover,#f4f5fa)}
@@ -37,17 +40,18 @@ dialog.opkd .hint{color:var(--muted,#667);font-size:13px;margin:0 0 8px}`;
   }
   function mount(el,o){
     style();
-    const ex=new Set(o.exclude||[]);
-    el.innerHTML=`<div class="opk"><input type="search" placeholder="${esc(o.placeholder||'Type a part of the name, or an id')}" aria-label="Search objects" autocomplete="off"><ul role="listbox" aria-label="Objects found"><li class="msg">Type to search.</li></ul></div>`;
+    const ex=new Set(o.exclude||[]);let types=o.types||[];
+    el.innerHTML=`<div class="opk"><input type="search" placeholder="${esc(o.placeholder||'Type a part of the name, or an id')}" aria-label="Search objects" autocomplete="off"><ul role="listbox" aria-label="Objects found" hidden></ul></div>`;
     const q=el.querySelector('input'),ul=el.querySelector('ul');
     let found=[],cur=-1,seq=0,timer;
     const paint=()=>{for(const[i,li]of[...ul.querySelectorAll('li[data-i]')].entries())li.setAttribute('aria-selected',String(i===cur));ul.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'})};
     const pickAt=(i,choose)=>{cur=i;paint();const x=found[i];if(!x)return;o.onPick?.(x);if(choose)o.onChoose?.(x)};
     async function search(){
       const my=++seq,text=q.value.trim();
-      if(!text){found=[];cur=-1;ul.innerHTML='<li class="msg">Type to search.</li>';o.onPick?.(null);return}
+      ul.hidden=!text;
+      if(!text){found=[];cur=-1;ul.innerHTML='';o.onPick?.(null);return}
       try{
-        const p=new URLSearchParams({q:text,limit:'40'});if(o.types?.length)p.set('types',o.types.join(','));
+        const p=new URLSearchParams({q:text,limit:'40'});if(types.length)p.set('types',types.join(','));
         const r=(await o.api('GET','/search?'+p)).filter(x=>!ex.has(x.id));if(my!==seq)return;
         const labels=await Promise.all(r.map(x=>typeTitle(o.api,x.type)));
         found=r;cur=-1;o.onPick?.(null);
@@ -61,7 +65,8 @@ dialog.opkd .hint{color:var(--muted,#667);font-size:13px;margin:0 0 8px}`;
     });
     ul.addEventListener('click',e=>{const li=e.target.closest('li[data-i]');if(li)pickAt(+li.dataset.i)});
     ul.addEventListener('dblclick',e=>{const li=e.target.closest('li[data-i]');if(li)pickAt(+li.dataset.i,true)});
-    return{focus:()=>q.focus(),chosen:()=>found[cur]||null};
+    return{focus:()=>q.focus(),chosen:()=>found[cur]||null,
+      setTypes:t=>{types=t||[];if(q.value.trim())search()}};
   }
   function pick(o){
     style();

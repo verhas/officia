@@ -39,6 +39,8 @@ pub struct Kind {
     pub from_types: Vec<String>,
     /// The types the second object may have; none: any type.
     pub to_types: Vec<String>,
+    /// Whether two objects may be related by the kind more than once.
+    pub parallel: bool,
     /// How many relations of the kind there are.
     pub relations: i64,
 }
@@ -51,11 +53,12 @@ pub struct KindIn {
     pub description: Option<String>,
     pub from_types: Option<Vec<String>>,
     pub to_types: Option<Vec<String>>,
+    pub parallel: Option<bool>,
 }
 
 pub async fn kinds(db: &PgPool) -> AppResult<Vec<Kind>> {
     Ok(sqlx::query_as(concat!(
-        "select k.name, k.title, k.inverse_title, k.description, k.from_types, k.to_types, \
+        "select k.name, k.title, k.inverse_title, k.description, k.from_types, k.to_types, k.parallel, \
          (select count(*) from relations r where r.kind = k.name) as relations from relation_kinds k",
         " order by lower(k.title), k.name"
     ))
@@ -65,7 +68,7 @@ pub async fn kinds(db: &PgPool) -> AppResult<Vec<Kind>> {
 
 async fn kind(db: &PgPool, name: &str) -> AppResult<Kind> {
     sqlx::query_as(concat!(
-        "select k.name, k.title, k.inverse_title, k.description, k.from_types, k.to_types, \
+        "select k.name, k.title, k.inverse_title, k.description, k.from_types, k.to_types, k.parallel, \
          (select count(*) from relations r where r.kind = k.name) as relations from relation_kinds k",
         " where k.name = $1"
     ))
@@ -109,8 +112,8 @@ pub async fn create_kind(db: &PgPool, who: &Actor, k: &KindIn) -> AppResult<Kind
     need_types(db, &from).await?;
     need_types(db, &to).await?;
     let done = sqlx::query(
-        "insert into relation_kinds (name, title, inverse_title, description, from_types, to_types) \
-         values ($1, $2, $3, $4, $5, $6) on conflict do nothing",
+        "insert into relation_kinds (name, title, inverse_title, description, from_types, to_types, parallel) \
+         values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing",
     )
     .bind(name)
     .bind(&title)
@@ -118,6 +121,7 @@ pub async fn create_kind(db: &PgPool, who: &Actor, k: &KindIn) -> AppResult<Kind
     .bind(k.description.as_deref().unwrap_or("").trim())
     .bind(&from)
     .bind(&to)
+    .bind(k.parallel.unwrap_or(false))
     .execute(db)
     .await?;
     if done.rows_affected() == 0 {
@@ -141,19 +145,38 @@ pub async fn update_kind(db: &PgPool, who: &Actor, name: &str, k: &KindIn) -> Ap
     }
     let title = match &k.title {
         Some(t) => tree::clean_name(t)?,
-        None => old.title,
+        None => old.title.clone(),
     };
     let inverse = match &k.inverse_title {
         Some(t) => tree::clean_name(t)?,
-        None => old.inverse_title,
+        None => old.inverse_title.clone(),
     };
     let from = k.from_types.as_deref().map_or(old.from_types, dedup);
     let to = k.to_types.as_deref().map_or(old.to_types, dedup);
     need_types(db, &from).await?;
     need_types(db, &to).await?;
+    let parallel = k.parallel.unwrap_or(old.parallel);
+    let symmetric = title == inverse;
+    let was_symmetric = old.title == old.inverse_title;
+    if !parallel && (old.parallel || symmetric && !was_symmetric) {
+        let twice = related_twice(db, name, symmetric).await?;
+        if twice > 0 {
+            return Err(AppError::Conflict(format!(
+                "{twice} pair{} of objects {} related as “{title}” more than once{}; \
+                 remove the extra relations first",
+                if twice == 1 { "" } else { "s" },
+                if twice == 1 { "is" } else { "are" },
+                if symmetric {
+                    ", counting both ways round"
+                } else {
+                    ""
+                },
+            )));
+        }
+    }
     sqlx::query(
         "update relation_kinds set title = $2, inverse_title = $3, description = $4, \
-         from_types = $5, to_types = $6 where name = $1",
+         from_types = $5, to_types = $6, parallel = $7 where name = $1",
     )
     .bind(name)
     .bind(&title)
@@ -165,9 +188,24 @@ pub async fn update_kind(db: &PgPool, who: &Actor, name: &str, k: &KindIn) -> Ap
     )
     .bind(&from)
     .bind(&to)
+    .bind(parallel)
     .execute(db)
     .await?;
     kind(db, name).await
+}
+
+/// How many pairs of objects a kind relates more than once; `either_way`
+/// counts a relation and its reverse as the same.
+async fn related_twice(db: &PgPool, kind: &str, either_way: bool) -> AppResult<i64> {
+    Ok(sqlx::query_scalar(concat!(
+        "select count(*) from (select 1 from relations where kind = $1 ",
+        "group by case when $2 then least(from_id, to_id) else from_id end, ",
+        "case when $2 then greatest(from_id, to_id) else to_id end having count(*) > 1) t"
+    ))
+    .bind(kind)
+    .bind(either_way)
+    .fetch_one(db)
+    .await?)
 }
 
 pub async fn delete_kind(db: &PgPool, who: &Actor, name: &str) -> AppResult<()> {

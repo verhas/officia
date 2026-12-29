@@ -262,7 +262,7 @@ status 400, 403 (visible, but you may not), 404 (missing or hidden) or 409.
 | `GET /api/objects/{id}/related` | Its relations, both ways, and the references its content makes, to what you may read; `hidden` counts the rest |
 | `POST /api/relations` `{kind, from_id, to_id}` | Relate two objects; needs read and relate on both |
 | `DELETE /api/relations/{id}` | Remove a relation; needs read and relate on both |
-| `GET /api/relation-kinds`; `POST` `{name, title, inverse_title, description?, from_types?, to_types?}`; `PUT`, `DELETE /api/relation-kinds/{name}` | Relation kinds; changing them needs write on the actions policy |
+| `GET /api/relation-kinds`; `POST` `{name, title, inverse_title, description?, from_types?, to_types?, parallel?}`; `PUT`, `DELETE /api/relation-kinds/{name}` | Relation kinds; changing them needs write on the actions policy |
 | `GET /api/search?q=&types=&limit=` | Objects you may read whose name contains `q`, or with the id `q`; `types` separated by commas |
 | `GET /o/{id}` | An object's permanent link: opens it wherever it is now |
 | `GET /api/me` | The acting user and their rights on the forest |

@@ -171,6 +171,18 @@ textarea.code{font:13px/1.5 ui-monospace,Menlo,monospace;min-height:340px;width:
 .ja{margin:0;padding-left:22px}.ja>li{margin:2px 0 6px}
 .jn{color:var(--muted);font-style:italic}.jb{font-weight:600}.jnum{font-variant-numeric:tabular-nums}
 .jdet{margin-top:12px}.jdet summary{cursor:pointer;color:var(--muted);font-size:14px}
+.rkh{font-size:14px;margin:14px 0 6px}
+.rkl{max-height:min(320px,40vh);overflow:auto;border:1px solid var(--line);border-radius:7px;margin-top:6px}
+.rkrow{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;padding:6px 10px;border-bottom:1px solid var(--line)}
+.rkrow:last-of-type{border-bottom:0}
+.rkrow[hidden]{display:none}
+.rkside{display:flex;align-items:baseline;gap:6px;margin:0;font-weight:400;cursor:pointer;padding:3px 4px;border-radius:5px}
+.rkside input{width:auto;flex:none}
+.rkside:has(input:checked){background:var(--magsoft,#fde7ef)}
+.rkside.off{opacity:.45;cursor:default}
+.rkside .me{color:var(--muted)}
+.rkd{grid-column:1/-1;margin:0 0 0 26px;font-size:12px}
+.relsent{font-size:16px;margin:14px 0 4px;padding:8px 10px;border-radius:7px;background:var(--hover,#f4f5fa)}
 .chips{display:flex;flex-wrap:wrap;gap:4px 10px}
 .chips label{display:inline-flex;align-items:center;gap:4px;margin:0;font-weight:400}
 .chips input{width:auto}
@@ -481,27 +493,68 @@ async function copyLink(it){
   const u=`${location.origin}/o/${it.object_id}`;
   try{await navigator.clipboard.writeText(u);toast('Link copied: '+u)}catch(e){toast(u)}
 }
-/* Relates the object to another: a relation kind, read from this side, and
-   the other object. */
+/* Relates the object to another. First how: every relation kind is a pair
+   of names, and the user picks the side this object is on ("it belongs to
+   …" or "it has …"); a filter narrows a long list. Then the other object,
+   by search. The sentence at the bottom says what will be made, and only
+   the Relate button makes it. Recently used kinds come first. */
+const RECENT_KINDS='officia.recentRelationKinds';
 async function relateTo(it){
   let kinds;try{kinds=await api('GET','/relation-kinds')}catch(e){return fail(e)}
+  if(!kinds.length)return toast('There are no relation kinds yet. Administrators make them under Relations.',true);
   const fits=(list,t)=>!list.length||list.includes(t);
-  // Both sides of each kind, as this object would read: "belongs to", "has".
-  const opts=[];
-  for(const k of kinds){
-    if(fits(k.from_types,it.object_type))opts.push({k,out:true,label:k.title,other:k.to_types});
-    if(k.inverse_title!==k.title&&fits(k.to_types,it.object_type))opts.push({k,out:false,label:k.inverse_title,other:k.from_types});
-  }
-  if(!opts.length)return toast(kinds.length?`No relation kind fits ${tlabel(it.object_type)}. Administrators set them under Relations.`:'There are no relation kinds yet. Administrators make them under Relations.',true);
-  let chosen=null,picker;
-  const p=openDialog(`<h2>Relate “${esc(it.name)}”</h2><label>It<select name="rel">${opts.map((o,i)=>`<option value="${i}">${esc(o.label)}</option>`).join('')}</select></label><div id="relpk" style="margin-top:8px"></div><p class="hint" id="relhint"></p><p class="hint">The relation shows on both objects, each with its own name. It needs Relate on both.</p>`,f=>{if(!chosen)throw new Error('Choose the other object.');return{o:opts[+f.elements.rel.value],to:chosen}});
+  const only=l=>l.length?l.map(tlabel).join(', '):'';
+  // Each kind with its sides, as this object would read them.
+  const rows=kinds.map(k=>{
+    const sides=[{out:true,label:k.title,ok:fits(k.from_types,it.object_type),other:k.to_types,mine:k.from_types}];
+    if(k.inverse_title!==k.title)sides.push({out:false,label:k.inverse_title,ok:fits(k.to_types,it.object_type),other:k.from_types,mine:k.to_types});
+    return{k,sides,ok:sides.some(x=>x.ok)};
+  });
+  if(!rows.some(r=>r.ok))return toast(`No relation kind takes ${tlabel(it.object_type)}. Administrators set them under Relations.`,true);
+  let recent=[];try{recent=JSON.parse(localStorage.getItem(RECENT_KINDS)||'[]')}catch(e){}
+  const rank=r=>{const i=recent.indexOf(r.k.name);return i<0?1e6:i};
+  rows.sort((a,b)=>(b.ok-a.ok)||(rank(a)-rank(b))||a.k.title.localeCompare(b.k.title));
+  const me=esc(it.name);
+  const sideHtml=(r,ri,x,si)=>`<label class="rkside${x.ok?'':' off'}" title="${x.ok?esc(x.other.length?`The other object may be: ${only(x.other)}`:''):esc(`Only ${only(x.mine)} can be on this side`)}"><input type="radio" name="rk" value="${ri}:${si}"${x.ok?'':' disabled'}><span><span class="me">${me}</span> <b>${esc(x.label)}</b> …${x.other.length?`<span class="hint"> ${esc(only(x.other))}</span>`:''}</span></label>`;
+  const p=openDialog(`<h2>Relate “${me}”</h2>
+    <h3 class="rkh">How is it related?</h3>
+    ${rows.length>6?`<input type="search" id="rkf" placeholder="Filter: a part of either name" aria-label="Filter relation kinds" autocomplete="off">`:''}
+    <div class="rkl" id="rkl" role="radiogroup" aria-label="Relation kinds">${rows.map((r,ri)=>`<div class="rkrow" data-ri="${ri}">${r.sides.map((x,si)=>sideHtml(r,ri,x,si)).join('')}${r.k.description?`<div class="hint rkd">${esc(r.k.description)}</div>`:''}</div>`).join('')}<p class="hint" id="rknone" hidden>No relation kind has that in its names.</p></div>
+    <h3 class="rkh">To which object?</h3>
+    <div id="relpk"></div>
+    <p class="relsent" id="relsent"></p>
+    <p class="hint">The relation shows on both objects, each with its own name. It needs Relate on both.</p>`,()=>{
+      if(!side)throw new Error('Choose how it is related.');
+      if(!chosen)throw new Error('Choose the other object.');
+      return{k:side.r.k.name,out:side.x.out,label:side.x.label,to:chosen};
+    });
   $('#dok').textContent='Relate';dlg.classList.add('wide');
-  const mountPk=()=>{const o=opts[+dlg.querySelector('[name=rel]').value];chosen=null;
-    $('#relhint').textContent=`${it.name} ${o.label} …`+(o.other.length?` (only ${o.other.map(tlabel).join(', ')})`:'');
-    picker=ObjectPicker.mount($('#relpk'),{api,types:o.other,exclude:[it.object_id],onPick:x=>{chosen=x;if(x)$('#relhint').textContent=`${it.name} ${o.label} ${x.name}`},onChoose:x=>{chosen=x;$('#dok').click()}});picker.focus()};
-  dlg.querySelector('[name=rel]').addEventListener('change',mountPk);mountPk();
+  let side=null,chosen=null;
+  const sentence=()=>{
+    $('#relsent').innerHTML=`<b>${me}</b> ${side?esc(side.x.label):'<span class="hint">…how…</span>'} ${chosen?`<b>${esc(chosen.name)}</b>`:'<span class="hint">…which object…</span>'}`;
+    $('#dok').disabled=!(side&&chosen);
+  };
+  const picker=ObjectPicker.mount($('#relpk'),{api,exclude:[it.object_id],placeholder:'Search the other object: a part of its name, or its id',
+    onPick:x=>{chosen=x;sentence()}});
+  $('#rkl').addEventListener('change',e=>{
+    const [ri,si]=e.target.value.split(':').map(Number),r=rows[ri];side={r,x:r.sides[si]};
+    picker.setTypes(side.x.other);sentence();
+  });
+  $('#rkf')?.addEventListener('input',e=>{
+    const q=e.target.value.trim().toLowerCase();let any=false;
+    for(const el of dlg.querySelectorAll('.rkrow')){const k=rows[+el.dataset.ri].k;
+      const hit=!q||[k.title,k.inverse_title,k.name,k.description].some(t=>t.toLowerCase().includes(q));el.hidden=!hit;any||=hit}
+    $('#rknone').hidden=any;
+  });
+  // The only side there is, or the one used last, is chosen already.
+  const usable=dlg.querySelectorAll('#rkl input:not([disabled])');
+  const first=usable.length===1?usable[0]:(rank(rows[0])===0&&rows[0].ok?dlg.querySelector('.rkrow[data-ri="0"] input:not([disabled])'):null);
+  if(first){first.checked=true;first.dispatchEvent(new Event('change',{bubbles:true}))}
+  sentence();
+  ($('#rkf')||picker).focus();
   const v=await p;if(!v)return;
-  try{await api('POST','/relations',{kind:v.o.k.name,from_id:v.o.out?it.object_id:v.to.id,to_id:v.o.out?v.to.id:it.object_id});toast(`Related: ${it.name} ${v.o.label} ${v.to.name}.`)}catch(e){fail(e)}
+  localStorage.setItem(RECENT_KINDS,JSON.stringify([v.k,...recent.filter(n=>n!==v.k)].slice(0,20)));
+  try{await api('POST','/relations',{kind:v.k,from_id:v.out?it.object_id:v.to.id,to_id:v.out?v.to.id:it.object_id});toast(`Related: ${it.name} ${v.label} ${v.to.name}.`)}catch(e){fail(e)}
   renderInfo();
 }
 $('#info').addEventListener('click',e=>{
@@ -1058,7 +1111,7 @@ function openDialog(html,onSubmit){
   dlg.innerHTML=`<form method="dialog">${html}<p class="derr" id="derr"></p><div class="dacts"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok" id="dok">OK</button></div></form>`;
   return new Promise(res=>{
     const f=dlg.querySelector('form');
-    f.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.matches('input:not([type=checkbox]):not([type=radio]),select')){e.preventDefault();$('#dok').click()}});
+    f.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&!e.defaultPrevented&&e.target.matches('input:not([type=checkbox]):not([type=radio]),select')){e.preventDefault();$('#dok').click()}});
     f.addEventListener('submit',e=>{if(e.submitter?.value!=='ok')return;try{const v=onSubmit?onSubmit(f):true;if(v===undefined)return;f.dataset.v=JSON.stringify(v)}catch(x){e.preventDefault();$('#derr').textContent=x.message}});
     dlg.addEventListener('close',()=>{res(dlg.returnValue==='ok'&&f.dataset.v?JSON.parse(f.dataset.v):null)},{once:true});
     dlg.showModal();
@@ -1214,9 +1267,9 @@ async function manageRelations(){
   let kinds;try{[kinds,S.types]=await Promise.all([api('GET','/relation-kinds'),api('GET','/types')])}catch(e){return fail(e)}
   const w=S.me?.actions_rights?.includes('write');
   const types=l=>l.length?l.map(t=>esc(tlabel(t))).join(', '):'<span class="hint">any</span>';
-  const row=k=>`<tr data-name="${esc(k.name)}"><td><code>${esc(k.name)}</code></td><td>${esc(k.title)}</td><td>${esc(k.inverse_title)}</td><td>${types(k.from_types)}</td><td>${types(k.to_types)}</td><td class="num hint" title="Relations of this kind">${k.relations}</td><td style="white-space:nowrap"><button type="button" class="btn ed" style="min-height:28px;padding:2px 8px">${w?'Edit…':'View…'}</button>${w&&!k.relations?' <button type="button" class="rm" aria-label="Remove relation kind">×</button>':''}</td></tr>`;
+  const row=k=>`<tr data-name="${esc(k.name)}"><td><code>${esc(k.name)}</code></td><td>${esc(k.title)}</td><td>${esc(k.inverse_title)}</td><td>${types(k.from_types)}</td><td>${types(k.to_types)}</td><td>${k.parallel?'more than once':'once'}</td><td class="num hint" title="Relations of this kind">${k.relations}</td><td style="white-space:nowrap"><button type="button" class="btn ed" style="min-height:28px;padding:2px 8px">${w?'Edit…':'View…'}</button>${w&&!k.relations?' <button type="button" class="rm" aria-label="Remove relation kind">×</button>':''}</td></tr>`;
   const p=openDialog(`<h2>Relation kinds</h2><p class="hint">A relation connects two objects and shows on both, each side with its own name: the first object <i>contains</i> the second, the second is <i>contained by</i> the first. A kind may take only some types on either side.</p>
-    <div style="overflow-x:auto"><table class="aces"><thead><tr><th>Name</th><th>The first …</th><th>The second …</th><th>First types</th><th>Second types</th><th class="num">In use</th><th></th></tr></thead><tbody id="rks">${kinds.map(row).join('')||'<tr><td colspan="7" class="hint">None yet.</td></tr>'}</tbody></table></div>
+    <div style="overflow-x:auto"><table class="aces"><thead><tr><th>Name</th><th>The first …</th><th>The second …</th><th>First types</th><th>Second types</th><th title="How often the same two objects may be related by it">Same two</th><th class="num">In use</th><th></th></tr></thead><tbody id="rks">${kinds.map(row).join('')||'<tr><td colspan="8" class="hint">None yet.</td></tr>'}</tbody></table></div>
     ${w?'<div class="acts" style="margin-top:10px"><button type="button" class="btn" id="rkadd">Add a relation kind…</button></div>':''}`,()=>null);
   dlg.classList.add('xwide');$('#dok').textContent='Close';dlg.querySelector('.dacts [value=cancel]').hidden=true;
   const leave=async fn=>{await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});await fn()};
@@ -1236,11 +1289,13 @@ async function editRelationKind(k){
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><label>The first object …<input name="title" value="${esc(k?.title||'')}" required maxlength="255" placeholder="contains"${dis}></label><label>The second object …<input name="inverse" value="${esc(k?.inverse_title||'')}" required maxlength="255" placeholder="contained by"${dis}></label></div>
     <p class="hint">For a relation that reads the same both ways, such as “related to”, give the same name twice.</p>
     <label>Description<input name="description" value="${esc(k?.description||'')}" maxlength="1000"${dis}></label>
+    <label class="row"><input type="checkbox" name="parallel"${k?.parallel?' checked':''}${dis}> The same two objects may be related by it more than once</label>
+    <p class="hint">Leave it off when one relation says all there is to say: an invoice belongs to a contract once. With the same name on both sides, once either way round.</p>
     <h3>The first object may be</h3>${chips('f',k?.from_types||[])}
     <h3>The second object may be</h3>${chips('t',k?.to_types||[])}
     <p class="hint">None ticked: any type. Relations made before a change stay.</p>`,f=>{
       if(!w)return null;
-      const b={title:f.elements.title.value.trim(),inverse_title:f.elements.inverse.value.trim(),description:f.elements.description.value.trim(),
+      const b={title:f.elements.title.value.trim(),inverse_title:f.elements.inverse.value.trim(),description:f.elements.description.value.trim(),parallel:f.elements.parallel.checked,
         from_types:[...f.querySelectorAll('[data-f]:checked')].map(c=>c.dataset.f),to_types:[...f.querySelectorAll('[data-t]:checked')].map(c=>c.dataset.t)};
       if(!k)b.name=f.elements.name.value.trim();
       if(!b.title||!b.inverse_title)throw new Error('Give both names.');
