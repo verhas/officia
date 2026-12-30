@@ -457,8 +457,9 @@ of their own.
 A kind is an object of the built-in type **Relation kind**
 (`relation-kind`), kept in a folder like a form or a script; the sample
 data keeps them in *Company / Relation kinds*. So a kind has an access
-policy, appears in the activity log and its history, moves, exports and
-imports with its folder, and goes to the Trash. Its content is form data:
+policy, appears in the activity log and its history, moves with its
+folder, is exported and imported as a `.relation.json` file, and goes to the
+Trash. Its content is form data:
 
 ```json
 {"name": "belongs-to", "title": "belongs to", "inverse_title": "has",
@@ -536,9 +537,11 @@ so the other side is found quickly.
 **Scripts** see the relations of a run's main form as `run.related`
 ([scripts.md](scripts.md)); tests make them with `fake.related`.
 
-Export and import carry definitions, not relations; relations are for
-backup and restore, later. Relations may get form data of their own later
-(a *parent* relation with "type: mother").
+Export and import carry relation kinds, as `.relation.json` files
+([import-export.md](import-export.md)), but not relations; relations are
+for backup and restore, later. Relations may get form data of their own
+later (a *parent* relation with "type: mother"; see
+[plans.md](plans.md#data-on-relations)).
 
 ### Ids and links
 

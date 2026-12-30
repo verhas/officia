@@ -15,9 +15,10 @@ Scripts can be exported to a directory or a ZIP, in the same format.
 ## What it covers
 
 A script is of little use without its workflow, which refers to forms as well.
-So the format covers all definitions: scripts, workflows, form definitions and
-action forms. It does not cover runs, filled forms, users, groups or the
-entries of policies: those are for backup and restore, later.
+So the format covers all definitions: scripts, tests, workflows, form
+definitions, action forms and [relation kinds](forest.md#relation-kinds-are-objects).
+It does not cover runs, filled forms, users, groups, the entries of policies
+or the relations between objects: those are for backup and restore, later.
 
 ## The format
 
@@ -63,8 +64,9 @@ Workflows/
 
 - **Export**: *Export definitions* on a folder, `POST /api/nodes/{id}/export`,
   gives a ZIP of the folder and the folders inside, with what the user may
-  read. Files end in `.star` (scripts), `.workflow.json` (the workflow's
-  draft), `.form.json` and `.action-form.json`. An object placed in several
+  read. Files end in `.star` (scripts), `.test.star` (tests),
+  `.workflow.json` (the workflow's draft), `.form.json`, `.action-form.json`
+  and `.relation.json` (a relation kind's definition). An object placed in several
   of the folders is written once. Every directory has a `_folder.json` with
   its id, name and policy.
 - **Import**: *Import definitions…* on a folder takes a ZIP or a directory
@@ -86,6 +88,14 @@ Workflows/
   respected.
 - A script that does not compile is imported with a note: publishing refuses
   it until it is fixed.
+- A **relation kind** is checked as it comes, by the same trigger as in the
+  browser. A file that changes a kind's name, names a type this
+  installation does not have, takes a name another kind has, or switches
+  *parallel* off while two objects are related twice is an error of that
+  item: the preview shows why, and the import does not go ahead. A kind
+  with a new id but a name that exists here is refused the same way, so two
+  installations that made the same kind each on their own need one of them
+  renamed or removed first.
 - **Changed here**: `definition_sync` keeps a hash of each object's content as
   it was last exported or imported. The preview marks objects whose content
   changed since, as the files replace that change.

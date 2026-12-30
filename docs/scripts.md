@@ -94,6 +94,9 @@ run's main form (or of the run) to another object:
 | `id`, `name`, `type` | The other object |
 | `data` | Its content, as for attachments |
 
+A relation whose kind is in the Trash is still listed; one whose kind was
+deleted for good is gone, with the kind.
+
 ### `input`
 
 What the user filled into the action's form for this step, as a dictionary;

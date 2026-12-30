@@ -5101,6 +5101,7 @@ mod tests {
             "Workflows/Purchase approval.workflow.json.meta.json"
         ));
         assert!(has(&files, "Forms/_folder.json"));
+        assert!(has(&files, "Relation kinds/belongs to _ has.relation.json"));
         // Groups go by name.
         let wf = files
             .iter()
@@ -5199,6 +5200,40 @@ mod tests {
         assert!(!r.applied && r.errors == 1);
         assert_eq!(r.missing.len(), 1);
         assert_eq!(r.missing[0].id, script);
+
+        // Relation kinds go out and come back too, checked as they come.
+        let (_, zip) = export(&db, &admin, company).await.unwrap();
+        let mut files = unzip(&zip, crate::exchange::limits(&db).await.unwrap()).unwrap();
+        let kind = files
+            .iter_mut()
+            .find(|(f, _)| f == "Relation kinds/belongs to _ has.relation.json")
+            .unwrap();
+        kind.1 = kind
+            .1
+            .replace("under a contract", "under a framework contract");
+        let r = import(&db, &admin, company, files.clone(), true)
+            .await
+            .unwrap();
+        assert_eq!(r.errors, 0, "{:?}", r.items);
+        assert!(
+            crate::relations::kind(&db, &admin, "belongs-to")
+                .await
+                .unwrap()
+                .description
+                .contains("framework contract")
+        );
+        let kind = files
+            .iter_mut()
+            .find(|(f, _)| f == "Relation kinds/belongs to _ has.relation.json")
+            .unwrap();
+        kind.1 = kind.1.replace("\"belongs-to\"", "\"belongs\"");
+        let r = import(&db, &admin, company, files, false).await.unwrap();
+        assert_eq!(r.errors, 1);
+        let bad = r.items.iter().find(|i| i.status == "error").unwrap();
+        assert!(
+            bad.notes.iter().any(|n| n.contains("keeps its name")),
+            "{bad:?}"
+        );
     }
 
     #[sqlx::test]

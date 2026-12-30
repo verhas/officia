@@ -26,12 +26,13 @@ pub const IMPORT: &str = "import";
 
 /// The types that are exported and imported, with the end of their file
 /// names.
-pub const TYPES: [(&str, &str); 5] = [
+pub const TYPES: [(&str, &str); 6] = [
     ("workflow-test", ".test.star"),
     ("workflow-script", ".star"),
     ("workflow-definition", ".workflow.json"),
     ("form-definition", ".form.json"),
     ("workflow-action-form", ".action-form.json"),
+    ("relation-kind", ".relation.json"),
 ];
 pub const META: &str = ".meta.json";
 pub const FOLDER: &str = "_folder.json";
@@ -971,7 +972,10 @@ async fn import_object(
                 if !content_changed {
                     item.changed_here = false;
                 }
-                sqlx::query(
+                sqlx::query("savepoint import_object")
+                    .execute(&mut **tx)
+                    .await?;
+                let done = sqlx::query(
                     "update objects set name = $2, text_content = coalesce($3, text_content), \
                      form_data = coalesce($4, form_data), acl_id = coalesce($5, acl_id), \
                      updated_at = now() where id = $1",
@@ -982,7 +986,10 @@ async fn import_object(
                 .bind(&new_form)
                 .bind(new_acl)
                 .execute(&mut **tx)
-                .await?;
+                .await;
+                if let Some(why) = refused(tx, done).await? {
+                    return Ok(item.fail(why));
+                }
             } else {
                 item.changed_here = false;
             }
@@ -1054,7 +1061,10 @@ async fn import_object(
             } else {
                 "application/json"
             };
-            sqlx::query(
+            sqlx::query("savepoint import_object")
+                .execute(&mut **tx)
+                .await?;
+            let done = sqlx::query(
                 "insert into objects (id, kind, type, name, owner_id, content_type, text_content, \
                  form_data, acl_id) \
                  select $1, $2::object_kind, $3, $4, $5, $6, $7, $8, coalesce($9, acl_id) \
@@ -1071,7 +1081,10 @@ async fn import_object(
             .bind(acl)
             .bind(folder)
             .execute(&mut **tx)
-            .await?;
+            .await;
+            if let Some(why) = refused(tx, done).await? {
+                return Ok(item.fail(why));
+            }
             sqlx::query(
                 "insert into leaves (node_id, object_id, name, acl_id) \
                  select $1, $2, $3, acl_id from nodes where id = $1",
@@ -1084,6 +1097,30 @@ async fn import_object(
             item.status = "new";
             Ok(item)
         }
+    }
+}
+
+/// Ends the savepoint `import_object` after a write. A definition the
+/// database refuses (a relation kind: OF012, OF013) is rolled back and fails
+/// its item, not the whole import; other errors stay errors.
+async fn refused(
+    tx: &mut Transaction<'_, Postgres>,
+    done: Result<sqlx::postgres::PgQueryResult, sqlx::Error>,
+) -> AppResult<Option<String>> {
+    match done {
+        Ok(_) => {
+            sqlx::query("release savepoint import_object")
+                .execute(&mut **tx)
+                .await?;
+            Ok(None)
+        }
+        Err(sqlx::Error::Database(e)) if matches!(e.code().as_deref(), Some("OF012" | "OF013")) => {
+            sqlx::query("rollback to savepoint import_object")
+                .execute(&mut **tx)
+                .await?;
+            Ok(Some(e.message().to_string()))
+        }
+        Err(e) => Err(e.into()),
     }
 }
 

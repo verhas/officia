@@ -54,3 +54,15 @@ To decide:
   - whether anyone may stand in for an administrator;
   - whether god mode is off while standing in;
   - whether Y is told, and sees what was done in their name.
+
+## Data on relations
+
+Agreed on 2026-12-29. A relation may carry data of its own, as a form: a
+*parent of* relation with "type: mother". The kind would name a form
+definition, and each relation of it would hold the filled form. With that,
+a relation can be edited, not only removed and made again; and a kind is
+more often *parallel*, since two relations of it between the same objects
+can say different things. Relation kinds are objects already
+([forest.md](forest.md#relation-kinds-are-objects)), so the form can be a
+field of the kind's definition, and the reference shows under *From the
+content*.
