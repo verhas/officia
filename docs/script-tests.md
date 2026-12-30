@@ -57,7 +57,7 @@ What `script` returns has:
 | | |
 |---|---|
 | `s.offered(run)` | calls the script's `offered` with a copy of `run`: `True` or `False`. A script without `offered` gives `True`. |
-| `s.result(run, input = None)` | calls its `result`. The answer has `.key` (the result chosen), `.form` (`run.form` as the script left it) and `.why` (what it said with `explain`, as one text). |
+| `s.result(run, input = None)` | calls its `result`. The answer has `.key` (the result chosen), `.form` (`run.form` as the script left it), `.why` (what it said with `explain`, as one text), `.related` and `.unrelated` (the relations the step would make and remove, see [Relations](#relations)). |
 | `s.name` | the script's name |
 
 Each call gets its own copy of the run, as a workflow step does, so a call
@@ -74,10 +74,38 @@ without those users.
 | | |
 |---|---|
 | `fake.user(name, groups = [], id = None)` | a user only the test knows. The id is made from the name: `fake.user("mia").id` is the same in every call and every run, and nobody's real id. |
-| `fake.run(state = "start", form = None, history = [], attachments = [], related = [], user = None, config = None, name = "Test run", version = "1.0.0")` | the `run` a script gets. `config` starts with the settings' defaults, which `config = {…}` changes. `step` counts the history. |
+| `fake.run(state = "start", form = None, history = [], attachments = [], related = [], user = None, config = None, name = "Test run", version = "1.0.0")` | the `run` a script gets. `config` starts with the settings' defaults, which `config = {…}` changes. `step` counts the history. `run.id` and `run.form_id` are made from the name. |
 | `fake.step(action = None, by = None, to_state = None, from_state = None, result = None, input = None, at = "2026-01-01T09:00:00Z")` | one step of `run.history`. `by` is a fake user, or a signature such as `"admin/paul"`. Leave `action` out for the start. |
 | `fake.attachment(name = "attachment", kind = "form-data", data = None)` | one of `run.attachments`. |
-| `fake.related(relation, name = "related", kind = None, outgoing = True, type = "form-data", data = None)` | one of `run.related`: what the run's form is to another object, as `fake.related("belongs to", name = "Contract 7", data = {"limit": 1000})`. `fake.run(related = […])` takes them. |
+| `fake.related(relation, name = "related", kind = None, outgoing = True, type = "form-data", data = None, related = [], relation_id = None)` | one of `run.related`: what the run's form is to another object, as `fake.related("belongs to", name = "Contract 7", data = {"limit": 1000})`. `fake.run(related = […])` takes them. `related = […]` is that object's own relations, for `related(…)`. `kind` is made from `relation` (`"belongs-to"`), the ids from the names. |
+
+### Relations
+
+A script's `related(x)` finds, in a test, what the made-up run says: the
+run's `related` for `run.id` and `run.form_id`, and for an object of
+`run.related`, the `related` it was made with, down to any depth. Every
+other object has no relations. Give an attachment relations by making a
+`fake.related` with the same `id`:
+
+```python
+printers = fake.attachment(name = "Printers", data = {"amount": 1000})
+contract = fake.related("belongs to", name = "Framework contract")
+# The run bills the printers order, which belongs to the contract.
+billed = fake.related("bills", id = printers["id"], related = [contract])
+run = fake.run(attachments = [printers], related = [billed])
+```
+
+What a step relates and removes is in the answer of `s.result(…)`, in order;
+nothing is related for real:
+
+```python
+out = match.result(run)
+expect(out.related).to_be([{"kind": "belongs-to", "from": run.form_id, "to": contract["id"]}])
+expect(out.unrelated).to_be([])        # relation_id of each one removed
+```
+
+`offered` relates nothing, as in a workflow. Whether the user may relate is
+not tested: that is the access policies', and a test has no database.
 
 ## Checks
 
@@ -144,7 +172,7 @@ Each shows another way of testing, and says so at the top:
 | [`expense-approve`](../samples/tests/expense-approve.test.star) | a history built by helpers; several rows checked in one case |
 | [`leave-submit`](../samples/tests/leave-submit.test.star) | settings in `run.config`: public holidays |
 | [`leave-approve`](../samples/tests/leave-approve.test.star) | `explained()` and `out.why`; four eyes; `todo` |
-| [`invoice-match`](../samples/tests/invoice-match.test.star) | attachments |
+| [`invoice-match`](../samples/tests/invoice-match.test.star) | attachments; relations: what a step relates and unrelates, and objects with relations of their own for `related(…)` |
 | [`invoice-clarified`](../samples/tests/invoice-clarified.test.star) | the input of a step, from its own form |
 | [`invoice-approve`](../samples/tests/invoice-approve.test.star) | an explanation for each refusal |
 

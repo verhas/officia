@@ -65,14 +65,14 @@ code{font:13px "Red Hat Mono",monospace;background:var(--sunk);border-radius:4px
     <section id="abouttest" hidden><h2>What a test does</h2>
       <p>Each function whose name starts with <code>test_</code> is one test. Its docstring says in a sentence what it shows: the report reads like a description of the script.</p>
       <p><code>s = script("Tree/Folder/Name")</code> names the script under test; a path without a tree, such as <code>"Approve"</code> or <code>"../Leave/Approve"</code>, starts at the test's folder. An id, as <b>Insert script…</b> writes it, finds the script wherever it is moved. <code>s.offered(run)</code> and <code>s.result(run, input)</code> call it.</p>
-      <p><code>fake.user</code>, <code>fake.run</code>, <code>fake.step</code> and <code>fake.attachment</code> make up what the script gets; nothing comes from the database.</p>
+      <p><code>fake.user</code>, <code>fake.run</code>, <code>fake.step</code>, <code>fake.attachment</code> and <code>fake.related</code> make up what the script gets; nothing comes from the database. <code>fake.related(…, related = [...])</code> gives a related object relations of its own, for <code>related(…)</code>; <code>out.related</code> and <code>out.unrelated</code> are what a step relates and removes.</p>
       <p><code>expect(x).to_be(y)</code> checks; <code>expect_fail(lambda: s.result(run), contains = "…")</code> expects a refusal; <code>explained()</code> is what the script explained last.</p>
       <p class="hint">Green passed, red failed; yellow could not tell: <code>skip(…)</code>, <code>todo(…)</code>, or the test itself is wrong.</p></section>
     <section id="aboutscript"><h2>What a script does</h2>
       <p><code>offered(run)</code> returns whether the action is offered now.</p>
       <p><code>result(run, input)</code> returns the key of the result of the step. <code>input</code> is what was filled in for it.</p>
       <p class="hint">Write one or both. The language is <a href="https://github.com/bazelbuild/starlark/blob/master/spec.md" target="_blank" rel="noopener" style="color:var(--mag)">Starlark</a>, which looks like Python.</p>
-      <p><code>run</code> has <code>state</code>, <code>step</code>, <code>name</code>, <code>version</code>, <code>form</code> (the main form as a dictionary; <code>result</code> may change it), <code>history</code> (the steps, each with <code>action</code>, <code>result</code>, <code>by</code>, <code>at</code>, <code>input</code>…), <code>attachments</code> (those the user may read: <code>name</code>, <code>type</code>, <code>data</code>) and <code>user</code> (<code>name</code>, <code>groups</code>).</p>
+      <p><code>run</code> has <code>state</code>, <code>step</code>, <code>name</code>, <code>version</code>, <code>form</code> (the main form as a dictionary; <code>result</code> may change it), <code>history</code> (the steps, each with <code>action</code>, <code>result</code>, <code>by</code>, <code>at</code>, <code>input</code>…), <code>attachments</code> (those the user may read: <code>name</code>, <code>type</code>, <code>data</code>), <code>related</code> (what the run and its form are related to: <code>relation</code>, <code>kind</code>, <code>id</code>, <code>name</code>, <code>data</code>…), <code>form_id</code> and <code>user</code> (<code>name</code>, <code>groups</code>). <code>related(x, kind = None)</code> looks up the relations of any object; <code>relate(kind, from, to)</code> and <code>unrelate(r)</code> change them when the step is taken.</p>
       <p class="hint">A script runs as the user who acts: it sees what they may see. It may run for 3 seconds at most.</p>
       <p class="hint">A published workflow keeps its own copy. After a change here, publish the workflow again to use it.</p>
       <p class="hint" id="keys">Ctrl+Space offers what fits here; hovering over a name explains it. Tab indents; press Escape first to leave the text with Tab. Ctrl+/ comments lines out, Ctrl+F searches.</p></section>
@@ -101,9 +101,12 @@ const text=()=>view.state.doc.toString();
 
 /* ---------- what the script can use: completion and hover ---------- */
 // The kind of thing a name holds, from how the script got it:
-// `for h in run.history`, `a = run.attachments[0]`, `u = run.user`.
+// `for h in run.history`, `a = run.attachments[0]`, `u = run.user`,
+// `for r in run.related` or `for r in related(x)`.
 function kinds(src){
   const k={run:'run'};
+  for(const m of src.matchAll(/for\s+(\w+)\s+in\s+(?:reversed\(|sorted\()?(?:run\.related\b|related\()/g))k[m[1]]='relation';
+  for(const m of src.matchAll(/(\w+)\s*=\s*(?:run\.related\s*\[|related\([^)]*\)\s*\[)/g))k[m[1]]='relation';
   for(const m of src.matchAll(/for\s+(\w+)\s+in\s+(?:reversed\(|sorted\()?run\.(history|attachments)\b/g))k[m[1]]=m[2]==='history'?'history':'attachment';
   for(const m of src.matchAll(/(\w+)\s*=\s*run\.(history|attachments)\s*\[/g))k[m[1]]=m[2]==='history'?'history':'attachment';
   for(const m of src.matchAll(/(\w+)\s*=\s*run\.user\b(?!\.)/g))k[m[1]]='user';
@@ -118,6 +121,7 @@ function kindOf(receiver,src){
   if(receiver==='run')return'run';
   if(receiver==='run.user')return'user';
   if(/^run\.(history|attachments)\[[^\]]*\]$/.test(receiver))return receiver.startsWith('run.history')?'history':'attachment';
+  if(/^run\.related\[[^\]]*\]$/.test(receiver))return'relation';
   return kinds(src)[receiver]||null;
 }
 const table=kind=>API?.[kind]||API?.test?.[kind];

@@ -609,7 +609,35 @@ pub async fn unrelate(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<()> {
 /// What a workflow script sees as `run.related`: the relations of the run
 /// and of its main form, to objects the user may read, with their data.
 pub async fn for_script(db: &PgPool, who: &Actor, run: Uuid, form: Uuid) -> AppResult<Vec<Value>> {
+    script_items(db, who, &[run, form], None).await
+}
+
+/// What a script's `related(object, kind)` gives: the relations of an
+/// object the user may read, as [`for_script`] has them; none when the user
+/// may not read it, or it does not exist.
+pub async fn of_object(
+    db: &PgPool,
+    who: &Actor,
+    id: Uuid,
+    kind: Option<&str>,
+) -> AppResult<Vec<Value>> {
+    match tree::object_rights(db, who, id).await {
+        Ok(r) if has(&r, READ) => script_items(db, who, &[id], kind).await,
+        Ok(_) | Err(AppError::NotFound(_)) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The relations of some objects to others the user may read, oldest first,
+/// at most [`crate::script::MAX_RELATED`]: as scripts see them.
+async fn script_items(
+    db: &PgPool,
+    who: &Actor,
+    ids: &[Uuid],
+    kind: Option<&str>,
+) -> AppResult<Vec<Value>> {
     type Row = (
+        Uuid,
         String,
         String,
         bool,
@@ -618,26 +646,28 @@ pub async fn for_script(db: &PgPool, who: &Actor, run: Uuid, form: Uuid) -> AppR
         String,
         Option<Value>,
         Option<String>,
-        bool,
     );
     let rows: Vec<Row> = sqlx::query_as(concat!(
-        "select r.kind, case when r.from_id = any($1) then k.title else k.inverse_title end, \
-                r.from_id = any($1), o.id, o.name, o.type, o.form_data, o.text_content, ",
-        can_obj!("o.acl_id", "read", "$2", "o"),
-        " from relations r join relation_kinds k on k.name = r.kind \
+        "select r.id, r.kind, case when r.from_id = any($1) then k.title else k.inverse_title end, \
+                r.from_id = any($1), o.id, o.name, o.type, o.form_data, o.text_content \
+         from relations r join relation_kinds k on k.name = r.kind \
            join objects o on o.id = case when r.from_id = any($1) then r.to_id else r.from_id end \
          where (r.from_id = any($1) or r.to_id = any($1)) and not o.id = any($1) \
-         order by r.created_at, r.id"
+           and ($3::text is null or r.kind = $3) and ",
+        can_obj!("o.acl_id", "read", "$2", "o"),
+        " order by r.created_at, r.id limit $4"
     ))
-    .bind([run, form])
+    .bind(ids)
     .bind(who.p())
+    .bind(kind)
+    .bind(crate::script::MAX_RELATED)
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
-        .filter(|r| r.8)
-        .map(|(kind, label, outgoing, id, name, ty, data, text, _)| {
+        .map(|(rid, kind, label, outgoing, id, name, ty, data, text)| {
             json!({
+                "relation_id": rid,
                 "kind": kind,
                 "relation": label,
                 "outgoing": outgoing,
@@ -648,6 +678,185 @@ pub async fn for_script(db: &PgPool, who: &Actor, run: Uuid, form: Uuid) -> AppR
             })
         })
         .collect())
+}
+
+/// A relation a script makes or removes, checked: what it will do, and
+/// what the step's history keeps of it.
+#[derive(Debug, Clone)]
+pub enum Planned {
+    Relate {
+        kind: String,
+        title: String,
+        from: Uuid,
+        to: Uuid,
+    },
+    Unrelate {
+        id: Uuid,
+        kind: String,
+        title: String,
+        from: Uuid,
+        to: Uuid,
+    },
+}
+
+impl Planned {
+    /// As a step's history keeps it: ids, so that each reader sees only
+    /// the names of the objects they may read.
+    pub fn record(&self) -> Value {
+        match self {
+            Planned::Relate {
+                kind,
+                title,
+                from,
+                to,
+            } => json!({"do": "relate", "kind": kind, "title": title, "from": from, "to": to}),
+            Planned::Unrelate {
+                id,
+                kind,
+                title,
+                from,
+                to,
+            } => json!({"do": "unrelate", "relation": id, "kind": kind, "title": title,
+                         "from": from, "to": to}),
+        }
+    }
+}
+
+/// Checks what a script wants to relate and to unrelate, with the rights
+/// of the user the step is for: the same as by hand. Nothing happens yet.
+pub async fn plan(
+    db: &PgPool,
+    who: &Actor,
+    changes: &[crate::script::Change],
+) -> AppResult<Vec<Planned>> {
+    use crate::script::Change;
+    let mut out = Vec::new();
+    for c in changes {
+        match c {
+            Change::Relate {
+                kind: name,
+                from,
+                to,
+            } => {
+                let k = kind(db, who, name).await.map_err(|_| {
+                    AppError::BadRequest(format!("there is no relation kind `{name}` you may read"))
+                })?;
+                if k.in_trash {
+                    return Err(AppError::Conflict(format!(
+                        "“{}” is in the Trash: put it back into a folder to relate objects by it again",
+                        k.title
+                    )));
+                }
+                need_relate(db, who, *from).await?;
+                need_relate(db, who, *to).await?;
+                out.push(Planned::Relate {
+                    kind: k.name,
+                    title: k.title,
+                    from: *from,
+                    to: *to,
+                });
+            }
+            Change::Unrelate { relation } => {
+                let found: Option<(String, String, Uuid, Uuid)> = sqlx::query_as(
+                    "select r.kind, k.title, r.from_id, r.to_id from relations r \
+                     join relation_kinds k on k.name = r.kind where r.id = $1",
+                )
+                .bind(relation)
+                .fetch_optional(db)
+                .await?;
+                let Some((kind, title, from, to)) = found else {
+                    return Err(AppError::Conflict(
+                        "it removes a relation that is gone already".into(),
+                    ));
+                };
+                need_relate(db, who, from).await?;
+                need_relate(db, who, to).await?;
+                out.push(Planned::Unrelate {
+                    id: *relation,
+                    kind,
+                    title,
+                    from,
+                    to,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Names the objects of relations a step's history keeps: `from` and `to`
+/// become `{"id", "name"}`, the name none when the user may not read it.
+pub async fn name_ends(db: &PgPool, who: &Actor, records: &mut Value) -> AppResult<()> {
+    let Some(all) = records.as_array_mut() else {
+        return Ok(());
+    };
+    for r in all {
+        for end in ["from", "to"] {
+            let Some(id) = r[end].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+                continue;
+            };
+            let name: Option<String> = sqlx::query_scalar(concat!(
+                "select o.name from objects o where o.id = $1 and ",
+                can_obj!("o.acl_id", "read", "$2", "o")
+            ))
+            .bind(id)
+            .bind(who.p())
+            .fetch_optional(db)
+            .await?;
+            r[end] = json!({"id": id, "name": name});
+        }
+    }
+    Ok(())
+}
+
+/// Makes and removes the relations [`plan`] checked, in the step's
+/// transaction, in the order the script asked for them.
+pub async fn apply(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    who: &Actor,
+    by: &str,
+    planned: &[Planned],
+) -> AppResult<()> {
+    for p in planned {
+        match p {
+            Planned::Relate {
+                kind,
+                title,
+                from,
+                to,
+            } => {
+                let id: Option<Uuid> = sqlx::query_scalar(
+                    "insert into relations (kind, from_id, to_id, created_by, created_by_name) \
+                     values ($1, $2, $3, $4, $5) on conflict do nothing returning id",
+                )
+                .bind(kind)
+                .bind(from)
+                .bind(to)
+                .bind(who.user_id)
+                .bind(by)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if id.is_none() {
+                    return Err(AppError::Conflict(format!(
+                        "these two are related as “{title}” already"
+                    )));
+                }
+            }
+            Planned::Unrelate { id, .. } => {
+                let gone = sqlx::query("delete from relations where id = $1")
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await?
+                    .rows_affected();
+                if gone == 0 {
+                    return Err(AppError::Conflict(
+                        "it removes a relation that is gone already".into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One object found by [`search`].

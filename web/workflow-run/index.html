@@ -55,6 +55,8 @@ ul,ol{list-style:none;margin:0;padding:0}
 .hist li::before{content:"";position:absolute;left:-7px;top:5px;width:12px;height:12px;border-radius:50%;background:var(--mag)}
 .hist li.auto::before{background:var(--panel);border:2px solid var(--muted)}
 .hist dl{margin:4px 0 0;background:var(--sunk);border-radius:7px;padding:6px 10px;font-size:14px}
+.hist .relchg{list-style:none;margin:4px 0 0;padding:0;font-size:13.5px}
+.hist .relchg li{padding:0;border:0;margin:0}.hist .relchg li::before{content:none}
 .hist dt{color:var(--muted);font-size:12.5px}.hist dd{margin:0 0 4px;white-space:pre-wrap}
 .hist .link,.link{border:0;background:none;padding:0;color:var(--mag);cursor:pointer;font-weight:600;font-size:13.5px;text-align:left}
 dialog{border:0;border-radius:12px;background:var(--panel);color:var(--ink);padding:22px;width:min(600px,calc(100vw - 30px));max-height:88vh;overflow:auto}
@@ -180,7 +182,14 @@ function drawHist(){
   $('#hist').innerHTML=`<h2>History</h2><ol class="hist">${V.steps.slice().reverse().map(s=>{
     const a=s.action&&ac(s.action),many=a&&a.results.length>1;
     const what=s.step===0?'Started':`${esc(a?.title||s.action)}${many?` (${esc(a.results.find(r=>r.key===s.result)?.title||s.result)})`:''}`;
-    return`<li${s.automatic?' class="auto"':''}><b>${what}</b> ${s.to_state===s.from_state?`stays in ${esc(st(s.to_state))}`:`→ ${esc(st(s.to_state))}`}<small>${s.automatic?'Automatic, when opened by ':''}${esc(s.by_name)}, ${when(s.at)} · ${esc(s.version)}</small>${s.handed_to?`<small>Handed to ${esc(s.handed_to)}</small>`:''}${s.switched_policy?`<small>Access policy now ${s.policy?esc(s.policy):'one you may not read'}</small>`:''}${s.explained?.length?`<p class="why">${esc(s.explained.join(' '))}</p>`:''}${answers(s)}</li>`}).join('')}</ol>`;
+    return`<li${s.automatic?' class="auto"':''}><b>${what}</b> ${s.to_state===s.from_state?`stays in ${esc(st(s.to_state))}`:`→ ${esc(st(s.to_state))}`}<small>${s.automatic?'Automatic, when opened by ':''}${esc(s.by_name)}, ${when(s.at)} · ${esc(s.version)}</small>${s.handed_to?`<small>Handed to ${esc(s.handed_to)}</small>`:''}${s.switched_policy?`<small>Access policy now ${s.policy?esc(s.policy):'one you may not read'}</small>`:''}${s.explained?.length?`<p class="why">${esc(s.explained.join(' '))}</p>`:''}${relChanges(s)}${answers(s)}</li>`}).join('')}</ol>`;
+}
+// What the step's script related and unrelated; objects the user may not
+// read stay unnamed.
+function relChanges(s){
+  if(!s.relations?.length)return'';
+  const obj=o=>o?.name!=null?`<a href="/o/${encodeURIComponent(o.id)}">${esc(o.name)}</a>`:'an object you may not read';
+  return`<ul class="relchg">${s.relations.map(r=>`<li>${r.do==='relate'?'Related':'Unrelated'}: ${obj(r.from)} <i>${esc(r.title)}</i> ${obj(r.to)}</li>`).join('')}</ul>`;
 }
 
 /* ---------- dialogs ---------- */

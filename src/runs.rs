@@ -88,6 +88,9 @@ struct NewStep<'a> {
     handed_to: Option<&'a str>,
     /// What the script said with `explain` while choosing the result.
     explained: Vec<String>,
+    /// The relations the script made and removed, as the history keeps
+    /// them.
+    relations: Vec<Value>,
     /// The policy the state entered names, and the objects (of the run and
     /// its main form) not under it yet, which the step puts under it.
     policy: Option<(Uuid, Vec<Uuid>)>,
@@ -122,8 +125,9 @@ async fn advance(
         .await?;
     sqlx::query(
         "insert into workflow_steps (run_id, step, user_id, by_name, version, from_state, \
-         action, result, to_state, input, input_form, automatic, handed_to, policy_id, explained) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+         action, result, to_state, input, input_form, automatic, handed_to, policy_id, explained, \
+         relations) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(run.id)
     .bind(run.step + 1)
@@ -140,6 +144,7 @@ async fn advance(
     .bind(s.handed_to)
     .bind(s.policy.as_ref().map(|(p, _)| *p))
     .bind(&s.explained)
+    .bind(Value::Array(s.relations))
     .execute(&mut **tx)
     .await?;
     if let Some((policy, objects)) = &s.policy {
@@ -515,6 +520,7 @@ async fn script_view(db: &PgPool, who: &Actor, run: &Run) -> AppResult<Value> {
         "state": run.state,
         "step": run.step,
         "version": run.version.to_string(),
+        "form_id": run.main_form,
         "form": form,
         "history": history,
         "attachments": attachments,
@@ -532,6 +538,7 @@ async fn script_view(db: &PgPool, who: &Actor, run: &Run) -> AppResult<Value> {
 /// `None` when the action has no script.
 async fn call_script(
     db: &PgPool,
+    who: &Actor,
     run: &Run,
     a: &Action,
     f: Function,
@@ -546,7 +553,15 @@ async fn call_script(
         ))
     })?;
     let limits = script::limits(db).await?;
-    let called = script::call(s.source.clone(), f, view.clone(), input, limits).await?;
+    let called = script::call(
+        s.source.clone(),
+        f,
+        view.clone(),
+        input,
+        limits,
+        Some(lookup(db, who)),
+    )
+    .await?;
     Ok(Some(called.map_err(
         |e| match e.strip_prefix(script::SAYS) {
             Some(said) => format!("{}: {said}", a.title),
@@ -555,16 +570,29 @@ async fn call_script(
     )))
 }
 
+/// How a script's `related(…)` finds relations: in the database, with the
+/// rights of the user it runs for. The script waits for the answer on its
+/// own thread.
+fn lookup(db: &PgPool, who: &Actor) -> script::Lookup {
+    let (db, who) = (db.clone(), who.clone());
+    let rt = tokio::runtime::Handle::current();
+    Box::new(move |id, kind| {
+        rt.block_on(crate::relations::of_object(&db, &who, id, kind))
+            .map_err(|e| e.to_string())
+    })
+}
+
 /// Whether the script of an action offers it now, and what it explained:
 /// `Err` says why it cannot tell.
 async fn script_offers(
     db: &PgPool,
+    who: &Actor,
     run: &Run,
     a: &Action,
     view: &Value,
 ) -> AppResult<Result<(bool, Vec<String>), String>> {
     Ok(
-        match call_script(db, run, a, Function::Offered, view, None).await? {
+        match call_script(db, who, run, a, Function::Offered, view, None).await? {
             None => Ok((true, Vec::new())),
             Some(Ok(c)) => Ok((
                 c.returned.and_then(|v| v.as_bool()).unwrap_or(true),
@@ -729,10 +757,11 @@ pub async fn step(
         let mut result = a.first_result().to_string();
         let mut changes = Vec::new();
         let mut explained = Vec::new();
+        let mut planned = Vec::new();
         let schema = main_form_schema(db, run.main_form).await?;
         if a.script.is_some() {
             let view = script_view(db, who, &run).await?;
-            match script_offers(db, &run, a, &view).await? {
+            match script_offers(db, who, &run, a, &view).await? {
                 Ok((true, _)) => {}
                 Ok((false, why)) => {
                     let why = if why.is_empty() {
@@ -747,7 +776,7 @@ pub async fn step(
                 }
                 Err(e) => return Err(AppError::Conflict(e)),
             }
-            let called = call_script(db, &run, a, Function::Result, &view, input.clone())
+            let called = call_script(db, who, &run, a, Function::Result, &view, input.clone())
                 .await?
                 .unwrap_or_else(|| Err("it is missing".into()))
                 .map_err(AppError::Conflict)?;
@@ -762,6 +791,11 @@ pub async fn step(
             }
             changes = form_changes(a, schema.as_ref(), &view["form"], &called.form)?;
             explained = called.explained;
+            // The relations it makes and removes need the same rights as
+            // by hand; checked now, done with the step.
+            planned = crate::relations::plan(db, who, &called.changes)
+                .await
+                .map_err(|e| script_relation_error(&a.title, e))?;
             if !changes.is_empty() {
                 let r = rights_or_none(db, who, run.main_form).await?;
                 need(
@@ -845,12 +879,16 @@ pub async fn step(
                 Next::Group(_, name) => Some(name),
             },
             explained,
+            relations: planned.iter().map(|p| p.record()).collect(),
             policy,
         };
         if !advance(&mut tx, who, &by, &run, new).await? {
             tx.rollback().await?;
             continue;
         }
+        crate::relations::apply(&mut tx, who, &by, &planned)
+            .await
+            .map_err(|e| script_relation_error(&a.title, e))?;
         if !changes.is_empty() {
             apply_form_changes(&mut tx, run.main_form, schema.as_ref(), changes, &by).await?;
         }
@@ -869,6 +907,19 @@ pub async fn step(
     Err(AppError::Conflict(
         "many people are working on this run; try again".into(),
     ))
+}
+
+/// A relation a script could not make or remove, said as the script's
+/// failure: the step is refused.
+fn script_relation_error(action: &str, e: AppError) -> AppError {
+    let say = |m: &str| format!("the script of “{action}” cannot change a relation: {m}");
+    match e {
+        AppError::NotFound(m) | AppError::BadRequest(m) | AppError::Conflict(m) => {
+            AppError::Conflict(say(&m))
+        }
+        AppError::Forbidden(m) => AppError::Forbidden(say(&m)),
+        e => e,
+    }
 }
 
 async fn need_open_run(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<Run> {
@@ -977,6 +1028,10 @@ pub struct StepInfo {
     pub policy: Option<String>,
     /// What the script said with `explain` about the result.
     pub explained: Vec<String>,
+    /// The relations the script made and removed: as kept, with `from` and
+    /// `to` as `{"id", "name"}`, the name none when the user may not read
+    /// the object.
+    pub relations: Value,
 }
 
 #[derive(Debug, FromRow)]
@@ -1080,7 +1135,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
             if seen.is_none() {
                 seen = Some(script_view(db, who, &run).await?);
             }
-            match script_offers(db, &run, a, seen.as_ref().unwrap_or(&Value::Null)).await? {
+            match script_offers(db, who, &run, a, seen.as_ref().unwrap_or(&Value::Null)).await? {
                 Ok((true, said)) => why = said,
                 Ok((false, said)) => {
                     if !said.is_empty() {
@@ -1173,6 +1228,7 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
     let steps = sqlx::query_as(concat!(
         "select step, at, by_name, version, from_state, action, result, to_state, input, \
          input_form, automatic, handed_to, policy_id is not null as switched_policy, explained, \
+         relations, \
          (select o.name from objects o where o.id = policy_id and ",
         crate::can!("o.acl_id", "read", "$2"),
         ") as policy from workflow_steps where run_id = $1 order by step"
@@ -1181,6 +1237,10 @@ pub async fn view(db: &PgPool, who: &Actor, id: Uuid) -> AppResult<View> {
     .bind(who.p())
     .fetch_all(db)
     .await?;
+    let mut steps: Vec<StepInfo> = steps;
+    for s in &mut steps {
+        crate::relations::name_ends(db, who, &mut s.relations).await?;
+    }
     let readable = has(&rights_or_none(db, who, run.workflow).await?, READ);
     Ok(View {
         name,

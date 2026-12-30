@@ -3,7 +3,11 @@
 # This sample shows:
 #   - attachments: fake.attachment() puts filled forms, files or anything
 #     else on the run, as people attach them to a real one;
-#   - checking a text the script writes, in parts (to_contain) or whole.
+#   - checking a text the script writes, in parts (to_contain) or whole;
+#   - relations: what the step relates and unrelates (out.related and
+#     out.unrelated), what the invoice is related to already (related= of
+#     fake.run), and what a related object is related to in turn, which the
+#     script finds with related(…) (related= of fake.related).
 #
 # The rule: the invoice matches when it differs from the orders by at most
 # 2 %, and in any case by at most 5 EUR.
@@ -17,12 +21,13 @@ def order(name, amount):
     """A filled purchase request attached to the run."""
     return fake.attachment(name = name, kind = "form-data", data = {"amount": amount})
 
-def invoice(amount, attachments, user = frank):
+def invoice(amount, attachments, user = frank, related = []):
     return fake.run(
         state = "received",
         form = {"supplier": "Paper & Co", "number": "2027-0042", "amount": amount},
         history = [fake.step(by = "anna", to_state = "received")],
         attachments = attachments,
+        related = related,
         user = user,
     )
 
@@ -84,3 +89,48 @@ def test_several_orders_add_up():
     expect(out.key).to_be("matched")
     expect(out.form["match_note"]).to_contain("ordered 1099.50 EUR")
     expect(out.form["match_note"]).to_contain("printers, Purchase request: toner")
+
+# Relations: the invoice bills the orders it is matched against.
+
+def test_the_invoice_bills_the_order():
+    """Matching relates the invoice to the order: it "bills" it."""
+    run = invoice(1000, [printers])
+    out = match.result(run)
+    expect(out.related).to_be([{"kind": "bills", "from": run.form_id, "to": printers["id"]}])
+    expect(out.unrelated).to_be([])
+
+def test_billed_already():
+    """An order the invoice bills already, from an earlier match, is not related again."""
+    billed = fake.related("bills", name = printers["name"], id = printers["id"])
+    out = match.result(invoice(1000, [printers], related = [billed]))
+    expect(out.related).to_be([])
+
+def test_an_order_taken_off_is_not_billed_any_more():
+    """An order billed before but no longer attached is unrelated; one attached now is related."""
+    toner = order("Purchase request: toner", 1000)
+    billed = fake.related("bills", name = printers["name"], id = printers["id"])
+    run = invoice(1000, [toner], related = [billed])
+    out = match.result(run)
+    expect(out.unrelated).to_be([billed["relation_id"]])
+    expect(out.related).to_be([{"kind": "bills", "from": run.form_id, "to": toner["id"]}])
+
+def test_what_the_order_belongs_to():
+    """The invoice also belongs to what the order belongs to, found one step further with related(…)."""
+    contract = fake.related("belongs to", name = "Framework contract Paper & Co")
+
+    # The run's related= is what the invoice is related to; an item's own
+    # related= is what that object is related to, for related(…).
+    billed = fake.related("bills", name = printers["name"], id = printers["id"], related = [contract])
+    run = invoice(1000, [printers], related = [billed])
+    out = match.result(run)
+    expect(out.related).to_be([{"kind": "belongs-to", "from": run.form_id, "to": contract["id"]}])
+
+def test_belonging_already_is_left_alone():
+    """When the invoice belongs to that contract already, nothing is related; "belongs to" is never unrelated."""
+    contract = fake.related("belongs to", name = "Framework contract Paper & Co")
+    billed = fake.related("bills", name = printers["name"], id = printers["id"], related = [contract])
+    toner = order("Purchase request: toner", 1000)
+    run = invoice(1000, [toner], related = [billed, contract])
+    out = match.result(run)
+    expect(out.related).to_be([{"kind": "bills", "from": run.form_id, "to": toner["id"]}])
+    expect(out.unrelated).to_be([billed["relation_id"]])

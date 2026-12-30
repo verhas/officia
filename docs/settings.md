@@ -60,6 +60,7 @@ A wrong value is refused with 400 and says why, such as
 | `scripts.max_memory_mib` | system | 64 | Memory of one script call |
 | `scripts.max_seconds` | system | 3 | Time of one script call |
 | `scripts.max_depth` | system | 200 | How deep calls in a script may nest |
+| `scripts.max_lookups` | system | 50 | How often one script call may look up relations with `related(…)`; see [scripts](scripts.md#relations) |
 | `scripts.tests_before_publish` | system | warn | Publishing a workflow runs the [workflow tests](script-tests.md) that call its scripts: `off`, `warn` (publish, and name the tests that do not pass) or `require` (publish only when none fails or is broken) |
 | **Files and import** | | | |
 | `files.max_upload_mib` | system | 100 | Largest upload at once; the server never takes more than 1024 MiB. `GET /api/limits` reports it |

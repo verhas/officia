@@ -21,9 +21,11 @@ def _fake_step(action = None, by = None, to_state = None, from_state = None, res
 def _fake_attachment(name = "attachment", kind = "form-data", data = None, id = None):
     return {"id": id or _fake_id("attachment:" + name), "name": name, "type": kind, "data": data}
 
-def _fake_related(relation, name = "related", kind = None, outgoing = True, type = "form-data", data = None, id = None):
-    """One of run.related: what the run's form is to another object, as "belongs to"."""
+def _fake_related(relation, name = "related", kind = None, outgoing = True, type = "form-data", data = None, id = None, related = [], relation_id = None):
+    """One of run.related: what the run's form is to another object, as "belongs to". related: that object's own relations, for related(…)."""
     return {
+        "relation_id": relation_id or _fake_id("relation:" + relation + ":" + name),
+        "related": list(related),
         "kind": kind or relation.replace(" ", "-"),
         "relation": relation,
         "outgoing": outgoing,
@@ -33,7 +35,7 @@ def _fake_related(relation, name = "related", kind = None, outgoing = True, type
         "data": data,
     }
 
-def _fake_run(state = "start", form = None, history = [], attachments = [], related = [], user = None, config = None, name = "Test run", version = "1.0.0", step = None, id = None):
+def _fake_run(state = "start", form = None, history = [], attachments = [], related = [], user = None, config = None, name = "Test run", version = "1.0.0", step = None, id = None, form_id = None):
     steps = []
     for i, h in enumerate(history):
         h = dict(h)
@@ -48,6 +50,7 @@ def _fake_run(state = "start", form = None, history = [], attachments = [], rela
         state = state,
         step = len(steps) if step == None else step,
         version = version,
+        form_id = form_id or _fake_id("form:" + name),
         form = form,
         history = steps,
         attachments = list(attachments),

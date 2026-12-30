@@ -61,6 +61,7 @@ server, only what a short text needs.
 | `run.step` | The step number: 0 at the start, one more with every step |
 | `run.version` | The workflow version the run uses, such as `"1.0.0"` |
 | `run.form` | The main form's data as a dictionary, or `None` when the user may not read it |
+| `run.form_id` | The main form's id, for [`relate`](#relations) |
 | `run.history` | The steps so far, oldest first (see below) |
 | `run.attachments` | The attached objects the user may read (see below) |
 | `run.related` | The objects the run or its main form is related to, that the user may read (see below) |
@@ -93,9 +94,11 @@ run's main form (or of the run) to another object:
 | `kind`, `outgoing` | The relation kind's name, and whether the form is its first object |
 | `id`, `name`, `type` | The other object |
 | `data` | Its content, as for attachments |
+| `relation_id` | The relation's own id, for [`unrelate`](#relations) |
 
 A relation whose kind is in the Trash is still listed; one whose kind was
-deleted for good is gone, with the kind.
+deleted for good is gone, with the kind. `related(…)` gives the relations of
+any other object in the same form; see [Relations](#relations).
 
 ### `input`
 
@@ -192,18 +195,104 @@ def offered(run):
 
 Tests can check an explanation: see [script-tests.md](script-tests.md).
 
+## Relations
+
+A script reads the [relations](forest.md#relations) of the run and of any
+object it reaches, and makes and removes relations as part of a step. Three
+built-ins, besides `run.related`:
+
+| Built-in | What it does | Where |
+|---|---|---|
+| `related(x, kind = None)` | The relations of the object `x`, as `run.related` has them for the run | `offered` and `result` |
+| `relate(kind, from, to)` | Relates two objects when the step is taken: `from` is to `to` what the kind's title says | `result` |
+| `unrelate(r)` | Removes a relation when the step is taken | `result` |
+
+### Reading and following relations
+
+`run.related` holds the relations of the run and its main form. `related(x)`
+gives the relations of any object, in the same form, so a script follows a
+chain of relations one call at a time:
+
+```python
+# The invoice belongs to an order; what does the order belong to?
+for order in [r for r in run.related if r.kind == "bills"]:
+    for up in related(order, kind = "belongs-to"):
+        if up.outgoing:
+            explain("%s belongs to %s." % (order.name, up.name))
+```
+
+- `x` is an id, or anything with an `id`: an item of `run.related`, of
+  `related(…)` or of `run.attachments`, or `run` itself. `run.form_id` is the
+  main form.
+- `kind` keeps the relations of one kind, by its name (`"belongs-to"`),
+  both ways round; `outgoing` says which way. Without `kind`, all of them.
+- Only relations to objects the user may read are there, as everywhere. When
+  the user may not read `x`, or there is no such object, the list is empty:
+  a script cannot tell an object it may not read from one that does not
+  exist.
+- At most 500 relations come back, the oldest first.
+- Each call reads the database while the step waits, so a script may call it
+  at most 50 times per call of `offered` or `result` (the setting
+  `scripts.max_lookups`); one more fails the script. Following a long chain,
+  or every relation of every relation, is what the limit stops; see
+  [plans.md](plans.md#relation-queries) for queries along relations.
+
+### Making and removing relations
+
+```python
+def result(run, input):
+    attached = [o.id for o in run.attachments]
+    billed = [r.id for r in run.related if r.kind == "bills"]
+    for o in run.attachments:
+        if o.id not in billed:
+            relate("bills", run.form_id, o)     # the invoice bills the order
+    for r in run.related:
+        if r.kind == "bills" and r.id not in attached:
+            unrelate(r)                         # an order taken off
+    return "matched"
+```
+
+- `relate(kind, from, to)`: `kind` is the kind's name; `from` and `to` are
+  ids or anything with an `id`, as for `related`. The kind's title says what
+  `from` is to `to`: `relate("belongs-to", run.form_id, contract)` makes the
+  form *belong to* the contract. For the inverse, swap the two.
+- `unrelate(r)`: `r` is an item of `run.related` or of `related(…)`, or a
+  `relation_id`.
+- Nothing happens while the script runs. The script's calls are collected,
+  and done in order when the step is saved, in the step's transaction with
+  the result and the form's changes: all of it happens, or none.
+- They need what relating by hand needs, for the user who acts: read and
+  Relate on both objects, read on the kind, the kind not in the Trash,
+  the types the kind allows. Two objects related by a kind that is not
+  [parallel](forest.md#relations) cannot be related by it again, so check
+  `run.related` first; a relation that is gone already cannot be removed.
+  When any of them cannot be done, the step is refused and nothing changes:
+  *the script of “Match with the order” cannot change a relation: you may
+  not relate “Price list 2026.csv” to other objects: its access policy does
+  not give you Relate*. The workflow's policies must give Relate to those who
+  take the step.
+- `relate` and `unrelate` in `offered` do nothing: looking at a run changes
+  nothing.
+- At most 100 a step.
+- The run's history shows what the step related and unrelated, under the
+  step, naming the objects the reader may read.
+
+Tests check what a step relates in `out.related` and `out.unrelated`, and
+give made-up objects relations of their own for `related(…)`: see
+[script-tests.md](script-tests.md#relations).
+
 ## The language
 
 Starlark is Python without the parts that reach outside: no imports, no
-files, no network, no clock. What a script knows comes from `run` and
-`input`.
+files, no network, no clock. What a script knows comes from `run`,
+`input` and `related(…)`.
 
 - There: `def`, `if`/`elif`/`else`, `for` over lists, dictionaries and
   `range(...)`, list and dictionary comprehensions, `lambda`, f-strings,
   recursion, `%` formatting with `%s` and `%d`; `len`, `str`, `int`,
   `float`, `bool`, `abs`, `min`, `max`, `sorted`, `reversed`, `enumerate`,
   `zip`, `any`, `all`, `type`, `hasattr`, `getattr`, `fail`, `explain`,
-  `struct`; the usual
+  `related`, `relate`, `unrelate`, `struct`; the usual
   methods of texts, lists and dictionaries (`split`, `join`, `startswith`,
   `get`, `append`, `pop`, …).
 - Not there: `while` (loop over a `range` instead), `round`, `%.2f`
@@ -224,8 +313,8 @@ script that does not compile. Errors when it runs say the line.
 The editor is [CodeMirror 6](https://codemirror.net) with Python's
 highlighting, which fits Starlark. **Ctrl+Space** offers what fits where the
 cursor is: after `run.` the fields of the run, after `run.user.` those of the
-user, and after a name that loops over `run.history` or `run.attachments`
-those of a step or an attachment; elsewhere `run`, `input`, the built-ins and
+user, and after a name that loops over `run.history`, `run.attachments`,
+`run.related` or `related(…)` those of a step, an attachment or a relation; elsewhere `run`, `input`, the built-ins and
 the script's own names, and `def offered`/`def result` when they are missing.
 Hovering over a name explains it. The explanations are in
 [`web/common/script-api.json`](../web/common/script-api.json); keep them in
@@ -339,6 +428,28 @@ if contracts and run.form["amount"] > contracts[0].data.get("limit", 0):
 
 The same holds as for attachments: what the user may not read is not there.
 
+### Follow relations further
+
+```python
+def _contracts(run):
+    """The contracts of the projects the form belongs to."""
+    out = []
+    for p in [r for r in run.related if r.kind == "belongs-to" and r.outgoing]:
+        out += [c for c in related(p, kind = "belongs-to") if c.outgoing and c.type == "form-data"]
+    return out
+```
+
+Each `related` call is a lookup; a loop over a loop adds up quickly against
+the limit of 50.
+
+### Keep relations in step with the run
+
+A script that relates also keeps its relations up to date: relate what is
+missing, unrelate what no longer holds, and leave alone what people relate
+by hand. Give the script a kind of its own (*bills* in the supplier invoice)
+so it knows which relations are its to remove. See `_link` in
+[`invoice-match.star`](../samples/scripts/invoice-match.star).
+
 ### Count rounds and escalate
 
 ```python
@@ -428,7 +539,11 @@ Received ──Match with the order──┬─matched──▶ Waiting for appr
 - [`invoice-match.star`](../samples/scripts/invoice-match.star): offered to
   Finance once an order is attached; adds up the amounts of the attached
   filled forms and matches within 2 % (at least 5 EUR); writes the outcome
-  into the hidden field *Matching*.
+  into the hidden field *Matching*. It relates the invoice to the orders it
+  bills (the kind *bills*), unrelates orders taken off since an earlier
+  match, and follows each order's *belongs to* one step further: the
+  invoice belongs to the same contract or project. Finance has Relate on
+  *Supplier invoices* and *Purchases* for it.
 - [`invoice-clarified.star`](../samples/scripts/invoice-clarified.star):
   takes the reason from the step's form into the note; the third
   clarification escalates.
@@ -437,13 +552,15 @@ Received ──Match with the order──┬─matched──▶ Waiting for appr
   managers.
 
 Try it: as **frank**, open *Office Depot 2026-3317* in *Finance / Supplier
-invoices*; Sally's purchase request is attached, 349 EUR. Match it. Frank
-may not approve it now; **francis** may.
+invoices*; Sally's purchase request is attached, 349 EUR. Match it: the
+history shows *Related: … bills …*, and the invoice's Relations list the
+order. Frank may not approve it now; **francis** may.
 
 ### Tested
 
 `the_scripted_sample_workflows_work` in `src/tree.rs` goes through every
-branch of the three: the refusals, the four-eyes rules, the escalation.
+branch of the three: the refusals, the four-eyes rules, the escalation, and
+the relations matching makes, removes and is refused.
 
 Inside Officia, a **workflow test** tests a script without running a
 workflow: *Leave request: approve, tests* in *Company / Workflows*

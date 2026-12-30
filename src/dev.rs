@@ -380,6 +380,13 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
             "An offer, order or invoice under a contract or a project.",
         ),
         (
+            "bills",
+            "bills",
+            "billed by",
+            "An invoice and what it charges for, such as an order. The script of the \
+             supplier invoice's Match keeps these.",
+        ),
+        (
             "contains",
             "contains",
             "contained by",
@@ -501,6 +508,8 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         vec![
             ace(EVERYONE, &["read", "write"]),
             ace(approval, &["approve", "accept-ownership"]),
+            // Matching a supplier invoice relates it to the orders it bills.
+            ace(finance_g, &["relate"]),
             ace(OWNER_ROLE, OWN),
             ace(ADMINISTRATORS, ALL),
         ],
@@ -704,9 +713,17 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
     let invoices_acl = acl(
         "Supplier invoices",
         vec![
+            // Relate: matching relates the invoice to the orders it bills.
             ace(
                 finance_g,
-                &["read", "write", "approve", "accept-ownership", "hand-over"],
+                &[
+                    "read",
+                    "write",
+                    "approve",
+                    "accept-ownership",
+                    "hand-over",
+                    "relate",
+                ],
             ),
             // Write too: the approval script signs the invoice's main form.
             ace(

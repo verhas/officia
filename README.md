@@ -93,7 +93,7 @@ docker context use rancher-desktop
 | Inbox | Each user has an inbox of objects waiting for them. |
 | Hand-over | A user can hand an object to another user, or to a group where the first to take it gets it. It lands in their inbox. |
 | Trees | Objects are placed in trees of folders that users navigate; one object can appear in many places. |
-| Relations | Any two objects can be related, with kinds kept as items in folders under their own access policies, named from both sides (*contains* / *contained by*). Each object lists its relations and the references its content makes, and has a permanent link, `/o/<id>`, that survives moves, renames, export and import. [docs/forest.md](docs/forest.md#relations). |
+| Relations | Any two objects can be related, with kinds kept as items in folders under their own access policies, named from both sides (*contains* / *contained by*). Each object lists its relations and the references its content makes, and has a permanent link, `/o/<id>`, that survives moves, renames, export and import. Workflow scripts read and follow relations, and make and remove them as part of a step ([docs/scripts.md](docs/scripts.md#relations)). [docs/forest.md](docs/forest.md#relations). |
 | Workflows | States, actions and hand-overs, versioned; Starlark scripts decide what is offered and where a step leads, and `explain()` tells people why. How to write them, with sample workflows: [docs/scripts.md](docs/scripts.md). |
 | Workflow tests | Starlark tests of scripts with made-up runs, users and steps; their docstrings describe the rules. Run from the editor, or from the trees on a test, script, workflow or folder, with a red, green and yellow report; publishing can require them to pass. [docs/script-tests.md](docs/script-tests.md). |
 

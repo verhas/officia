@@ -923,6 +923,10 @@ create table workflow_steps (
     policy_id  uuid references objects (id) on delete set null,
     -- What the step's script said with explain(), in order.
     explained  text[] not null default '{}',
+    -- The relations the step's script made and removed, in order: each
+    -- {"do": "relate" | "unrelate", "kind", "title", "from", "to"}, and
+    -- "relation", the id of one removed. See src/relations.rs, Planned.
+    relations  jsonb not null default '[]',
     primary key (run_id, step),
     check ((step = 0) = (action is null))
 );

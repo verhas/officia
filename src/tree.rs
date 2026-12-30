@@ -4898,6 +4898,33 @@ mod tests {
         .await;
         step(&db, &frank, r, "match", None, None).await.unwrap();
         assert_eq!(state(r).await, "approval");
+        // Matching relates the invoice to the order it bills, and the step
+        // says so in the run's history.
+        let desk = id_of(
+            "select main_form from workflow_runs r join objects o on o.id = r.run_id where o.name = $1",
+            "Desk for Sally",
+        )
+        .await;
+        let office_depot = main(r).await;
+        let rels = |of: Uuid| {
+            let db = db.clone();
+            async move {
+                sqlx::query_as::<_, (String, Uuid)>(
+                    "select kind, to_id from relations where from_id = $1 order by created_at",
+                )
+                .bind(of)
+                .fetch_all(&db)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(rels(office_depot).await, [("bills".to_string(), desk)]);
+        let v = serde_json::to_value(view(&db, &frank, r).await.unwrap()).unwrap();
+        let did = &v["steps"].as_array().unwrap().last().unwrap()["relations"];
+        assert_eq!(did[0]["do"], "relate");
+        assert_eq!(did[0]["title"], "bills");
+        assert_eq!(did[0]["to"]["id"], desk.to_string());
+        assert!(did[0]["to"]["name"].is_string(), "{did}");
         let note = data(r).await["match_note"].as_str().unwrap().to_string();
         assert!(
             note.starts_with("Invoiced 349.00 EUR; ordered 349.00 EUR in Desk for Sally"),
@@ -4926,9 +4953,48 @@ mod tests {
         assert!(err(step(&db, &frank, r, "match", None, None).await).contains("not offered"));
         let order = id_of("select main_form from workflow_runs r join objects o on o.id = r.run_id where o.name = $1", "Desk for Sally").await;
         attach(&db, &frank, r, order).await.unwrap();
+        let big = main(r).await;
         for round in 1..=3 {
+            if round == 2 {
+                // Another order in place of the first; what it belongs to,
+                // the invoice belongs to as well. Frank may read the price
+                // list but not relate it: the step is refused, and changes
+                // nothing.
+                crate::runs::detach(&db, &frank, r, order).await.unwrap();
+                attach(&db, &frank, r, office_depot).await.unwrap();
+                let price_list = id_of(
+                    "select id from objects where name = $1",
+                    "Price list 2026.csv",
+                )
+                .await;
+                let sys = Actor::system();
+                let to_list = crate::relations::relate(
+                    &db,
+                    &sys,
+                    &crate::relations::NewRelation {
+                        kind: "belongs-to".into(),
+                        from_id: office_depot,
+                        to_id: price_list,
+                    },
+                )
+                .await
+                .unwrap();
+                let e = err(step(&db, &frank, r, "match", None, None).await);
+                assert!(
+                    e.contains("cannot change a relation") && e.contains("Relate"),
+                    "{e}"
+                );
+                assert_eq!(state(r).await, "received");
+                assert_eq!(rels(big).await, [("bills".to_string(), order)]);
+                crate::relations::unrelate(&db, &sys, to_list.id)
+                    .await
+                    .unwrap();
+            }
             step(&db, &frank, r, "match", None, None).await.unwrap();
             assert_eq!(state(r).await, "clarify");
+            // It bills what is attached now, and nothing twice.
+            let now = if round == 1 { order } else { office_depot };
+            assert_eq!(rels(big).await, [("bills".to_string(), now)]);
             // Sally is not in Finance.
             assert!(
                 step(&db, &sally, r, "clarified", reason.clone(), None)

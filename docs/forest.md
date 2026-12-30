@@ -452,6 +452,11 @@ parallel at any time; it stops being parallel only when no two objects are
 related by it more than once. That matters most once relations carry data
 of their own.
 
+Workflow scripts read relations (`run.related`, `related(x)`), and make and
+remove them in a step (`relate`, `unrelate`) with the rights of the user who
+acts: see [scripts.md](scripts.md#relations). Queries along several
+relations at once are drafted in [plans.md](plans.md#relation-queries).
+
 ### Relation kinds are objects
 
 A kind is an object of the built-in type **Relation kind**

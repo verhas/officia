@@ -5,6 +5,11 @@
 # "amount" counts. The invoice matches when the amounts agree within 2 %,
 # and at least within 5 EUR. The outcome is written into the hidden field
 # "match_note", which it shows.
+#
+# Matching also relates the invoice to what it bills (see _link): it "bills"
+# each attached order, and "belongs to" whatever those orders belong to,
+# such as a contract or a project. An order that was attached before and is
+# not any more is not billed any more.
 
 TOLERANCE = 0.02
 AT_LEAST = 5
@@ -20,6 +25,27 @@ def _orders(run):
         a for a in run.attachments
         if a.type == "form-data" and type(a.data) == "dict" and "amount" in a.data
     ]
+
+def _link(run, orders):
+    """Relates the invoice to the orders it bills, and to what they belong to."""
+    attached = [o.id for o in orders]
+    # What the invoice is related to now, from its side.
+    mine = [r for r in run.related if r.outgoing]
+    billed = [r.id for r in mine if r.kind == "bills"]
+    belongs = [r.id for r in mine if r.kind == "belongs-to"]
+    for o in orders:
+        if o.id not in billed:
+            relate("bills", run.form_id, o)
+        # One step further: what the order belongs to, the invoice does too.
+        for up in related(o, kind = "belongs-to"):
+            if up.outgoing and up.id not in belongs:
+                relate("belongs-to", run.form_id, up)
+                belongs.append(up.id)
+    # The script keeps "bills" in step with the attachments; "belongs to"
+    # may have been made by hand, so it stays.
+    for r in mine:
+        if r.kind == "bills" and r.id not in attached:
+            unrelate(r)
 
 def offered(run):
     # Nothing to match against before an order is attached; and matching is
@@ -44,4 +70,5 @@ def result(run, input):
         "It matches." if matches else "It differs by %s." % eur(difference),
     )
     form["match_note_visible"] = True
+    _link(run, _orders(run))
     return "matched" if matches else "mismatch"

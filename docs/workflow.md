@@ -224,9 +224,10 @@ reflexive or automatic step too.
 2. In one transaction: lock the run (`select … for update`); check that the
    action is offered in the run's **current** state, in the version the run
    uses, and that the user has its policy action on the run; run the result
-   script; check the policy switch of the next state, if it names a policy;
-   write the changes; move the run to the next state; raise the step number;
-   record the step; switch the policy; do the hand-over.
+   script; check the relations it makes and removes, and the policy switch
+   of the next state, if it names a policy; move the run to the next state;
+   raise the step number; record the step; make and remove the relations;
+   write the changes to the main form; switch the policy; do the hand-over.
 
 Two users pressing at once is not a special case: one transaction wins, and
 the other is checked against the state the first one left. If that state does
@@ -329,9 +330,11 @@ sees what that user may see. Its `run` has:
 | Attribute | What it is |
 |---|---|
 | `id`, `name`, `state`, `step`, `version` | The run |
+| `form_id` | The main form's id |
 | `form` | The main form as a dictionary; `None` when the user may not read it |
 | `history` | The steps, each with `step`, `at`, `by`, `from_state`, `action`, `result`, `to_state`, `input`, `automatic` |
 | `attachments` | Those the user may read: `id`, `name`, `type`, `data` (a filled form, or a text) |
+| `related` | The relations of the run and its main form to objects the user may read: `relation_id`, `kind`, `relation`, `outgoing`, and the other object's `id`, `name`, `type`, `data` |
 | `user` | `name` and `groups` (the groups and roles of the user) |
 
 `input` is what was filled in for the step, `None` without an action form.
@@ -349,8 +352,14 @@ sees what that user may see. Its `run` has:
   with `X_filled_by` is signed by the user. Setting `X_visible` shows or hides
   a field. If it fails, or returns a result the action does not have, the step
   fails and nothing changes.
+- **Relations.** `related(x, kind)` looks up the relations of any object
+  while either function runs, with the user's rights; `relate(kind, from,
+  to)` and `unrelate(r)` in `result` make and remove relations in the step's
+  transaction, needing Relate on both objects, as by hand. The step's record
+  keeps them (`workflow_steps.relations`), and the history shows them. See
+  [scripts.md](scripts.md#relations).
 - **Limits** of one call: 3 seconds, a million loop rounds and calls, 64 MiB of
-  Starlark memory and 200 nested calls. Each call runs on a thread of its own.
+  Starlark memory, 200 nested calls, and 50 relation lookups. Each call runs on a thread of its own.
   These stop mistakes, not an attacker: whoever may publish a workflow is
   trusted not to write a script that eats the server's memory.
 
@@ -374,6 +383,8 @@ How scripts and the other definitions come from and go to files is drafted in
 ## Later
 
 - Scripts that change attached objects, not only the main form.
+- Queries along relations, such as `query(x, "child-of+ | contains{1,3}")`:
+  see [plans.md](plans.md#relation-queries).
 - Shared script libraries through `load`.
 - Timers and escalation (steps performed by the system).
 - Picking an existing filled form as a run's main form.

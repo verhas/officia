@@ -256,6 +256,7 @@ fn test_globals(builder: &mut GlobalsBuilder) {
                 )
             })?
         };
+        let run = fake_relations(c, run);
         let heap = eval.heap();
         let (run_v, form) = script::run_value(heap, &run);
         let f = match (function, &s.offered, &s.result) {
@@ -279,6 +280,8 @@ fn test_globals(builder: &mut GlobalsBuilder) {
             args.push(heap.alloc(input));
         }
         c.take();
+        c.take_changes();
+        c.lookups.set(0);
         let out = match eval.eval_function(f, &args, &[]) {
             Ok(out) => out,
             Err(e) => {
@@ -294,6 +297,7 @@ fn test_globals(builder: &mut GlobalsBuilder) {
             }
         };
         let said = c.take();
+        let changes = c.take_changes();
         let got = script::returned(function, out)
             .map_err(|e| marked("script", format!("“{}”: {e}", s.name)))?;
         let why = said.join(" ");
@@ -302,10 +306,23 @@ fn test_globals(builder: &mut GlobalsBuilder) {
             Function::Offered => heap.alloc(got.as_bool().unwrap_or(true)),
             Function::Result => {
                 let form = script::form_json(form).map_err(|e| marked("script", e))?;
+                let (mut related, mut unrelated) = (Vec::new(), Vec::new());
+                for ch in changes {
+                    match ch {
+                        script::Change::Relate { kind, from, to } => {
+                            related.push(serde_json::json!({"kind": kind, "from": from, "to": to}))
+                        }
+                        script::Change::Unrelate { relation } => {
+                            unrelated.push(Value::String(relation.to_string()));
+                        }
+                    }
+                }
                 heap.alloc(AllocStruct([
                     ("key", heap.alloc(got)),
                     ("form", heap.alloc(form)),
                     ("why", heap.alloc(why)),
+                    ("related", heap.alloc(Value::Array(related))),
+                    ("unrelated", heap.alloc(Value::Array(unrelated))),
                 ]))
             }
         })
@@ -373,6 +390,40 @@ fn test_globals(builder: &mut GlobalsBuilder) {
 
 fn globals() -> Globals {
     script::globals_with(test_globals)
+}
+
+/// Takes what `related(…)` finds out of a made-up run: an item of
+/// `run.related` may list the made-up object's own relations as `related`,
+/// and so on down. The run and its form have `run.related`. The script sees
+/// the run without them, as a real run is.
+fn fake_relations(c: &Ctx, mut run: Value) -> Value {
+    fn walk(items: &mut Value, into: &mut HashMap<String, Vec<Value>>) -> Vec<Value> {
+        let mut out = Vec::new();
+        for item in items.as_array_mut().into_iter().flatten() {
+            if let Some(o) = item.as_object_mut()
+                && let Some(mut more) = o.remove("related")
+            {
+                let theirs = walk(&mut more, into);
+                if let Some(id) = o.get("id").and_then(Value::as_str) {
+                    into.entry(id.to_string()).or_default().extend(theirs);
+                }
+            }
+            out.push(item.clone());
+        }
+        out
+    }
+    let mut world = HashMap::new();
+    let mine = walk(&mut run["related"], &mut world);
+    for key in ["id", "form_id"] {
+        if let Some(id) = run[key].as_str() {
+            world
+                .entry(id.to_string())
+                .or_default()
+                .extend(mine.clone());
+        }
+    }
+    *c.fake_related.borrow_mut() = world;
+    run
 }
 
 // ---------- checking ----------
@@ -598,6 +649,7 @@ fn run_now(
             last: RefCell::new(Vec::new()),
             config,
         }),
+        max_lookups: l.lookups,
         ..Ctx::default()
     };
     let g = globals();

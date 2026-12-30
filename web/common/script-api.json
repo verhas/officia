@@ -14,10 +14,11 @@
     "state": {"type": "string", "doc": "The state the run is in now, before this step."},
     "step": {"type": "int", "doc": "How many steps were taken; 0 right after the start."},
     "version": {"type": "string", "doc": "The published version of the workflow the run follows, such as \"1.0.0\"."},
+    "form_id": {"type": "string", "doc": "The main form's id: what relate(kind, run.form_id, other) relates."},
     "form": {"type": "dict | None", "doc": "The main form's data. result() may change it (it needs write on the form; fields must exist in its schema). None when the user may not read it."},
     "history": {"type": "list", "doc": "The steps taken, oldest first. Each has step, at, by, from_state, action, result, to_state, input and automatic."},
     "attachments": {"type": "list", "doc": "The attached objects the user may read. Each has id, name, type and data."},
-    "related": {"type": "list", "doc": "The objects the run or its main form is related to, that the user may read. Each has kind, relation (what the form is to the other object, as \"belongs to\"), outgoing, id, name, type and data."},
+    "related": {"type": "list", "doc": "The objects the run or its main form is related to, that the user may read. Each has relation_id, kind, relation (what the form is to the other object, as \"belongs to\"), outgoing, id, name, type and data. related(x) gives the same for any object."},
     "user": {"type": "struct", "doc": "Who acts: user.id, user.name and user.groups."},
     "config": {"type": "dict", "doc": "Settings for scripts, by key, as administrators set them on the settings page, such as run.config[\"calendar.holidays\"]: a list of {\"date\": \"YYYY-MM-DD\", \"name\": …}."}
   },
@@ -43,9 +44,22 @@
     "type": {"type": "string", "doc": "Its type, such as \"form-data\"."},
     "data": {"type": "dict | string | None", "doc": "Its content: a filled form as a dictionary, or text."}
   },
+  "relation": {
+    "relation_id": {"type": "string", "doc": "The relation's own id: unrelate(r) removes it."},
+    "kind": {"type": "string", "doc": "The relation kind's name, such as \"belongs-to\"."},
+    "relation": {"type": "string", "doc": "What this side is to the other, as \"belongs to\" or \"has\"."},
+    "outgoing": {"type": "bool", "doc": "True when this side is the kind's first object, the one its title speaks of."},
+    "id": {"type": "string", "doc": "The other object's id."},
+    "name": {"type": "string", "doc": "The other object's name."},
+    "type": {"type": "string", "doc": "The other object's type, such as \"form-data\"."},
+    "data": {"type": "dict | string | None", "doc": "The other object's content: a filled form as a dictionary, or text."}
+  },
   "builtins": {
     "fail": "fail(msg): stops the script; the user sees msg, as \"<Action>: msg\".",
     "explain": "explain(why): says why, in words for the people using the workflow. In offered, they see it next to the action, or, when it is not offered, as the reason it is not; in result, it is kept with the step in the run's history. Call it as often as needed.",
+    "related": "related(x, kind = None): the relations of an object, as run.related has them for the run: x is an id or anything with an id, such as an item of run.related. kind keeps one kind. Only objects the user may read; an empty list when the user may not read x. At most scripts.max_lookups calls per script call.",
+    "relate": "relate(kind, from, to): relates two objects when the step is taken: from is to to what the kind's title says. from and to are ids or anything with an id, such as run.form_id or an item of run.related. Needs Relate on both; in offered it does nothing.",
+    "unrelate": "unrelate(r): removes a relation when the step is taken: an item of run.related or related(…), or its relation_id. Needs Relate on both objects; in offered it does nothing.",
     "len": "len(x): the number of items, or of characters of a string.",
     "str": "str(x): x as a string.",
     "int": "int(x): x as a whole number; int(\"12\") or int(12.7) == 12.",
@@ -105,13 +119,13 @@
   },
   "test": {
     "_": "What a workflow test has besides Starlark; see docs/script-tests.md.",
-    "builtins": {"script": "script(id or path): the script under test, by its id (Insert script… writes it; it stays when the script is moved or renamed) or its path: \"Tree/Folder/Name\", or relative to the test's folder (\"Name\", \"../Other/Name\"). Write it as plain text. Has .offered(run), .result(run, input = None) and .name.", "fake": "Made-up input, without the database: fake.user(name, groups = []), fake.run(state =, form =, history =, attachments =, related =, user =, config =), fake.step(action =, by =, to_state =, …), fake.attachment(name =, kind =, data =), fake.related(relation, name =, data =).", "expect": "expect(value).to_be(want): a check. Also not_to_be, to_be_true, to_be_false, to_be_none, to_contain, not_to_contain, to_be_at_least, to_be_at_most. When it fails, the test is red and the report says what was expected and what came.", "expect_fail": "expect_fail(lambda: s.result(run), contains = \"…\"): the script must refuse with fail(…), saying something that contains the text.", "explained": "explained(): what the script said with explain() in the last call, as one text.", "skip": "skip(why): stops this test; it shows yellow, with the reason.", "todo": "todo(what): behaviour described but not built yet; it shows yellow."},
+    "builtins": {"script": "script(id or path): the script under test, by its id (Insert script… writes it; it stays when the script is moved or renamed) or its path: \"Tree/Folder/Name\", or relative to the test's folder (\"Name\", \"../Other/Name\"). Write it as plain text. Has .offered(run), .result(run, input = None) and .name.", "fake": "Made-up input, without the database: fake.user(name, groups = []), fake.run(state =, form =, history =, attachments =, related =, user =, config =), fake.step(action =, by =, to_state =, …), fake.attachment(name =, kind =, data =), fake.related(relation, name =, data =, related =).", "expect": "expect(value).to_be(want): a check. Also not_to_be, to_be_true, to_be_false, to_be_none, to_contain, not_to_contain, to_be_at_least, to_be_at_most. When it fails, the test is red and the report says what was expected and what came.", "expect_fail": "expect_fail(lambda: s.result(run), contains = \"…\"): the script must refuse with fail(…), saying something that contains the text.", "explained": "explained(): what the script said with explain() in the last call, as one text.", "skip": "skip(why): stops this test; it shows yellow, with the reason.", "todo": "todo(what): behaviour described but not built yet; it shows yellow."},
     "fake": {
       "user": {"type": "function", "doc": "fake.user(name, groups = [], id = None): a user that exists only in the test. The id is made from the name: the same in every call."},
-      "run": {"type": "function", "doc": "fake.run(state = \"start\", form = None, history = [], attachments = [], related = [], user = None, config = None, name = \"Test run\"): the run a script gets. config has the settings' defaults; give only what differs."},
+      "run": {"type": "function", "doc": "fake.run(state = \"start\", form = None, history = [], attachments = [], related = [], user = None, config = None, name = \"Test run\"): the run a script gets. config has the settings' defaults; give only what differs. related is run.related; related(run.id) and related(run.form_id) find it too."},
       "step": {"type": "function", "doc": "fake.step(action = None, by = None, to_state = None, from_state = None, result = None, input = None, at = \"2026-01-01T09:00:00Z\"): one step of run.history. by is a fake user or a name."},
       "attachment": {"type": "function", "doc": "fake.attachment(name = \"attachment\", kind = \"form-data\", data = None): one of run.attachments."},
-      "related": {"type": "function", "doc": "fake.related(relation, name = \"related\", kind = None, outgoing = True, type = \"form-data\", data = None): one of run.related, what the run's form is to another object: fake.related(\"belongs to\", name = \"Contract 7\", data = {\"limit\": 1000})."}
+      "related": {"type": "function", "doc": "fake.related(relation, name = \"related\", kind = None, outgoing = True, type = \"form-data\", data = None, related = [], relation_id = None): one of run.related, what the run's form is to another object: fake.related(\"belongs to\", name = \"Contract 7\", data = {\"limit\": 1000}). related lists that object's own relations, which related(…) finds; relation_id is made up when not given."}
     },
     "expect": {
       "to_be": {"type": "function", "doc": "to_be(want): the value equals want."},
@@ -126,13 +140,15 @@
     },
     "script": {
       "offered": {"type": "function", "doc": "offered(run): calls the script's offered with a copy of run; True or False. Without offered, True."},
-      "result": {"type": "function", "doc": "result(run, input = None): calls the script's result with a copy of run; has .key (the result), .form (run.form as the script left it) and .why (what it explained)."},
+      "result": {"type": "function", "doc": "result(run, input = None): calls the script's result with a copy of run; has .key (the result), .form (run.form as the script left it), .why (what it explained), .related and .unrelated (the relations it makes and removes)."},
       "name": {"type": "text", "doc": "The script's name."}
     },
     "outcome": {
       "key": {"type": "text", "doc": "The key of the result the script chose."},
       "form": {"type": "dict", "doc": "run.form as the script left it."},
-      "why": {"type": "text", "doc": "What the script said with explain(), as one text."}
+      "why": {"type": "text", "doc": "What the script said with explain(), as one text."},
+      "related": {"type": "list", "doc": "What the step relates, in order: {\"kind\": …, \"from\": id, \"to\": id} each."},
+      "unrelated": {"type": "list", "doc": "The relation_id of each relation the step removes, in order."}
     }
   }
 }
