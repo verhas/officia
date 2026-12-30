@@ -159,13 +159,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/objects/{id}/related", get(related))
         .route("/api/relations", post(relate))
         .route("/api/relations/{id}", axum::routing::delete(unrelate))
-        .route(
-            "/api/relation-kinds",
-            get(relation_kinds).post(create_relation_kind),
-        )
+        .route("/api/relation-kinds", get(relation_kinds))
         .route(
             "/api/relation-kinds/{name}",
-            axum::routing::put(update_relation_kind).delete(delete_relation_kind),
+            get(relation_kind).delete(delete_relation_kind),
         )
         .route("/api/search", get(search))
         .route("/api/me", get(me))
@@ -579,37 +576,47 @@ async fn unrelate(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn relation_kinds(State(s): State<AppState>, _who: Actor) -> AppResult<impl IntoResponse> {
-    Ok(Json(relations::kinds(&s.db).await?))
+#[derive(Deserialize)]
+struct KindsQuery {
+    /// Also where each kind is.
+    #[serde(default)]
+    paths: bool,
 }
 
-async fn create_relation_kind(
+/// The relation kinds the user may read. Kinds are objects of type
+/// `relation-kind`: they are made and changed like other objects.
+async fn relation_kinds(
     State(s): State<AppState>,
     who: Actor,
-    Json(b): Json<relations::KindIn>,
+    Query(q): Query<KindsQuery>,
 ) -> AppResult<impl IntoResponse> {
-    Ok((
-        StatusCode::CREATED,
-        Json(relations::create_kind(&s.db, &who, &b).await?),
-    ))
+    Ok(Json(relations::kinds(&s.db, &who, q.paths).await?))
 }
 
-async fn update_relation_kind(
+async fn relation_kind(
     State(s): State<AppState>,
     who: Actor,
     Path(name): Path<String>,
-    Json(b): Json<relations::KindIn>,
 ) -> AppResult<impl IntoResponse> {
-    Ok(Json(relations::update_kind(&s.db, &who, &name, &b).await?))
+    Ok(Json(relations::kind(&s.db, &who, &name).await?))
+}
+
+#[derive(Deserialize)]
+struct DeleteKindQuery {
+    /// Delete the kind also when objects are related by it, and those
+    /// relations with it.
+    #[serde(default)]
+    with_relations: bool,
 }
 
 async fn delete_relation_kind(
     State(s): State<AppState>,
     who: Actor,
     Path(name): Path<String>,
+    Query(q): Query<DeleteKindQuery>,
 ) -> AppResult<impl IntoResponse> {
-    relations::delete_kind(&s.db, &who, &name).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let n = relations::delete_kind(&s.db, &who, &name, q.with_relations).await?;
+    Ok(Json(serde_json::json!({ "relations_deleted": n })))
 }
 
 #[derive(Deserialize)]

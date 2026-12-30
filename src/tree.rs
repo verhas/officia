@@ -808,6 +808,15 @@ pub async fn duplicate(db: &PgPool, who: &Actor, leaf_id: Uuid) -> AppResult<Lea
             "access policies, groups and roles cannot be duplicated".into(),
         ));
     }
+    let ty: String = sqlx::query_scalar("select type from objects where id = $1")
+        .bind(l.object_id)
+        .fetch_one(db)
+        .await?;
+    if ty == crate::relations::KIND_TYPE {
+        return Err(AppError::BadRequest(
+            "a relation kind cannot be duplicated: its name is its own; make a new one".into(),
+        ));
+    }
     if crate::runs::is_run(db, l.object_id).await? {
         return Err(AppError::BadRequest(
             "a workflow run cannot be duplicated; start a new one".into(),
@@ -895,7 +904,8 @@ fn kinds_for(ty: &str) -> &'static [&'static str] {
         | "form-data"
         | "workflow-definition"
         | "workflow-action-form"
-        | "workflow-instance" => &["form"],
+        | "workflow-instance"
+        | "relation-kind" => &["form"],
         "acl" => &["acl"],
         "group" | "role" => &["principal"],
         _ => &["text", "file", "blob", "form"],
@@ -921,6 +931,11 @@ pub async fn set_type(db: &PgPool, who: &Actor, id: Uuid, ty: &str) -> AppResult
     if matches!(kind.as_str(), "acl" | "principal") {
         return Err(AppError::BadRequest(
             "access policies, groups and roles cannot change their type".into(),
+        ));
+    }
+    if old == crate::relations::KIND_TYPE || ty == crate::relations::KIND_TYPE {
+        return Err(AppError::BadRequest(
+            "relation kinds are made as such and stay so; make a new relation kind instead".into(),
         ));
     }
     refuse_bare_run(ty)?;
@@ -1874,12 +1889,13 @@ mod tests {
                 "Forms",
                 "Production",
                 "Purchases",
+                "Relation kinds",
                 "Requests",
                 "Sales",
                 "Workflows"
             ]
         );
-        assert_eq!(l.node.child_count, 7);
+        assert_eq!(l.node.child_count, 8);
         let l = listing(&db, &mia, company, false).await.unwrap();
         assert_eq!(
             names(&l.nodes, |n| &n.name),
@@ -1889,6 +1905,7 @@ mod tests {
                 "Forms",
                 "Production",
                 "Purchases",
+                "Relation kinds",
                 "Requests",
                 "Sales",
                 "Workflows"
@@ -3118,20 +3135,71 @@ mod tests {
             to_types: Some(to),
             parallel: None,
         };
+        // A kind is an object: making one needs write on the folder, and
+        // using one needs read on it.
         assert!(matches!(
-            relations::create_kind(&db, &sally, &kin("has", "has", "belongs to", vec![])).await,
-            Err(AppError::Forbidden(_))
+            relations::create_kind(&db, &sally, root, &kin("has", "has", "belongs to", vec![]))
+                .await,
+            Err(AppError::Forbidden(_) | AppError::NotFound(_))
         ));
-        relations::create_kind(&db, &admin, &kin("has", "has", "belongs to", vec![]))
-            .await
-            .unwrap();
-        relations::create_kind(
+        let has =
+            relations::create_kind(&db, &admin, root, &kin("has", "has", "belongs to", vec![]))
+                .await
+                .unwrap();
+        assert_eq!(has.name, "has / belongs to");
+        let filled = relations::create_kind(
             &db,
             &admin,
+            root,
             &kin("filled", "filled by", "fills", vec!["form-data".into()]),
         )
         .await
         .unwrap();
+        let kinds_policy = policy(
+            "Kinds",
+            vec![
+                (access::EVERYONE, &["read"]),
+                (access::ADMINISTRATORS, &["read", "write", "delete"]),
+            ],
+        )
+        .await;
+        for leaf in [&has, &filled] {
+            access::set_acl(
+                &db,
+                &sys(),
+                Target::Object,
+                leaf.object_id,
+                kinds_policy,
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        // The database checks the definition.
+        for (bad, why) in [
+            (kin("has", "has", "x", vec![]), "already"),
+            (kin("Bad name", "x", "y", vec![]), "lower-case"),
+            (kin("nt", "", "y", vec![]), "title"),
+            (kin("nt", "x", "y", vec!["no-such".into()]), "no-such"),
+        ] {
+            let e = relations::create_kind(&db, &admin, root, &bad).await;
+            assert!(
+                matches!(&e, Err(AppError::BadRequest(m) | AppError::Conflict(m)) if m.contains(why)),
+                "{why}: {e:?}"
+            );
+        }
+        assert!(matches!(
+            set_content(&db, &sys(), has.object_id, kin("own", "has", "belongs to", vec![]).to_json()).await,
+            Err(AppError::BadRequest(m)) if m.contains("keeps its name")
+        ));
+        assert!(matches!(
+            set_type(&db, &sys(), has.object_id, "form-data").await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            duplicate(&db, &sys(), has.id).await,
+            Err(AppError::BadRequest(_))
+        ));
 
         // Relate is needed on both sides, whatever the direction.
         let new = |kind: &str, from: Uuid, to: Uuid| NewRelation {
@@ -3211,18 +3279,37 @@ mod tests {
             .unwrap();
         assert_eq!(kept, 1);
 
-        // A kind in use stays.
+        // Deleting a kind in use is refused unless its relations go too.
         assert!(matches!(
-            relations::delete_kind(&db, &admin, "has").await,
-            Err(AppError::Conflict(_))
+            relations::delete_kind(&db, &sally, "has", true).await,
+            Err(AppError::Forbidden(_))
         ));
-        relations::delete_kind(&db, &admin, "filled").await.unwrap();
+        assert!(matches!(
+            relations::delete_kind(&db, &admin, "has", false).await,
+            Err(AppError::Conflict(m)) if m.contains("deletes those relations too")
+        ));
+        assert_eq!(
+            relations::delete_kind(&db, &admin, "filled", false)
+                .await
+                .unwrap(),
+            0
+        );
 
         // A kind with the same name both ways relates two objects once,
         // either way round.
-        relations::create_kind(&db, &admin, &kin("see", "see also", "see also", vec![]))
-            .await
-            .unwrap();
+        let see = relations::create_kind(
+            &db,
+            &admin,
+            root,
+            &kin("see", "see also", "see also", vec![]),
+        )
+        .await
+        .unwrap()
+        .object_id;
+        let update = |k: KindIn| {
+            let (db, admin) = (db.clone(), admin.clone());
+            async move { set_content(&db, &admin, see, k.to_json()).await }
+        };
         relations::relate(&db, &admin, &new("see", contract, invoice))
             .await
             .unwrap();
@@ -3232,15 +3319,10 @@ mod tests {
         ));
         // A parallel kind relates them as often as asked; it cannot stop
         // being parallel while two are related twice.
-        relations::update_kind(
-            &db,
-            &admin,
-            "see",
-            &KindIn {
-                parallel: Some(true),
-                ..kin("see", "see also", "see also", vec![])
-            },
-        )
+        update(KindIn {
+            parallel: Some(true),
+            ..kin("see", "see also", "see also", vec![])
+        })
         .await
         .unwrap();
         relations::relate(&db, &admin, &new("see", invoice, contract))
@@ -3249,18 +3331,18 @@ mod tests {
         let twice = relations::relate(&db, &admin, &new("see", contract, invoice))
             .await
             .unwrap();
-        let once = KindIn {
+        let once = || KindIn {
             parallel: Some(false),
             ..kin("see", "see also", "see also", vec![])
         };
         assert!(matches!(
-            relations::update_kind(&db, &admin, "see", &once).await,
+            update(once()).await,
             Err(AppError::Conflict(m)) if m.contains("more than once")
         ));
         relations::unrelate(&db, &admin, twice.id).await.unwrap();
         // Still both ways round.
         assert!(matches!(
-            relations::update_kind(&db, &admin, "see", &once).await,
+            update(once()).await,
             Err(AppError::Conflict(m)) if m.contains("both ways round")
         ));
         let other_way = relations::related(&db, &admin, invoice)
@@ -3273,14 +3355,94 @@ mod tests {
         relations::unrelate(&db, &admin, other_way.id)
             .await
             .unwrap();
-        let k = relations::update_kind(&db, &admin, "see", &once)
-            .await
-            .unwrap();
-        assert!(!k.parallel);
+        update(once()).await.unwrap();
+        assert!(!relations::kind(&db, &admin, "see").await.unwrap().parallel);
         assert!(matches!(
             relations::relate(&db, &admin, &new("see", contract, invoice)).await,
             Err(AppError::Conflict(_))
         ));
+
+        // A kind in the Trash relates nothing new; its relations stay, and
+        // it works again once it is put back.
+        let see_leaf: Uuid = sqlx::query_scalar("select id from leaves where object_id = $1")
+            .bind(see)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        delete_leaf(&db, &admin, see_leaf).await.unwrap();
+        assert!(relations::kind(&db, &admin, "see").await.unwrap().in_trash);
+        assert!(matches!(
+            relations::relate(&db, &admin, &new("see", report, invoice)).await,
+            Err(AppError::Conflict(m)) if m.contains("Trash")
+        ));
+        assert_eq!(
+            relations::kind(&db, &admin, "see").await.unwrap().relations,
+            1
+        );
+        crate::trash::put_back(&db, &admin, see, root)
+            .await
+            .unwrap();
+        relations::relate(&db, &admin, &new("see", report, invoice))
+            .await
+            .unwrap();
+
+        // Deleting it for good deletes its relations, which the history
+        // keeps.
+        assert_eq!(
+            relations::delete_kind(&db, &admin, "see", true)
+                .await
+                .unwrap(),
+            2
+        );
+        let left: (i64, i64) = sqlx::query_as(
+            "select (select count(*) from relations where kind = 'see'), \
+                    (select count(*) from relations_history where kind = 'see')",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(left.0, 0);
+        assert!(left.1 >= 2);
+        assert!(matches!(
+            relations::kind(&db, &admin, "see").await,
+            Err(AppError::NotFound(_))
+        ));
+        // A removed type leaves the kinds that named it, objects and all.
+        sqlx::query("insert into object_types (name, title) values ('deal', 'Deal')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let deal = relations::create_kind(
+            &db,
+            &admin,
+            root,
+            &kin(
+                "closes",
+                "closes",
+                "closed by",
+                vec!["deal".into(), "note".into()],
+            ),
+        )
+        .await
+        .unwrap();
+        sqlx::query("delete from object_types where name = 'deal'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            relations::kind(&db, &admin, "closes")
+                .await
+                .unwrap()
+                .to_types,
+            ["note"]
+        );
+        let data: serde_json::Value =
+            sqlx::query_scalar("select form_data from objects where id = $1")
+                .bind(deal.object_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(data["to_types"], serde_json::json!(["note"]));
     }
 
     #[sqlx::test]
@@ -3391,9 +3553,14 @@ mod tests {
                 .fetch_one(&db)
                 .await
                 .unwrap();
+        let kinds: Uuid = sqlx::query_scalar("select id from nodes where name = 'Relation kinds'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
         relations::create_kind(
             &db,
             &admin,
+            kinds,
             &relations::KindIn {
                 name: Some("explained-by".into()),
                 title: Some("explained by".into()),

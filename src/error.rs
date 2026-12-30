@@ -49,8 +49,8 @@ impl From<sqlx::Error> for AppError {
                 // Raised by the nodes_check_move trigger.
                 Some("OF001" | "OF002" | "OF003") => return AppError::Conflict(msg),
                 // Raised by memberships_check and acl_id_check.
-                // And by relations_check (OF011).
-                Some("OF004" | "OF005" | "OF007" | "OF008" | "OF011") => {
+                // And by relations_check (OF011) and relation_kind_sync (OF013).
+                Some("OF004" | "OF005" | "OF007" | "OF008" | "OF011" | "OF013") => {
                     return AppError::BadRequest(msg);
                 }
                 // Raised by actions_guard.

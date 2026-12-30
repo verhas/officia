@@ -4,7 +4,7 @@
 -- From the first release on, each change between two releases is a migration
 -- of its own after this one.
 --
--- The triggers raise errors with codes OF001..OF012, which src/error.rs
+-- The triggers raise errors with codes OF001..OF013, which src/error.rs
 -- turns into HTTP answers. gen_random_uuid() is built into PostgreSQL 13 and later.
 
 
@@ -189,13 +189,15 @@ create trigger object_types_guard before update or delete on object_types
     for each row execute function object_types_guard();
 
 -- A removed type leaves the folders that offered it, and the relation kinds
--- that named it.
+-- that named it: their objects, which relation_kind_sync passes on.
 create function object_types_leave_folders() returns trigger language plpgsql as $$
 begin
     update nodes set types = array_remove(types, old.name) where old.name = any (types);
-    update relation_kinds set from_types = array_remove(from_types, old.name),
-                              to_types = array_remove(to_types, old.name)
-        where old.name = any (from_types) or old.name = any (to_types);
+    update objects set form_data = form_data || jsonb_build_object(
+            'from_types', coalesce(form_data -> 'from_types', '[]') - old.name,
+            'to_types', coalesce(form_data -> 'to_types', '[]') - old.name)
+        where type = 'relation-kind'
+          and (form_data -> 'from_types' ? old.name or form_data -> 'to_types' ? old.name);
     return null;
 end $$;
 create trigger object_types_leave_folders after delete on object_types
@@ -616,8 +618,15 @@ create index activity_log_actor on activity_log (actor_id, at desc);
 -- invoice. A symmetric kind has the same name twice. It may limit the types
 -- on each side; an empty list takes any type. A kind is `parallel` if two
 -- objects may be related by it more than once; otherwise once at most, and a
--- symmetric kind not the other way round either. Administrators manage the
--- kinds, with the right that manages types and actions.
+-- symmetric kind not the other way round either.
+--
+-- A kind is an object of type `relation-kind`, placed in trees and under an
+-- access policy like any other. Its form data defines it:
+--   {"name": "belongs-to", "title": "belongs to", "inverse_title": "has",
+--    "description": "", "from_types": [], "to_types": [], "parallel": false}
+-- and relation_kind_sync keeps this table in step, so that relations point
+-- at a kind by name and the database checks them. Deleting the object
+-- deletes the kind and its relations; the relations go to their history.
 create table relation_kinds (
     name          text primary key check (name ~ '^[a-z][a-z0-9_-]*$' and length(name) <= 63),
     title         text not null check (btrim(title) <> '' and length(title) <= 255),
@@ -626,15 +635,105 @@ create table relation_kinds (
     from_types    text[] not null default '{}',
     to_types      text[] not null default '{}',
     parallel      boolean not null default false,
+    object_id     uuid not null unique references objects (id) on delete cascade,
     created_at    timestamptz not null default now()
 );
 
+create function relation_kind_sync() returns trigger language plpgsql as $$
+declare
+    d jsonb := new.form_data;
+    k relation_kinds;
+    n text;
+    t text;
+    inv text;
+    ft text[];
+    tt text[];
+    par boolean;
+    bad text;
+    twice bigint;
+begin
+    if new.type <> 'relation-kind' then
+        raise exception 'a relation kind keeps its type' using errcode = 'OF013';
+    end if;
+    if jsonb_typeof(d) is distinct from 'object' then
+        raise exception 'a relation kind is a JSON object with its name, title and inverse_title'
+            using errcode = 'OF013';
+    end if;
+    n := btrim(coalesce(d ->> 'name', ''));
+    if n !~ '^[a-z][a-z0-9_-]*$' or length(n) > 63 then
+        raise exception 'the name of a relation kind is lower-case letters, digits, _ and -, starting with a letter: not “%”', n
+            using errcode = 'OF013';
+    end if;
+    t := btrim(coalesce(d ->> 'title', ''));
+    inv := coalesce(nullif(btrim(coalesce(d ->> 'inverse_title', '')), ''), t);
+    if t = '' or length(t) > 255 or length(inv) > 255 then
+        raise exception 'a relation kind needs a title, and the titles are at most 255 characters'
+            using errcode = 'OF013';
+    end if;
+    if jsonb_typeof(d -> 'from_types') not in ('array', 'null')
+        or jsonb_typeof(d -> 'to_types') not in ('array', 'null') then
+        raise exception 'from_types and to_types are lists of type names' using errcode = 'OF013';
+    end if;
+    if jsonb_typeof(d -> 'parallel') not in ('boolean', 'null') then
+        raise exception 'parallel is true or false' using errcode = 'OF013';
+    end if;
+    ft := array(select x from jsonb_array_elements_text(coalesce(d -> 'from_types', '[]')) with ordinality e (x, i)
+                where btrim(x) <> '' group by x order by min(i));
+    tt := array(select x from jsonb_array_elements_text(coalesce(d -> 'to_types', '[]')) with ordinality e (x, i)
+                where btrim(x) <> '' group by x order by min(i));
+    select x into bad from unnest(ft || tt) x
+        where not exists (select 1 from object_types o where o.name = x) limit 1;
+    if bad is not null then
+        raise exception 'there is no type “%”', bad using errcode = 'OF013';
+    end if;
+    par := coalesce((d ->> 'parallel')::boolean, false);
+
+    select * into k from relation_kinds where object_id = new.id;
+    if not found then
+        if exists (select 1 from relation_kinds where name = n) then
+            raise exception 'there is already a relation kind named “%”', n using errcode = 'OF012';
+        end if;
+        insert into relation_kinds (name, title, inverse_title, description, from_types, to_types, parallel, object_id)
+            values (n, t, inv, btrim(coalesce(d ->> 'description', '')), ft, tt, par, new.id);
+        return null;
+    end if;
+    if k.name <> n then
+        raise exception 'a relation kind keeps its name, “%”', k.name using errcode = 'OF013';
+    end if;
+    -- Once, or once either way round, only if no two are related more often.
+    if not par and (k.parallel or (t = inv and k.title <> k.inverse_title)) then
+        select count(*) into twice from (
+            select 1 from relations where kind = n
+            group by case when t = inv then least(from_id, to_id) else from_id end,
+                     case when t = inv then greatest(from_id, to_id) else to_id end
+            having count(*) > 1) x;
+        if twice > 0 then
+            raise exception '% of objects % related as “%” more than once%; remove the extra relations first',
+                case when twice = 1 then '1 pair' else twice || ' pairs' end,
+                case when twice = 1 then 'is' else 'are' end, t,
+                case when t = inv then ', counting both ways round' else '' end
+                using errcode = 'OF012';
+        end if;
+    end if;
+    update relation_kinds set title = t, inverse_title = inv,
+            description = btrim(coalesce(d ->> 'description', '')),
+            from_types = ft, to_types = tt, parallel = par
+        where object_id = new.id;
+    return null;
+end $$;
+create trigger objects_relation_kind_insert after insert on objects
+    for each row when (new.type = 'relation-kind')
+    execute function relation_kind_sync();
+create trigger objects_relation_kind_update after update of form_data, type on objects
+    for each row when (new.type = 'relation-kind' or old.type = 'relation-kind')
+    execute function relation_kind_sync();
+
 -- One relation: `from_id` is to `to_id` what the kind's title says, and
 -- `to_id` to `from_id` what its inverse title says. Making or removing one
--- needs read and relate on both objects. A kind in use cannot be removed.
+-- needs read and relate on both objects. Removing the kind removes them.
 create table relations (
     id              uuid primary key default gen_random_uuid(),
-    kind            text not null references relation_kinds (name) on update restrict on delete restrict,
+    kind            text not null references relation_kinds (name) on update restrict on delete cascade,
     from_id         uuid not null references objects (id) on delete cascade,
     to_id           uuid not null references objects (id) on delete cascade,
     created_by      uuid references users (id) on delete set null,
@@ -691,8 +790,8 @@ end $$;
 create trigger relations_check before insert or update on relations
     for each row execute function relations_check();
 
--- A kind made parallel, or no longer, passes it on to its relations; the
--- unique index refuses the change while two objects are related twice.
+-- A kind made parallel, or no longer, passes it on to its relations;
+-- relation_kind_sync has made sure no two are related twice.
 create function relation_kinds_parallel() returns trigger language plpgsql as $$
 begin
     update relations set parallel = new.parallel where kind = new.name;
@@ -988,7 +1087,8 @@ insert into object_types (name, title, description, builtin) values
     ('workflow-instance', 'Workflow run', 'One run of a workflow.', true),
     ('acl', 'Access policy', 'Says who may do what with the things it controls.', true),
     ('group', 'Group', 'Users, groups and roles: who people are.', true),
-    ('role', 'Role', 'Users, groups and roles: what people do.', true);
+    ('role', 'Role', 'Users, groups and roles: what people do.', true),
+    ('relation-kind', 'Relation kind', 'How one object can be related to another, named from both sides.', true);
 
 insert into object_type_actions (type_name, action_name) values
     ('workflow-definition', 'publish');
@@ -1027,7 +1127,10 @@ insert into object_type_openers (type_name, position, title, mode, handler) valu
     ('acl', 1, 'View policy', 'read', 'acl-editor'),
     ('group', 0, 'Edit members', 'write', 'group-editor'),
     ('group', 1, 'View members', 'read', 'group-editor'),
-    ('role', 0, 'View role', 'read', 'group-editor');
+    ('role', 0, 'View role', 'read', 'group-editor'),
+    ('relation-kind', 0, 'Edit', 'write', 'relation-kind-editor'),
+    ('relation-kind', 1, 'View', 'read', 'relation-kind-editor'),
+    ('relation-kind', 2, 'View data', 'read', 'data-view');
 
 -- The system policy, "Administrators only", controls itself and, at first,
 -- everything else.

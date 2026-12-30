@@ -250,7 +250,7 @@ type and are never listed; the trigger `object_type_actions_check` refuses them
 (`OF007`).
 
 - **Built-in types** (note, file, form-definition, form-data,
-  workflow-definition, workflow-instance, acl, group, role) cannot be renamed
+  workflow-definition, workflow-instance, acl, group, role, relation-kind) cannot be renamed
   or removed (`object_types_guard`, `OF006`). Their action lists can change.
 - **Custom types** are added by users. A type some object has cannot be
   removed. Removing an action takes it off every type (`on delete cascade`).
@@ -280,6 +280,7 @@ the right the user needs on the object. `handler` names browser code:
 | `data-view` | the data as labelled, nested values, with the raw JSON folded away | any |
 | `file-open`, `download` | the content in a tab, or as a download | file, blob |
 | `acl-editor`, `group-editor` | the policy or member editor; read mode is view only | acl, principal |
+| `relation-kind-editor` | the editor of a relation kind; without write, view only | form |
 
 The first action the user may perform and whose handler fits the object is the
 default: double click runs it. The others are buttons in the details panel.
@@ -451,9 +452,53 @@ parallel at any time; it stops being parallel only when no two objects are
 related by it more than once. That matters most once relations carry data
 of their own.
 
+### Relation kinds are objects
+
+A kind is an object of the built-in type **Relation kind**
+(`relation-kind`), kept in a folder like a form or a script; the sample
+data keeps them in *Company / Relation kinds*. So a kind has an access
+policy, appears in the activity log and its history, moves, exports and
+imports with its folder, and goes to the Trash. Its content is form data:
+
+```json
+{"name": "belongs-to", "title": "belongs to", "inverse_title": "has",
+ "description": "An offer, order or invoice under a contract.",
+ "from_types": [], "to_types": [], "parallel": false}
+```
+
+`name` is how scripts and the API name the kind; it is fixed once made.
+The object's own name is only what the folder shows (*belongs to / has*).
+The trigger `relation_kind_sync` checks the content on every insert and
+update, whatever writes it (the editor, `PUT /api/objects/{id}/content`, an
+import), and keeps the table `relation_kinds` in step with it: one row per
+kind object, `object_id` pointing back, so relations point at a kind by
+name and the database checks them. A bad definition is refused (OF013):
+a name that is not lower-case letters, digits, `_` and `-`; no title; an
+unknown type; a changed name. A name another kind has, or switching
+*parallel* off while two objects are related twice, is a conflict (OF012).
+A kind cannot be duplicated (its name is its own), and an object cannot
+change its type to or from Relation kind. A removed type leaves the kinds
+that named it, in their content too.
+
+| A kind's object is | Its relations | New relations by it |
+|---|---|---|
+| in a folder | shown | made, by those who may read the kind |
+| in the Trash (its last place deleted) | stay, shown | refused (409) until it is put back |
+| deleted for good | deleted with it, kept in `relations_history` | the kind is gone |
+
+**Deleting for good** needs delete on the kind's object:
+`DELETE /api/relation-kinds/{name}`. A kind in use is refused (409, saying
+how many pairs of objects it relates) unless `?with_relations=true` is
+given; the answer is `{relations_deleted}`. In the browser *Delete for
+good…* in the kind's editor, or × in the *Relations* dialog, says first how
+many relations go, and the button says it again (*Delete it and 2
+relations*); a kind nothing uses is deleted after a plain confirmation.
+Deleting the place of a kind in use warns too: the kind goes to the Trash,
+its relations stay, and no new ones are made until it is put back.
+
 | Table | What it holds |
 |---|---|
-| `relation_kinds` | `name` (fixed, like a type's), `title`, `inverse_title`, `description`, `from_types`, `to_types` (empty: any type), `parallel` |
+| `relation_kinds` | `name`, `title`, `inverse_title`, `description`, `from_types`, `to_types` (empty: any type), `parallel`, `object_id`: the kind's object, kept in step by `relation_kind_sync` |
 | `relations` | `kind`, `from_id`, `to_id`, who made it and when; `parallel`, copied from the kind for the partial unique index `relations_once` |
 | `relations_history` | removed relations, with `replaced_at` |
 
@@ -461,9 +506,10 @@ of their own.
 same on both sides: making or removing one needs **read** and **relate** on
 both objects. Relate is a built-in right; administrators have it where they
 have write, and a policy can grant it without write, so that people relate
-objects they may not change. Managing the kinds needs write on the actions
-policy, like managing types and actions. A kind in use cannot be removed.
-Relations go with their objects when an object is deleted for good.
+objects they may not change. Using a kind needs read on its object; making
+one needs write on its folder, changing it write on it, and deleting it for
+good delete on it, as for any object. Relations go with their objects when
+an object is deleted for good.
 
 **Where they show.** The info panel of an object lists its relations under
 *Related*, each with the other object's name and the name of the relation

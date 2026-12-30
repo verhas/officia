@@ -368,8 +368,10 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         file("text/plain", "Invoice 2026-1042\nAmount: EUR 3120.00\n"),
     )
     .await?;
-    // Relation kinds, each with a name for both sides, and a few relations
-    // between the samples: see docs/forest.md.
+    // Relation kinds, each with a name for both sides, in a folder of their
+    // own, and a few relations between the samples: see docs/forest.md.
+    let kinds = tree::create_node(db, sys, root, "Relation kinds").await?.id;
+    tree::set_types(db, sys, kinds, &["relation-kind".into()], true, false).await?;
     for (name, title, inverse, description) in [
         (
             "belongs-to",
@@ -405,6 +407,7 @@ pub async fn seed_trees(db: &PgPool) -> anyhow::Result<()> {
         crate::relations::create_kind(
             db,
             sys,
+            kinds,
             &crate::relations::KindIn {
                 name: Some(name.into()),
                 title: Some(title.into()),

@@ -18,7 +18,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    access::{Actor, READ, has, need_actions_write, slug},
+    access::{Actor, READ, has},
     can, can_obj,
     error::{AppError, AppResult},
     role_hit, tree,
@@ -27,6 +27,9 @@ use crate::{
 /// The right, on both objects, to relate them and to remove their relation.
 pub const RELATE: &str = "relate";
 
+/// A relation kind as the user sees it. The kind is an object of type
+/// `relation-kind`; its form data defines it, and the trigger
+/// relation_kind_sync keeps the table `relation_kinds` in step.
 #[derive(Debug, Serialize, FromRow)]
 pub struct Kind {
     pub name: String,
@@ -43,9 +46,18 @@ pub struct Kind {
     pub parallel: bool,
     /// How many relations of the kind there are.
     pub relations: i64,
+    /// The object that defines the kind.
+    pub object_id: Uuid,
+    /// Its object has no place left: no new relations of the kind are made.
+    pub in_trash: bool,
+    /// The folder of its first place the user may see, as a path.
+    pub path: Option<String>,
+    pub may_write: bool,
+    pub may_delete: bool,
 }
 
-#[derive(Debug, Deserialize)]
+/// The definition of a kind: the form data of its object.
+#[derive(Debug, Default, Deserialize)]
 pub struct KindIn {
     pub name: Option<String>,
     pub title: Option<String>,
@@ -56,174 +68,135 @@ pub struct KindIn {
     pub parallel: Option<bool>,
 }
 
-pub async fn kinds(db: &PgPool) -> AppResult<Vec<Kind>> {
-    Ok(sqlx::query_as(concat!(
+/// The kinds whose objects the user may read, by title; with `paths`,
+/// where each is.
+pub async fn kinds(db: &PgPool, who: &Actor, paths: bool) -> AppResult<Vec<Kind>> {
+    let mut list: Vec<Kind> = sqlx::query_as(concat!(
         "select k.name, k.title, k.inverse_title, k.description, k.from_types, k.to_types, k.parallel, \
-         (select count(*) from relations r where r.kind = k.name) as relations from relation_kinds k",
+         (select count(*) from relations r where r.kind = k.name) as relations, k.object_id, \
+         exists (select 1 from trash t where t.object_id = k.object_id) as in_trash, \
+         null::text as path, ",
+        can_obj!("o.acl_id", "write", "$1", "o"),
+        " as may_write, ",
+        can_obj!("o.acl_id", "delete", "$1", "o"),
+        " as may_delete from relation_kinds k join objects o on o.id = k.object_id where ",
+        can_obj!("o.acl_id", "read", "$1", "o"),
         " order by lower(k.title), k.name"
     ))
+    .bind(who.p())
     .fetch_all(db)
-    .await?)
-}
-
-async fn kind(db: &PgPool, name: &str) -> AppResult<Kind> {
-    sqlx::query_as(concat!(
-        "select k.name, k.title, k.inverse_title, k.description, k.from_types, k.to_types, k.parallel, \
-         (select count(*) from relations r where r.kind = k.name) as relations from relation_kinds k",
-        " where k.name = $1"
-    ))
-    .bind(name)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("there is no relation kind `{name}`")))
-}
-
-async fn need_types(db: &PgPool, types: &[String]) -> AppResult<()> {
-    let unknown: Option<String> = sqlx::query_scalar(
-        "select t from unnest($1::text[]) t where not exists (select 1 from object_types o where o.name = t) limit 1",
-    )
-    .bind(types)
-    .fetch_optional(db)
     .await?;
-    match unknown {
-        Some(t) => Err(AppError::BadRequest(format!("there is no type `{t}`"))),
-        None => Ok(()),
-    }
-}
-
-fn dedup(types: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for t in types {
-        let t = t.trim().to_string();
-        if !t.is_empty() && !out.contains(&t) {
-            out.push(t);
+    if paths {
+        for k in &mut list {
+            k.path = tree::placements(db, who, k.object_id)
+                .await?
+                .into_iter()
+                .next()
+                .map(|p| p.path);
         }
     }
-    out
+    Ok(list)
 }
 
-pub async fn create_kind(db: &PgPool, who: &Actor, k: &KindIn) -> AppResult<Kind> {
-    need_actions_write(db, who).await?;
-    let name = slug(k.name.as_deref().unwrap_or(""), "a relation kind")?;
-    let title = tree::clean_name(k.title.as_deref().unwrap_or(""))?;
-    let inverse = tree::clean_name(k.inverse_title.as_deref().unwrap_or(&title))?;
-    let from = dedup(k.from_types.as_deref().unwrap_or_default());
-    let to = dedup(k.to_types.as_deref().unwrap_or_default());
-    need_types(db, &from).await?;
-    need_types(db, &to).await?;
-    let done = sqlx::query(
-        "insert into relation_kinds (name, title, inverse_title, description, from_types, to_types, parallel) \
-         values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing",
+/// A kind the user may read, by its name.
+pub async fn kind(db: &PgPool, who: &Actor, name: &str) -> AppResult<Kind> {
+    let none = || AppError::NotFound(format!("there is no relation kind `{name}` you may read"));
+    let id: Uuid = sqlx::query_scalar("select object_id from relation_kinds where name = $1")
+        .bind(name)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(none)?;
+    kinds(db, who, false)
+        .await?
+        .into_iter()
+        .find(|k| k.object_id == id)
+        .ok_or_else(none)
+}
+
+impl KindIn {
+    /// The form data of a kind's object.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.name.as_deref().unwrap_or("").trim(),
+            "title": self.title.as_deref().unwrap_or("").trim(),
+            "inverse_title": self.inverse_title.as_deref().unwrap_or("").trim(),
+            "description": self.description.as_deref().unwrap_or("").trim(),
+            "from_types": self.from_types.clone().unwrap_or_default(),
+            "to_types": self.to_types.clone().unwrap_or_default(),
+            "parallel": self.parallel.unwrap_or(false),
+        })
+    }
+}
+
+/// Makes a relation kind: an object of type `relation-kind` in a folder,
+/// which needs write on the folder, as any new item. Its name is the
+/// object's name too.
+pub async fn create_kind(
+    db: &PgPool,
+    who: &Actor,
+    node_id: Uuid,
+    k: &KindIn,
+) -> AppResult<tree::Leaf> {
+    let title = k.title.as_deref().unwrap_or("").trim();
+    let inverse = k.inverse_title.as_deref().unwrap_or("").trim();
+    let shown = if inverse.is_empty() || inverse == title {
+        title.to_string()
+    } else {
+        format!("{title} / {inverse}")
+    };
+    tree::add_object(
+        db,
+        who,
+        node_id,
+        KIND_TYPE,
+        if shown.is_empty() {
+            "Relation kind"
+        } else {
+            &shown
+        },
+        tree::Content::Form(k.to_json()),
     )
-    .bind(name)
-    .bind(&title)
-    .bind(&inverse)
-    .bind(k.description.as_deref().unwrap_or("").trim())
-    .bind(&from)
-    .bind(&to)
-    .bind(k.parallel.unwrap_or(false))
-    .execute(db)
-    .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::Conflict(format!(
-            "there is already a relation kind `{name}`"
+    .await
+}
+
+/// The type of the objects that define relation kinds.
+pub const KIND_TYPE: &str = "relation-kind";
+
+/// Deletes a kind for good, and with it every relation of the kind; they
+/// are kept in the relations' history. Needs delete on its object. A kind
+/// in use is deleted only when `with_relations` says so: the user has been
+/// told how many relations go.
+pub async fn delete_kind(
+    db: &PgPool,
+    who: &Actor,
+    name: &str,
+    with_relations: bool,
+) -> AppResult<i64> {
+    let k = kind(db, who, name).await?;
+    if !k.may_delete {
+        return Err(AppError::Forbidden(format!(
+            "you may not delete “{}”: its access policy does not give you Delete",
+            k.title
         )));
     }
-    kind(db, name).await
-}
-
-/// Changes the names, description and types of a kind. Its name stays.
-/// Relations made before keep their place even if their types are no longer
-/// allowed; only new ones are checked.
-pub async fn update_kind(db: &PgPool, who: &Actor, name: &str, k: &KindIn) -> AppResult<Kind> {
-    need_actions_write(db, who).await?;
-    let old = kind(db, name).await?;
-    if k.name.as_deref().is_some_and(|n| n.trim() != name) {
-        return Err(AppError::BadRequest(
-            "a relation kind keeps its name; its titles, description and types change".into(),
-        ));
-    }
-    let title = match &k.title {
-        Some(t) => tree::clean_name(t)?,
-        None => old.title.clone(),
-    };
-    let inverse = match &k.inverse_title {
-        Some(t) => tree::clean_name(t)?,
-        None => old.inverse_title.clone(),
-    };
-    let from = k.from_types.as_deref().map_or(old.from_types, dedup);
-    let to = k.to_types.as_deref().map_or(old.to_types, dedup);
-    need_types(db, &from).await?;
-    need_types(db, &to).await?;
-    let parallel = k.parallel.unwrap_or(old.parallel);
-    let symmetric = title == inverse;
-    let was_symmetric = old.title == old.inverse_title;
-    if !parallel && (old.parallel || symmetric && !was_symmetric) {
-        let twice = related_twice(db, name, symmetric).await?;
-        if twice > 0 {
-            return Err(AppError::Conflict(format!(
-                "{twice} pair{} of objects {} related as “{title}” more than once{}; \
-                 remove the extra relations first",
-                if twice == 1 { "" } else { "s" },
-                if twice == 1 { "is" } else { "are" },
-                if symmetric {
-                    ", counting both ways round"
-                } else {
-                    ""
-                },
-            )));
-        }
-    }
-    sqlx::query(
-        "update relation_kinds set title = $2, inverse_title = $3, description = $4, \
-         from_types = $5, to_types = $6, parallel = $7 where name = $1",
-    )
-    .bind(name)
-    .bind(&title)
-    .bind(&inverse)
-    .bind(
-        k.description
-            .as_deref()
-            .map_or(old.description, |d| d.trim().to_string()),
-    )
-    .bind(&from)
-    .bind(&to)
-    .bind(parallel)
-    .execute(db)
-    .await?;
-    kind(db, name).await
-}
-
-/// How many pairs of objects a kind relates more than once; `either_way`
-/// counts a relation and its reverse as the same.
-async fn related_twice(db: &PgPool, kind: &str, either_way: bool) -> AppResult<i64> {
-    Ok(sqlx::query_scalar(concat!(
-        "select count(*) from (select 1 from relations where kind = $1 ",
-        "group by case when $2 then least(from_id, to_id) else from_id end, ",
-        "case when $2 then greatest(from_id, to_id) else to_id end having count(*) > 1) t"
-    ))
-    .bind(kind)
-    .bind(either_way)
-    .fetch_one(db)
-    .await?)
-}
-
-pub async fn delete_kind(db: &PgPool, who: &Actor, name: &str) -> AppResult<()> {
-    need_actions_write(db, who).await?;
-    let k = kind(db, name).await?;
-    if k.relations > 0 {
+    if k.relations > 0 && !with_relations {
         return Err(AppError::Conflict(format!(
-            "“{}” relates {} pair{} of objects; remove those relations first",
+            "“{}” relates {} pair{} of objects; deleting it deletes {} too",
             k.title,
             k.relations,
-            if k.relations == 1 { "" } else { "s" }
+            if k.relations == 1 { "" } else { "s" },
+            if k.relations == 1 {
+                "that relation"
+            } else {
+                "those relations"
+            },
         )));
     }
-    sqlx::query("delete from relation_kinds where name = $1")
-        .bind(name)
+    sqlx::query("delete from objects where id = $1")
+        .bind(k.object_id)
         .execute(db)
         .await?;
-    Ok(())
+    Ok(k.relations)
 }
 
 /// The other object of a relation or a reference, as the user may see it.
@@ -553,11 +526,21 @@ pub struct NewRelation {
     pub to_id: Uuid,
 }
 
-/// Relates two objects. Needs read and relate on both.
+/// Relates two objects. Needs read and relate on both, and read on the
+/// kind's object, which must not be in the Trash.
 pub async fn relate(db: &PgPool, who: &Actor, r: &NewRelation) -> AppResult<Relation> {
-    let k = kind(db, &r.kind)
-        .await
-        .map_err(|_| AppError::BadRequest(format!("there is no relation kind `{}`", r.kind)))?;
+    let k = kind(db, who, &r.kind).await.map_err(|_| {
+        AppError::BadRequest(format!(
+            "there is no relation kind `{}` you may read",
+            r.kind
+        ))
+    })?;
+    if k.in_trash {
+        return Err(AppError::Conflict(format!(
+            "“{}” is in the Trash: put it back into a folder to relate objects by it again",
+            k.title
+        )));
+    }
     if r.from_id == r.to_id {
         return Err(AppError::BadRequest(
             "an object is not related to itself".into(),

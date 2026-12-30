@@ -256,6 +256,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
   <symbol id="i-workflow-test" viewBox="0 0 24 24"><path d="M5 3.5h14v17H5zM8.5 12.5l2.5 2.5 4.5-5"/></symbol>
   <symbol id="i-workflow-action-form" viewBox="0 0 24 24"><path d="M5 3.5h14v17H5zM8.5 8h7M8.5 12h3M12 17l2 2 4-4.5"/></symbol>
   <symbol id="i-workflow-instance" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM10 8.5v7l6-3.5z"/></symbol>
+  <symbol id="i-relation-kind" viewBox="0 0 24 24"><path d="M3 7.5h6v6H3zM15 10.5h6v6h-6zM9 10.5h6M12.5 8l2.5 2.5-2.5 2.5M11.5 16h-6M8.5 13.5 6 16l2.5 2.5"/></symbol>
   <symbol id="i-other" viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 8h6M9 12h6"/></symbol>
 </svg>
 
@@ -270,7 +271,7 @@ dialog .row input{width:17px;height:17px;accent-color:var(--mag)}
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
-const TYPES={note:'Note','markdown-note':'Markdown note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',group:'Group',role:'Role',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run','workflow-action-form':'Workflow action form','workflow-script':'Workflow script','workflow-test':'Workflow test'};
+const TYPES={note:'Note','markdown-note':'Markdown note','form-definition':'Form definition','form-data':'Filled form',acl:'Access policy',group:'Group',role:'Role',file:'File','workflow-definition':'Workflow','workflow-instance':'Workflow run','workflow-action-form':'Workflow action form','relation-kind':'Relation kind','workflow-script':'Workflow script','workflow-test':'Workflow test'};
 const tlabel=t=>t?(S.types||[]).find(x=>x.name===t)?.title||TYPES[t]||t:'Hidden';
 const can=(it,r)=>!!it?.rights?.includes(r);
 const BUILTIN={read:1,write:1,delete:1,'change-policy':1,'hand-over':1,'accept-ownership':1};
@@ -463,7 +464,7 @@ async function renderInfo(){
   if(s.nodes.length){el.innerHTML=`<svg class="ic big"><use href="#i-folder"/></svg><h2>${esc(it.name)}</h2><dl><dt>Contains</dt><dd>${it.child_count} folder${it.child_count===1?'':'s'}, ${it.leaf_count} item${it.leaf_count===1?'':'s'}</dd><dt>Created</dt><dd>${when(it.created_at)}</dd>${accessRow(it,'node')}${typesRow(it)}${linkRow(it)}<dt>You may</dt><dd>${mayText(it,true)}</dd></dl><div class="acts"><button class="btn pri" data-act="open">Open</button>${exchangeButtons(it)}</div>`;return}
   if(!it.object_readable){el.innerHTML=`<svg class="ic big"><use href="#i-other"/></svg><h2>${esc(it.name)}</h2><dl>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}<dt>You may</dt><dd>${mayText(it)}</dd></dl><p class="hint">You may see this entry, but not open what it points to. Its access policy does not let you read it.</p>`;return}
   el.innerHTML=`<svg class="ic big"><use href="#i-${icon(it.object_type)}"/></svg><h2>${esc(it.name)}</h2><dl><dt>Type</dt><dd>${esc(tlabel(it.object_type))}</dd><dt>Stored as</dt><dd>${esc(it.kind)}${it.content_type?' · '+esc(it.content_type):''}</dd><dt>Size</dt><dd>${size(it.size)}</dd><dt>Modified</dt><dd>${when(it.updated_at)}</dd>${it.folder?`<dt>Folder</dt><dd>${esc(it.folder)}</dd>`:''}${accessRow(it,'leaf')}${accessRow({id:it.object_id,acl_name:it.object_acl_name,rights:it.object_rights},'object')}<dt>Owner</dt><dd>${esc(it.owner_name||'the system')}${S.me?.admin?' <button class="btn" style="min-height:28px;padding:2px 8px;margin-left:4px" data-act="setowner">Change…</button>':''}</dd>${it.proposed_owner?`<dt>Handing over to</dt><dd>${esc(it.proposed_owner_name||'')}</dd>`:it.proposed_group_name?`<dt>Offered to</dt><dd>everyone in ${esc(it.proposed_group_name)}</dd>`:''}</dl>${ownerButtons(it)}
-  ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul><h3>Related</h3><div id="related" class="hint">Loading…</div><h3>Link</h3><div class="linkrow"><code title="Opens this object wherever it is; it stays when the object is moved or renamed">${location.origin}/o/${it.object_id}</code><button class="btn" style="min-height:28px;padding:2px 8px" data-act="copylink">Copy</button></div>`;
+  ${openButtons(it)}${can({rights:it.object_rights},'write')&&!['acl','principal'].includes(it.kind)&&it.object_type!=='relation-kind'?'<div class="acts"><button class="btn" data-act="chtype">Change type…</button></div>':''}${it.object_type==='acl'?'<h3>Entries</h3><div id="aclv" class="hint">Loading…</div>':''}${it.kind==='principal'?'<h3>Members</h3><div id="grpv" class="hint">Loading…</div>':''}<h3>Appears in</h3><ul class="places" id="places"><li class="hint">Loading…</li></ul><h3>Related</h3><div id="related" class="hint">Loading…</div><h3>Link</h3><div class="linkrow"><code title="Opens this object wherever it is; it stays when the object is moved or renamed">${location.origin}/o/${it.object_id}</code><button class="btn" style="min-height:28px;padding:2px 8px" data-act="copylink">Copy</button></div>`;
   loadRelated(it,token);
   if(it.kind==='principal')api('GET',`/groups/${it.object_id}`).then(g=>{if(token===S.infoToken)$('#grpv').outerHTML=membersList(g)},e=>{if(token===S.infoToken)$('#grpv').textContent=e.message});
   if(it.object_type==='acl')api('GET',`/acls/${it.object_id}`).then(a=>{if(token===S.infoToken)$('#aclv').outerHTML=acesTable(a.aces,aclColumns(a.aces,a.object_types),a.targets)},e=>{if(token===S.infoToken)$('#aclv').textContent=e.message});
@@ -500,8 +501,8 @@ async function copyLink(it){
    the Relate button makes it. Recently used kinds come first. */
 const RECENT_KINDS='officia.recentRelationKinds';
 async function relateTo(it){
-  let kinds;try{kinds=await api('GET','/relation-kinds')}catch(e){return fail(e)}
-  if(!kinds.length)return toast('There are no relation kinds yet. Administrators make them under Relations.',true);
+  let kinds;try{kinds=(await api('GET','/relation-kinds')).filter(k=>!k.in_trash)}catch(e){return fail(e)}
+  if(!kinds.length)return toast('There are no relation kinds you may use yet. They are made under Relations.',true);
   const fits=(list,t)=>!list.length||list.includes(t);
   const only=l=>l.length?l.map(tlabel).join(', '):'';
   // Each kind with its sides, as this object would read them.
@@ -904,6 +905,7 @@ const formPage=(it,mode)=>go(`/form-designer/?data=${it.object_id}&mode=${mode}`
 const HANDLERS={
   'acl-editor':{kinds:['acl'],run:(it,o)=>editAcl(it.object_id,o.mode==='read')},
   'group-editor':{kinds:['principal'],run:(it,o)=>editGroup(it.object_id,o.mode==='read')},
+  'relation-kind-editor':{kinds:['form'],run:it=>openRelationKind(it.object_id)},
   'form-designer':{kinds:['form'],tab:true,run:it=>designer(it)},
   'workflow-designer':{kinds:['form'],tab:true,run:it=>go(`/workflow-designer/?object=${it.object_id}`,'_blank')},
   'workflow-view':{kinds:['form'],tab:true,run:it=>go(`/workflow-designer/?object=${it.object_id}&view=1`,'_blank')},
@@ -1211,7 +1213,7 @@ async function manageActions(){
   },'Actions saved.');
 }
 $('#actbtn').addEventListener('click',manageActions);
-const HANDLER_INFO={'form-designer':'Form designer','workflow-designer':'Workflow designer','workflow-view':'Workflow viewer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','workflow-run':'Workflow run','script-editor':'Script editor','script-view':'Script viewer','test-editor':'Test editor','test-view':'Test viewer','test-run':'Test report','markdown-editor':'Markdown editor','markdown-view':'Markdown viewer','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor'};
+const HANDLER_INFO={'form-designer':'Form designer','workflow-designer':'Workflow designer','workflow-view':'Workflow viewer','form-preview':'Form preview','form-fill':'Fill in its form','form-view':'View in its form','workflow-run':'Workflow run','script-editor':'Script editor','script-view':'Script viewer','test-editor':'Test editor','test-view':'Test viewer','test-run':'Test report','markdown-editor':'Markdown editor','markdown-view':'Markdown viewer','text-editor':'Text editor','text-view':'Text viewer','data-editor':'JSON data editor','data-view':'Data viewer','file-open':'Open file in a tab','download':'Download file','acl-editor':'Access policy editor','group-editor':'Member editor','relation-kind-editor':'Relation kind editor'};
 async function manageTypes(){
   try{[S.types,S.actions]=await Promise.all([api('GET','/types'),api('GET','/actions')])}catch(e){return fail(e)}
   const w=S.me?.actions_rights?.includes('write');
@@ -1261,51 +1263,84 @@ async function editType(t){
 }
 $('#typbtn').addEventListener('click',manageTypes);
 /* Relation kinds: how one object can be related to another. Each has a
-   name for both sides ("contains", "contained by") and may limit the
-   types on each side. */
+   name for both sides ("contains", "contained by") and may limit the types
+   on each side. A kind is an object of type relation-kind, kept in a folder
+   under an access policy like any other; this dialog lists those the user
+   may read. */
 async function manageRelations(){
-  let kinds;try{[kinds,S.types]=await Promise.all([api('GET','/relation-kinds'),api('GET','/types')])}catch(e){return fail(e)}
-  const w=S.me?.actions_rights?.includes('write');
+  let kinds;try{[kinds,S.types]=await Promise.all([api('GET','/relation-kinds?paths=true'),api('GET','/types')])}catch(e){return fail(e)}
   const types=l=>l.length?l.map(t=>esc(tlabel(t))).join(', '):'<span class="hint">any</span>';
-  const row=k=>`<tr data-name="${esc(k.name)}"><td><code>${esc(k.name)}</code></td><td>${esc(k.title)}</td><td>${esc(k.inverse_title)}</td><td>${types(k.from_types)}</td><td>${types(k.to_types)}</td><td>${k.parallel?'more than once':'once'}</td><td class="num hint" title="Relations of this kind">${k.relations}</td><td style="white-space:nowrap"><button type="button" class="btn ed" style="min-height:28px;padding:2px 8px">${w?'Edit…':'View…'}</button>${w&&!k.relations?' <button type="button" class="rm" aria-label="Remove relation kind">×</button>':''}</td></tr>`;
-  const p=openDialog(`<h2>Relation kinds</h2><p class="hint">A relation connects two objects and shows on both, each side with its own name: the first object <i>contains</i> the second, the second is <i>contained by</i> the first. A kind may take only some types on either side.</p>
-    <div style="overflow-x:auto"><table class="aces"><thead><tr><th>Name</th><th>The first …</th><th>The second …</th><th>First types</th><th>Second types</th><th title="How often the same two objects may be related by it">Same two</th><th class="num">In use</th><th></th></tr></thead><tbody id="rks">${kinds.map(row).join('')||'<tr><td colspan="8" class="hint">None yet.</td></tr>'}</tbody></table></div>
-    ${w?'<div class="acts" style="margin-top:10px"><button type="button" class="btn" id="rkadd">Add a relation kind…</button></div>':''}`,()=>null);
+  const where=k=>k.in_trash?'<span class="hint" title="No new relations are made by it until it is put back into a folder">in the Trash</span>':k.path?esc(k.path):'<span class="hint">in no folder you can see</span>';
+  const row=k=>`<tr data-name="${esc(k.name)}"><td><code>${esc(k.name)}</code></td><td>${esc(k.title)}</td><td>${esc(k.inverse_title)}</td><td>${types(k.from_types)}</td><td>${types(k.to_types)}</td><td>${k.parallel?'more than once':'once'}</td><td class="num hint" title="Relations of this kind">${k.relations}</td><td>${where(k)}</td><td style="white-space:nowrap"><button type="button" class="btn ed" style="min-height:28px;padding:2px 8px">${k.may_write?'Edit…':'View…'}</button>${k.may_delete?' <button type="button" class="rm" aria-label="Delete relation kind for good">×</button>':''}</td></tr>`;
+  const p=openDialog(`<h2>Relation kinds</h2><p class="hint">A relation connects two objects and shows on both, each side with its own name: the first object <i>contains</i> the second, the second is <i>contained by</i> the first. A kind may take only some types on either side. Each kind is an item in a folder, under its own access policy: reading it lets people relate objects by it.</p>
+    ${kinds.length>8?'<input type="search" id="rkq" placeholder="Filter: a part of either name" aria-label="Filter relation kinds" autocomplete="off" style="margin-bottom:6px">':''}
+    <div style="overflow-x:auto;max-height:60vh"><table class="aces"><thead><tr><th>Name</th><th>The first …</th><th>The second …</th><th>First types</th><th>Second types</th><th title="How often the same two objects may be related by it">Same two</th><th class="num">In use</th><th>Where</th><th></th></tr></thead><tbody id="rks">${kinds.map(row).join('')||'<tr><td colspan="9" class="hint">None you may read.</td></tr>'}</tbody></table></div>
+    <div class="acts" style="margin-top:10px"><button type="button" class="btn" id="rkadd">Add a relation kind…</button></div>`,()=>null);
   dlg.classList.add('xwide');$('#dok').textContent='Close';dlg.querySelector('.dacts [value=cancel]').hidden=true;
   const leave=async fn=>{await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});await fn()};
+  $('#rkq')?.addEventListener('input',e=>{const q=e.target.value.trim().toLowerCase();for(const tr of dlg.querySelectorAll('#rks tr[data-name]')){const k=kinds.find(x=>x.name===tr.dataset.name);tr.hidden=!!q&&![k.name,k.title,k.inverse_title,k.description].some(t=>t.toLowerCase().includes(q))}});
   $('#rks').addEventListener('click',e=>{
     const tr=e.target.closest('tr[data-name]');if(!tr)return;const k=kinds.find(x=>x.name===tr.dataset.name);
-    if(e.target.closest('.ed'))leave(()=>editRelationKind(k));
-    if(e.target.closest('.rm'))leave(async()=>{try{await api('DELETE',`/relation-kinds/${k.name}`);toast('Relation kind removed.')}catch(x){fail(x)}manageRelations()});
+    if(e.target.closest('.ed'))leave(()=>editRelationKind(k,{back:true}));
+    if(e.target.closest('.rm'))leave(async()=>{await deleteRelationKind(k);manageRelations()});
   });
-  $('#rkadd')?.addEventListener('click',()=>leave(()=>editRelationKind(null)));
+  $('#rkadd').addEventListener('click',()=>leave(async()=>{
+    const node=await pick('Where to keep the new relation kind','Choose',null,'A relation kind is an item in a folder; the folder\'s policy decides who may see and use it. The sample data keeps them in Company / Relation kinds.');
+    if(node)await editRelationKind(null,{node,back:true});else manageRelations();
+  }));
   await p;
 }
-async function editRelationKind(k){
-  const w=S.me?.actions_rights?.includes('write'),dis=w?'':' disabled';
-  const chips=(side,sel)=>`<div class="chips">${typeOrder().map(t=>`<label><input type="checkbox" data-${side}="${esc(t)}"${sel.includes(t)?' checked':''}${dis}>${esc(tlabel(t))}</label>`).join('')}</div>`;
+/* Deletes a kind for good, after saying how many relations go with it. */
+async function deleteRelationKind(k){
+  const n=k.relations;
+  const ok=await confirmBox('Delete relation kind',n?`<p><b>“${esc(k.title)}”</b> is in use: it relates <b>${n} pair${n===1?'':'s'}</b> of objects.</p><p>Deleting the kind for good deletes ${n===1?'that relation':`those ${n} relations`} too. They are kept in the relations' history, but they no longer show on the objects, and putting the kind back is not possible.</p><p class="hint">To only stop new relations of this kind, delete its place in the folder instead: in the Trash it relates nothing new, and its relations stay.</p>`:`<p>Delete <b>“${esc(k.title)}”</b> for good? No objects are related by it.</p>`,n?`Delete it and ${n} relation${n===1?'':'s'}`:'Delete');
+  if(!ok)return false;
+  try{const r=await api('DELETE',`/relation-kinds/${encodeURIComponent(k.name)}?with_relations=${n>0}`);toast(r.relations_deleted?`Deleted, with ${r.relations_deleted} relation${r.relations_deleted===1?'':'s'}.`:'Relation kind deleted.');return true}catch(e){fail(e);return false}
+}
+/* The editor of a kind; also how objects of type relation-kind open. With
+   o.node, a new kind for that folder; o.back returns to the list. */
+async function editRelationKind(k,o={}){
+  const w=k?k.may_write:true,dis=w?'':' disabled';
+  if(!S.types?.length)S.types=await api('GET','/types').catch(()=>[]);
+  const chips=(side,sel)=>`<div class="chips">${typeOrder().filter(t=>t!=='relation-kind').map(t=>`<label><input type="checkbox" data-${side}="${esc(t)}"${sel.includes(t)?' checked':''}${dis}>${esc(tlabel(t))}</label>`).join('')}</div>`;
+  const slug=t=>t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9_]+/g,'-').replace(/^[^a-z]+|-+$/g,'').slice(0,63);
   const p=openDialog(`<h2>${k?`Relation kind: ${esc(k.title)}`:'New relation kind'}</h2>
-    ${k?`<p class="hint"><code>${esc(k.name)}</code> · ${k.relations} relation${k.relations===1?'':'s'}</p>`:'<label>Name<input name="name" required pattern="[a-z][a-z0-9_\-]*" maxlength="63" placeholder="e.g. contains"></label><p class="hint">Fixed once made: lower-case letters, digits, _ and -.</p>'}
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><label>The first object …<input name="title" value="${esc(k?.title||'')}" required maxlength="255" placeholder="contains"${dis}></label><label>The second object …<input name="inverse" value="${esc(k?.inverse_title||'')}" required maxlength="255" placeholder="contained by"${dis}></label></div>
+    ${k?`<p class="hint"><code>${esc(k.name)}</code> · ${k.relations?`relates ${k.relations} pair${k.relations===1?'':'s'} of objects`:'not in use'}${k.in_trash?' · <b>in the Trash</b>: it relates nothing new until it is put back':''}</p>`:`<label>Name<input name="name" required pattern="[a-z][a-z0-9_\\-]*" maxlength="63" placeholder="e.g. contains" value="${esc(slug(o.title||''))}"></label><p class="hint">How scripts and the API name it. Fixed once made: lower-case letters, digits, _ and -.</p>`}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><label>The first object …<input name="title" value="${esc(k?.title||o.title||'')}" required maxlength="255" placeholder="contains"${dis}></label><label>The second object …<input name="inverse" value="${esc(k?.inverse_title||'')}" required maxlength="255" placeholder="contained by"${dis}></label></div>
     <p class="hint">For a relation that reads the same both ways, such as “related to”, give the same name twice.</p>
     <label>Description<input name="description" value="${esc(k?.description||'')}" maxlength="1000"${dis}></label>
     <label class="row"><input type="checkbox" name="parallel"${k?.parallel?' checked':''}${dis}> The same two objects may be related by it more than once</label>
     <p class="hint">Leave it off when one relation says all there is to say: an invoice belongs to a contract once. With the same name on both sides, once either way round.</p>
     <h3>The first object may be</h3>${chips('f',k?.from_types||[])}
     <h3>The second object may be</h3>${chips('t',k?.to_types||[])}
-    <p class="hint">None ticked: any type. Relations made before a change stay.</p>`,f=>{
+    <p class="hint">None ticked: any type. Relations made before a change stay.</p>
+    ${k?.may_delete?`<div class="acts" style="margin-top:10px"><button type="button" class="btn" id="rkdel">Delete for good…</button></div>`:''}`,f=>{
       if(!w)return null;
-      const b={title:f.elements.title.value.trim(),inverse_title:f.elements.inverse.value.trim(),description:f.elements.description.value.trim(),parallel:f.elements.parallel.checked,
+      const b={name:k?k.name:f.elements.name.value.trim(),title:f.elements.title.value.trim(),inverse_title:f.elements.inverse.value.trim(),description:f.elements.description.value.trim(),parallel:f.elements.parallel.checked,
         from_types:[...f.querySelectorAll('[data-f]:checked')].map(c=>c.dataset.f),to_types:[...f.querySelectorAll('[data-t]:checked')].map(c=>c.dataset.t)};
-      if(!k)b.name=f.elements.name.value.trim();
       if(!b.title||!b.inverse_title)throw new Error('Give both names.');
       return b;
     });
-  dlg.classList.add('wide');$('#dok').textContent=w?'Save':'Close';
+  dlg.classList.add('wide');$('#dok').textContent=w?(k?'Save':'Create'):'Close';
+  if(!k){const t=dlg.querySelector('[name=title]'),n=dlg.querySelector('[name=name]');let auto=true;n.addEventListener('input',()=>{auto=false});t.addEventListener('input',()=>{if(auto)n.value=slug(t.value)})}
+  // Delete for good: the editor closes, and the confirmation takes over.
+  let deleting=false;
+  $('#rkdel')?.addEventListener('click',async()=>{deleting=true;await new Promise(r=>{dlg.addEventListener('close',r,{once:true});dlg.close('cancel')});await new Promise(r=>setTimeout(r));if(await deleteRelationKind(k))refresh();else await new Promise(r=>setTimeout(r));if(o.back)manageRelations()});
   const v=await p;
-  if(v){try{if(k)await api('PUT',`/relation-kinds/${k.name}`,v);else await api('POST','/relation-kinds',v);toast('Relation kind saved.')}catch(e){fail(e)}}
-  else await new Promise(r=>setTimeout(r));
-  manageRelations();
+  if(deleting)return;
+  if(v){
+    try{
+      if(k)await api('PUT',`/objects/${k.object_id}/content`,v);
+      else{const l=await api('POST',`/nodes/${o.node}/objects`,{type:'relation-kind',kind:'form',name:v.title===v.inverse_title?v.title:`${v.title} / ${v.inverse_title}`,content:v});S.pendingSel='l:'+l.id}
+      toast('Relation kind saved.');refresh();
+    }catch(e){fail(e);return editRelationKind(k,o)}
+  }else await new Promise(r=>setTimeout(r));
+  if(o.back)manageRelations();
+}
+async function openRelationKind(id){
+  let k;try{k=(await api('GET','/relation-kinds')).find(x=>x.object_id===id)}catch(e){return fail(e)}
+  if(!k)return toast('This relation kind is not in use: its definition is not valid. Open it as data to see it.',true);
+  editRelationKind(k);
 }
 $('#relbtn').addEventListener('click',manageRelations);
 function typesRow(n){
@@ -1405,7 +1440,7 @@ async function newFolder(){
   let n;try{n=await api('POST','/nodes',{parent_id:S.cur,name:'New folder'})}catch(e){return fail(e)}
   S.kids.delete(S.cur);await refresh();S.sel=new Set(['n:'+n.id]);S.anchor='n:'+n.id;render();startRename('n:'+n.id);
 }
-const TEMPLATES={'form-data':'{}','workflow-instance':'','markdown-note':'','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-definition':'','workflow-action-form':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-script':'','workflow-test':'',acl:'',group:'',role:'',note:''};
+const TEMPLATES={'form-data':'{}','workflow-instance':'','markdown-note':'','form-definition':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-definition':'','workflow-action-form':'{\n  "title": "New form",\n  "type": "object",\n  "properties": {}\n}','workflow-script':'','workflow-test':'',acl:'',group:'',role:'',note:'','relation-kind':''};
 /* A form-definition picker that stays usable with many forms: grouped by
    folder, with a search box that narrows the list as you type. */
 function formOptions(defs,cur,none,q=''){
@@ -1432,6 +1467,7 @@ async function newItem(){
     if(!name)throw new Error('A name cannot be empty.');
     if(type==='acl')return{type,name,kind:'acl',content:[]};
     if(type==='group'||type==='role')return{type,name,kind:'group',content:[]};
+    if(type==='relation-kind')return{type,name,kind:'relation-kind'};
     if(type==='workflow-script')return{type,name,kind:'text',content:SCRIPT_TEMPLATE};
     if(type==='workflow-test')return{type,name,kind:'text',content:TEST_TEMPLATE};
     if(type==='workflow-definition')return{type,name,kind:'form',content:{title:name,states:[],actions:[],transitions:[]}};
@@ -1441,7 +1477,7 @@ async function newItem(){
     return{type,name,kind:text?'text':'form',content};
   });
   $('#dok').textContent='Create';
-  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='workflow-instance'?'':t==='workflow-script'?'A script for the actions of workflows. It opens in its editor next.':t==='workflow-test'?'Tests of workflow scripts, with made-up runs. It opens in its editor next.':t==='workflow-definition'?'An empty workflow. It opens in the workflow designer next.':t==='note'?'Stored as text.':t==='markdown-note'?'Text with headings, lists, links and tables. It opens in its editor next.':'Stored as JSON form data.'};
+  const sync=()=>{const t=$('#nt').value;$('#nc').value=TEMPLATES[t]??'{}';$('#nc').parentElement.hidden=TEMPLATES[t]===''&&t!=='note';$('#nh').textContent=t==='acl'?'An empty access policy. You add its entries next.':t==='group'||t==='role'?`An empty ${t}. You add its members next. Groups say who people are, roles what they do; they work the same.`:t==='workflow-instance'?'':t==='workflow-script'?'A script for the actions of workflows. It opens in its editor next.':t==='workflow-test'?'Tests of workflow scripts, with made-up runs. It opens in its editor next.':t==='workflow-definition'?'An empty workflow. It opens in the workflow designer next.':t==='relation-kind'?'How one object can be related to another. Give it the name the first object reads, such as “belongs to”; its other name and the rest come next.':t==='note'?'Stored as text.':t==='markdown-note'?'Text with headings, lists, links and tables. It opens in its editor next.':'Stored as JSON form data.'};
   // Filled forms pick the form definition they fill in; with none, raw JSON.
   let defs=null,flows=null;
   const syncForm=async()=>{
@@ -1463,6 +1499,7 @@ async function newItem(){
   $('#nf').addEventListener('change',syncForm);
   $('#nt').addEventListener('change',()=>{sync();syncForm()});sync();syncForm();dlg.querySelector('[name=name]').focus();
   const v=await p;if(!v)return;
+  if(v.kind==='relation-kind')return editRelationKind(null,{node:S.cur,title:v.name});
   let l;try{l=v.kind==='run'?await api('POST',`/nodes/${S.cur}/runs`,{workflow:v.workflow,name:v.name}):await api('POST',`/nodes/${S.cur}/objects`,v)}catch(e){return fail(e)}
   S.pendingSel='l:'+l.id;await refresh();
   if(v.kind==='acl')editAcl(l.object_id);
@@ -1479,7 +1516,7 @@ async function upload(target,files){
   await act(()=>api('POST',`/nodes/${target}/upload`,fd),r=>`Uploaded ${r.length} file${r.length===1?'':'s'}.`);
 }
 /* Duplicate: copies documents into the same folder as "Name Copy", "Name Copy 1", ... */
-const dupable=s=>s.leaves.length&&!s.nodes.length&&s.items.every(l=>l.object_readable&&!['acl','principal'].includes(l.kind));
+const dupable=s=>s.leaves.length&&!s.nodes.length&&s.items.every(l=>l.object_readable&&!['acl','principal'].includes(l.kind)&&l.object_type!=='relation-kind');
 async function duplicateSel(){
   const s=selected();if(!dupable(s))return;
   const made=[],errs=[];
@@ -1519,7 +1556,13 @@ async function del(){
   const what=[s.nodes.length?`${s.nodes.length} folder${s.nodes.length===1?'':'s'}`:'',s.leaves.length?`${s.leaves.length} item${s.leaves.length===1?'':'s'}`:''].filter(Boolean).join(' and ');
   const name=s.items.length===1?`<b>${esc(s.items[0].name)}</b>`:what;
   const inside=inner.nodes+inner.leaves?` The folders contain ${inner.nodes} subfolder${inner.nodes===1?'':'s'} and ${inner.leaves} item${inner.leaves===1?'':'s'}, which go too.`:'';
-  const ok=await confirmBox('Delete',`<p>Delete ${name} from this tree?${inside}</p><p class="hint">Items are only removed from this folder. The documents, files and forms themselves stay in any other place they appear; what has no other place goes to the Trash, and a hand over of it that nobody has taken yet is rolled back.</p>`,'Delete');
+  // Relation kinds in use: their relations stay, but in the Trash a kind
+  // relates nothing new.
+  let kindsNote='';
+  const kindIds=s.items.filter(l=>l.object_type==='relation-kind').map(l=>l.object_id);
+  if(kindIds.length){const ks=(await api('GET','/relation-kinds').catch(()=>[])).filter(k=>kindIds.includes(k.object_id)&&k.relations);
+    if(ks.length)kindsNote=`<p class="derr" style="color:inherit"><b>${ks.map(k=>`“${esc(k.title)}” relates ${k.relations} pair${k.relations===1?'':'s'} of objects`).join('; ')}.</b> Where this is its last place, the kind goes to the Trash: its relations stay, but no new ones are made by it until it is put back. To delete a kind and its relations for good, use <i>Delete for good…</i> in its editor.</p>`}
+  const ok=await confirmBox('Delete',`<p>Delete ${name} from this tree?${inside}</p>${kindsNote}<p class="hint">Items are only removed from this folder. The documents, files and forms themselves stay in any other place they appear; what has no other place goes to the Trash, and a hand over of it that nobody has taken yet is rolled back.</p>`,'Delete');
   if(!ok)return;
   await act(async()=>{for(const id of s.nodes)await api('DELETE',`/nodes/${id}`);for(const id of s.leaves)await api('DELETE',`/leaves/${id}`);S.sel.clear()},'Deleted.');
 }
