@@ -1,12 +1,14 @@
 # Officia
 
-Officia is an ERP core for small and medium businesses. It is one Rust server
-that businesses script in [Starlark](https://github.com/bazelbuild/starlark).
+Officia is an ERP core for small and medium businesses. People do the work;
+Officia keeps it moving. Workflows and forms are clicked and dragged together,
+access policies decide who may do what, and where a rule needs more than
+that, an AI agent writes the few lines of script it takes.
 Its site: [verhas.github.io/officia](https://verhas.github.io/officia/).
 
 The name is Latin for "duties, services", the plural of *officium*. The core is
-a set of general services: users, rights, objects, forms, folders and inboxes.
-Each business adds its own duties on top of them in scripts.
+a set of general services: users, rights, objects, forms, folders, inboxes
+and workflows. Each business puts its own duties together from them.
 
 Status: early design. The server starts, sets up its database and serves the
 [form designer](web/form-designer/index.html) and the [tree browser](web/trees/index.html)
@@ -19,16 +21,30 @@ approved by their user with OAuth, and work with that user's rights
 
 ## Idea
 
-- **One process.** A monolithic Rust server holds the data, runs the scripts and
-  serves the static web client (HTML, CSS, JavaScript). A small company should
-  be able to run it without a platform team.
+- **People do the work.** A business process is carried out by people: they
+  fill in, check, approve and hand over. Officia shows each of them what
+  waits for them, what they may do now, and why something is not offered.
+- **Clicked together.** Workflows are drawn in the
+  [workflow designer](web/workflow-designer/index.html), forms dragged into
+  shape in the [form designer](web/form-designer/index.html), and rights given
+  with access policies. Hand-overs, the policy of each state and the action
+  forms need no code; most processes need nothing else.
+- **Scripts as the last resort, written by an AI agent.** Some rules cannot be
+  clicked together: nobody decides on their own request, a second approver is
+  someone else. Such a rule is a short [Starlark](https://github.com/bazelbuild/starlark)
+  script, usually a few lines, with tests that read like the rule. People
+  describe what they want in an **AI brief**, in their own words; an AI agent
+  connected over MCP reads it and makes the forms, the workflow, the policies
+  and the scripts with their tests ([docs/mcp.md](docs/mcp.md#ai-briefs)).
+  Starlark is deterministic and sandboxed, so scripts can be trusted with
+  business data without being trusted with the machine.
+- **One process.** A monolithic Rust server holds the data, runs the workflows
+  and their scripts, and serves the static web client (HTML, CSS,
+  JavaScript). A small company should be able to run it without a platform
+  team.
 - **Business-agnostic core.** Out of the box the server knows nothing about
   invoices, stock or payroll. It offers general building blocks that every
   business needs.
-- **Scripted business logic.** Company-specific processes are written in
-  Starlark and run inside the server. Starlark is deterministic and sandboxed,
-  so scripts can be trusted with business data without being trusted with the
-  machine.
 
 ## Run it locally
 
@@ -95,7 +111,7 @@ docker context use rancher-desktop
 | Hand-over | A user can hand an object to another user, or to a group where the first to take it gets it. It lands in their inbox. |
 | Trees | Objects are placed in trees of folders that users navigate; one object can appear in many places. |
 | Relations | Any two objects can be related, with kinds kept as items in folders under their own access policies, named from both sides (*contains* / *contained by*). Each object lists its relations and the references its content makes, and has a permanent link, `/o/<id>`, that survives moves, renames, export and import. Workflow scripts read and follow relations, and make and remove them as part of a step ([docs/scripts.md](docs/scripts.md#relations)). [docs/forest.md](docs/forest.md#relations). |
-| Workflows | States, actions and hand-overs, versioned; Starlark scripts decide what is offered and where a step leads, and `explain()` tells people why. How to write them, with sample workflows: [docs/scripts.md](docs/scripts.md). |
+| Workflows | States, actions and hand-overs, drawn in the workflow designer and versioned. Where a rule needs it, a short Starlark script decides what is offered and where a step leads, and `explain()` tells people why; an AI agent usually writes it from a brief. How scripts work, with sample workflows: [docs/scripts.md](docs/scripts.md). |
 | Workflow tests | Starlark tests of scripts with made-up runs, users and steps; their docstrings describe the rules. Run from the editor, or from the trees on a test, script, workflow or folder, with a red, green and yellow report; publishing can require them to pass. [docs/script-tests.md](docs/script-tests.md). |
 
 ## Trees
