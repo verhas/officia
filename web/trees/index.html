@@ -498,7 +498,9 @@ async function copyLink(it){
    of names, and the user picks the side this object is on ("it belongs to
    …" or "it has …"); a filter narrows a long list. Then the other object,
    by search. The sentence at the bottom says what will be made, and only
-   the Relate button makes it. Recently used kinds come first. */
+   the Relate button makes it. Recently used kinds come first. The other
+   object is searched by name, or found by browsing the folders, starting
+   in the folder this one is in. */
 const RECENT_KINDS='officia.recentRelationKinds';
 async function relateTo(it){
   let kinds;try{kinds=(await api('GET','/relation-kinds')).filter(k=>!k.in_trash)}catch(e){return fail(e)}
@@ -535,7 +537,7 @@ async function relateTo(it){
     $('#relsent').innerHTML=`<b>${me}</b> ${side?esc(side.x.label):'<span class="hint">…how…</span>'} ${chosen?`<b>${esc(chosen.name)}</b>`:'<span class="hint">…which object…</span>'}`;
     $('#dok').disabled=!(side&&chosen);
   };
-  const picker=ObjectPicker.mount($('#relpk'),{api,exclude:[it.object_id],placeholder:'Search the other object: a part of its name, or its id',
+  const picker=ObjectPicker.mount($('#relpk'),{api,exclude:[it.object_id],need:'relate',start:S.cur,placeholder:'Search the other object by a part of its name or its id, or browse the folders below',
     onPick:x=>{chosen=x;sentence()}});
   $('#rkl').addEventListener('change',e=>{
     const [ri,si]=e.target.value.split(':').map(Number),r=rows[ri];side={r,x:r.sides[si]};
@@ -997,7 +999,7 @@ async function editMarkdown(it,w){
     // [Its name](/o/<id>): the link stays when the object is moved or renamed.
     $('#mdlink').addEventListener('click',async()=>{
       const a=ta.selectionStart,b=ta.selectionEnd;
-      const o=await ObjectPicker.pick({api,title:'Link to an object',hint:'The link opens the object wherever it is, also after it is moved or renamed.',exclude:[it.object_id],ok:'Insert link'});
+      const o=await ObjectPicker.pick({api,title:'Link to an object',hint:'The link opens the object wherever it is, also after it is moved or renamed.',exclude:[it.object_id],start:S.cur,ok:'Insert link'});
       ta.focus();if(!o)return;
       const label=ta.value.slice(a,b)||o.name.replace(/[[\]]/g,''),md=`[${label}](/o/${o.id})`;
       ta.setRangeText(md,a,b,'end');draw(ta.value);

@@ -432,7 +432,9 @@ the settings of its parent.
 The type `markdown-note` is text shown formatted. `web/common/markdown.js`
 renders it in the browser. HTML in a note shows as text, and links lead only
 to web pages, mail addresses and this site. *Link to an object…* in the
-editor writes `[name](/o/<id>)`, a link that stays when the object moves.
+editor writes `[name](/o/<id>)`, a link that stays when the object moves;
+the object is searched by name or found by browsing the folders, starting
+in the note's own folder.
 
 ## Relations
 
@@ -524,8 +526,12 @@ relation, *Relate to…* (also in the right-click menu) makes one. The dialog
 lists every kind as a pair, one side per column: *this belongs to …* or
 *this has …*; the side this object's type cannot take is greyed. With more
 than six kinds a filter narrows the list by either name, and the kinds used
-last come first, the very last one chosen already. Below, search for the
-other object by name or id. The sentence at the bottom says what will be
+last come first, the very last one chosen already. Below, choose the other
+object: type a part of its name, or its id, to search; or, with nothing
+typed, browse the folders as in the tree. Browsing starts in the folder of
+this object; a click opens a folder, the path above goes back up, and so
+does Backspace in the empty search box. Browsing lists only objects the chosen
+side takes and the user may relate, and says how many others are there. The sentence at the bottom says what will be
 made, and only *Relate* makes it. Relations to objects the user may not
 read are only counted. A relation is not edited: remove it and make
 another.
