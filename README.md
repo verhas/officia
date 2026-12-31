@@ -31,7 +31,9 @@ approved by their user with OAuth, and work with that user's rights
   forms need no code; most processes need nothing else.
 - **Scripts as the last resort, written by an AI agent.** Some rules cannot be
   clicked together: nobody decides on their own request, a second approver is
-  someone else. Such a rule is a short [Starlark](https://github.com/bazelbuild/starlark)
+  someone else. Many companies need such rules, each to its own taste, so they
+  are not built in: the samples show them (four eyes on supplier invoices is
+  five lines), and each installation writes its own. Such a rule is a short [Starlark](https://github.com/bazelbuild/starlark)
   script, usually a few lines, with tests that read like the rule. People
   describe what they want in an **AI brief**, in their own words; an AI agent
   connected over MCP reads it and makes the forms, the workflow, the policies

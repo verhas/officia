@@ -266,11 +266,11 @@ dialog.lb p{color:#c9d2ec;text-align:center;margin:10px 0 0;font-size:15px}
       <p>Each case has its own page: the form, what is attached, and the history of every step. The buttons are the actions this person may take now. When one is withheld, the page says why in plain words.</p>
       <ul>
         <li>Cases wait in each person's inbox until someone takes them.</li>
-        <li>Four eyes: whoever matched an invoice does not approve it too.</li>
+        <li>Rules of your own, such as four eyes: in the sample invoice workflow, a five-line script keeps whoever matched an invoice from approving it too.</li>
         <li>The history shows who did what, and in which version.</li>
       </ul>
     </div>
-    <figure class="shot" style="margin:0" data-cap="A supplier invoice run: the approval is withheld from the person who matched it, and the page says why.">
+    <figure class="shot" style="margin:0" data-cap="The sample supplier invoice workflow: its short four-eyes script withholds the approval from the person who matched the invoice, and the page says why.">
       <div class="bar"><i></i><i></i><i></i><span>officia / workflow-run</span></div>
       <img src="img/run.webp" loading="lazy" width="2880" height="1800" alt="A workflow run page for supplier invoice Office Depot 2026-3317, waiting for approval, with the note: Why not Approve for payment: frank matched this invoice, so someone else approves it.">
     </figure>
@@ -333,7 +333,7 @@ dialog.lb p{color:#c9d2ec;text-align:center;margin:10px 0 0;font-size:15px}
     <div class="head">
       <span class="kicker">Scripts, when they are needed</span>
       <h2>A rule in a few lines, with tests that read like the rule.</h2>
-      <p>Some rules cannot be clicked together: nobody decides on their own request; a second approver must be someone else. Such a rule is a short script in Starlark, a sandboxed language that cannot touch the machine. The agent writes it and its tests; people read them.</p>
+      <p>Some rules cannot be clicked together, and every company wants them its own way: nobody decides on their own request; a second approver must be someone else. Officia does not build such rules in; each installation writes the ones it needs, to its own taste. Such a rule is a short script in Starlark, a sandboxed language that cannot touch the machine. The agent writes it and its tests; people read them.</p>
     </div>
     <div class="codes">
       <div class="card">
