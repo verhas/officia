@@ -50,7 +50,14 @@ approved by their user with OAuth, and work with that user's rights
 
 ## Run it locally
 
-You need Rust, [`just`](https://github.com/casey/just) and a Docker-compatible
+There is no release yet. The steps below run the development version, built
+from source, and need the development tools. Released versions will not need
+Rust, `just`, Docker or anything like them: Officia will ship as one server
+program. It needs a PostgreSQL database to connect to, the program started,
+and a network the users can reach it over. That can be in the cloud, on a
+server in the office or on a single machine.
+
+For the development version you need Rust, [`just`](https://github.com/casey/just) and a Docker-compatible
 container engine (Docker Desktop, Rancher Desktop, OrbStack or Colima).
 PostgreSQL runs in a container; the server runs directly on your machine.
 
