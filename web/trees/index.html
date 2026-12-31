@@ -180,6 +180,8 @@ textarea.code{font:13px/1.5 ui-monospace,Menlo,monospace;min-height:340px;width:
 .rkside input{width:auto;flex:none}
 .rkside:has(input:checked){background:var(--magsoft,#fde7ef)}
 .rkside.off{opacity:.45;cursor:default}
+.rkside.misfit b{text-decoration:line-through;text-decoration-color:var(--muted)}
+.relsent .warn{display:block;font-size:13px;margin-top:4px}
 .rkside .me{color:var(--muted)}
 .rkd{grid-column:1/-1;margin:0 0 0 26px;font-size:12px}
 .relsent{font-size:16px;margin:14px 0 4px;padding:8px 10px;border-radius:7px;background:var(--hover,#f4f5fa)}
@@ -500,7 +502,9 @@ async function copyLink(it){
    by search. The sentence at the bottom says what will be made, and only
    the Relate button makes it. Recently used kinds come first. The other
    object is searched by name, or found by browsing the folders, starting
-   in the folder this one is in. */
+   in the folder this one is in. How and which object are chosen in any
+   order, and changing one keeps the other: a side that does not take the
+   object chosen is struck through, and the sentence says why Relate waits. */
 const RECENT_KINDS='officia.recentRelationKinds';
 async function relateTo(it){
   let kinds;try{kinds=(await api('GET','/relation-kinds')).filter(k=>!k.in_trash)}catch(e){return fail(e)}
@@ -529,13 +533,17 @@ async function relateTo(it){
     <p class="hint">The relation shows on both objects, each with its own name. It needs Relate on both.</p>`,()=>{
       if(!side)throw new Error('Choose how it is related.');
       if(!chosen)throw new Error('Choose the other object.');
+      if(misfit(side.x))throw new Error(`“${side.x.label}” takes only ${only(side.x.other)}.`);
       return{k:side.r.k.name,out:side.x.out,label:side.x.label,to:chosen};
     });
   $('#dok').textContent='Relate';dlg.classList.add('wide');
   let side=null,chosen=null;
+  const misfit=x=>chosen&&!fits(x.other,chosen.type);
   const sentence=()=>{
-    $('#relsent').innerHTML=`<b>${me}</b> ${side?esc(side.x.label):'<span class="hint">…how…</span>'} ${chosen?`<b>${esc(chosen.name)}</b>`:'<span class="hint">…which object…</span>'}`;
-    $('#dok').disabled=!(side&&chosen);
+    for(const inp of dlg.querySelectorAll('#rkl input')){const [ri,si]=inp.value.split(':').map(Number);inp.closest('.rkside').classList.toggle('misfit',!!misfit(rows[ri].sides[si]))}
+    const bad=side&&misfit(side.x);
+    $('#relsent').innerHTML=`<b>${me}</b> ${side?esc(side.x.label):'<span class="hint">…how…</span>'} ${chosen?`<b>${esc(chosen.name)}</b>`:'<span class="hint">…which object…</span>'}${bad?`<span class="warn">“${esc(side.x.label)}” takes only ${esc(only(side.x.other))}, and “${esc(chosen.name)}” is ${/^[aeiou]/i.test(tlabel(chosen.type))?'an':'a'} ${esc(tlabel(chosen.type))}. Choose another way it is related, or another object.</span>`:''}`;
+    $('#dok').disabled=!(side&&chosen)||!!bad;
   };
   const picker=ObjectPicker.mount($('#relpk'),{api,exclude:[it.object_id],need:'relate',start:S.cur,placeholder:'Search the other object by a part of its name or its id, or browse the folders below',
     onPick:x=>{chosen=x;sentence()}});

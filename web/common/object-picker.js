@@ -6,8 +6,10 @@
 
    ObjectPicker.mount(el, {api, types, exclude, need, onPick, onChoose, placeholder, start})
      puts the picker into el; onPick(obj) on a click or the arrow keys,
-     onChoose(obj) on a double click or Enter. Returns {focus(), chosen(),
-     setTypes(types)}; setTypes shows only those types, searched or browsed.
+     onChoose(obj) on a double click or Enter. The object picked stays
+     picked until another is: browsing, searching and setTypes do not drop
+     it. Returns {focus(), chosen(), setTypes(types)}; setTypes shows only
+     those types, searched or browsed.
      start is a folder id to browse first. need is a right, like "relate":
      browsing lists only objects the user has it on (a search does not know).
    ObjectPicker.pick({api, title, hint, types, exclude, need, ok, start})
@@ -56,15 +58,15 @@ dialog.opkd .hint{color:var(--muted,#667);font-size:13px;margin:0 0 8px}`;
     el.innerHTML=`<div class="opk"><input type="search" placeholder="${esc(o.placeholder||'Type a part of the name, or an id, or browse the folders below')}" aria-label="Search objects" autocomplete="off"><div class="crumbs" aria-label="Folder"></div><ul role="listbox" aria-label="Objects"></ul><p class="bhint" hidden></p></div>`;
     const q=el.querySelector('input'),ul=el.querySelector('ul'),crumbs=el.querySelector('.crumbs'),bhint=el.querySelector('.bhint');
     // rows: what the list shows, each {obj} to pick or {dir} to open.
-    let rows=[],cur=-1,seq=0,timer,at=o.start||localStorage.getItem(LAST)||null;
-    const found=()=>rows[cur]?.obj||null;
+    let rows=[],cur=-1,seq=0,timer,at=o.start||localStorage.getItem(LAST)||null,picked=null;
     const paint=()=>{for(const[i,li]of[...ul.querySelectorAll('li[data-i]')].entries())li.setAttribute('aria-selected',String(i===cur));ul.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'})};
     const pickAt=(i,choose)=>{
       cur=i;paint();const r=rows[i];if(!r)return;
-      if(r.dir){if(choose)browse(r.dir);else o.onPick?.(null);return}
-      o.onPick?.(r.obj);if(choose)o.onChoose?.(r.obj);
+      if(r.dir){if(choose)browse(r.dir);return}
+      picked=r.obj;o.onPick?.(r.obj);if(choose)o.onChoose?.(r.obj);
     };
-    const show=(list,html)=>{rows=list;cur=-1;o.onPick?.(null);ul.innerHTML=html};
+    // The object picked is marked again wherever it shows.
+    const show=(list,html)=>{rows=list;ul.innerHTML=html;cur=picked?list.findIndex(r=>r.obj?.id===picked.id):-1;paint()};
     const objLi=(x,i,label)=>`<li role="option" data-i="${i}" aria-selected="false"><span>${esc(x.name)}</span><span class="t">${esc(label)}${x.path!==undefined?` · ${x.path?esc(x.path):'in no folder you can see'}`:''}</span></li>`;
     async function search(){
       const my=++seq,text=q.value.trim();
@@ -112,18 +114,18 @@ dialog.opkd .hint{color:var(--muted,#667);font-size:13px;margin:0 0 8px}`;
     ul.addEventListener('click',e=>{const li=e.target.closest('li[data-i]');if(!li)return;const i=+li.dataset.i;pickAt(i,!!rows[i]?.dir)});
     ul.addEventListener('dblclick',e=>{const li=e.target.closest('li[data-i]');if(li&&rows[+li.dataset.i]?.obj)pickAt(+li.dataset.i,true)});
     search();
-    return{focus:()=>q.focus(),chosen:found,
+    return{focus:()=>q.focus(),chosen:()=>picked,
       setTypes:t=>{types=t||[];search()}};
   }
   function pick(o){
     style();
     return new Promise(done=>{
       const d=document.createElement('dialog');d.className='opkd';
-      d.innerHTML=`<h2>${esc(o.title||'Choose an object')}</h2>${o.hint?`<p class="hint">${esc(o.hint)}</p>`:''}<div class="opkm"></div><div class="acts"><button type="button" class="btn" data-x="cancel">Cancel</button><button type="button" class="btn pri" data-x="ok" disabled>${esc(o.ok||'Choose')}</button></div>`;
+      d.innerHTML=`<h2>${esc(o.title||'Choose an object')}</h2>${o.hint?`<p class="hint">${esc(o.hint)}</p>`:''}<div class="opkm"></div><p class="hint opkc"></p><div class="acts"><button type="button" class="btn" data-x="cancel">Cancel</button><button type="button" class="btn pri" data-x="ok" disabled>${esc(o.ok||'Choose')}</button></div>`;
       document.body.append(d);
       const ok=d.querySelector('[data-x=ok]');
       const finish=v=>{d.close();d.remove();done(v)};
-      const p=mount(d.querySelector('.opkm'),{...o,onPick:x=>{ok.disabled=!x},onChoose:x=>finish(x)});
+      const p=mount(d.querySelector('.opkm'),{...o,onPick:x=>{ok.disabled=!x;d.querySelector('.opkc').innerHTML=x?`Chosen: <b>${esc(x.name)}</b>${x.path?' in '+esc(x.path):''}`:''},onChoose:x=>finish(x)});
       d.addEventListener('cancel',e=>{e.preventDefault();finish(undefined)});
       d.addEventListener('click',e=>{const b=e.target.closest('[data-x]');if(!b)return;if(b.dataset.x==='cancel')finish(undefined);else{const x=p.chosen();if(x)finish(x)}});
       d.showModal();p.focus();

@@ -531,7 +531,9 @@ object: type a part of its name, or its id, to search; or, with nothing
 typed, browse the folders as in the tree. Browsing starts in the folder of
 this object; a click opens a folder, the path above goes back up, and so
 does Backspace in the empty search box. Browsing lists only objects the chosen
-side takes and the user may relate, and says how many others are there. The sentence at the bottom says what will be
+side takes and the user may relate, and says how many others are there. How it is related and to which object are chosen in any
+order: changing one keeps the other. A side that does not take the object
+chosen is struck through, and the sentence says why *Relate* waits. The sentence at the bottom says what will be
 made, and only *Relate* makes it. Relations to objects the user may not
 read are only counted. A relation is not edited: remove it and make
 another.
