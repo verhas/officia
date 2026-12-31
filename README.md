@@ -2,6 +2,7 @@
 
 Officia is an ERP core for small and medium businesses. It is one Rust server
 that businesses script in [Starlark](https://github.com/bazelbuild/starlark).
+Its site: [verhas.github.io/officia](https://verhas.github.io/officia/).
 
 The name is Latin for "duties, services", the plural of *officium*. The core is
 a set of general services: users, rights, objects, forms, folders and inboxes.
@@ -458,6 +459,7 @@ web/common/               shared by the pages: login redirect, right-click menus
 docs/                     design documents; docs/scripts.md on writing workflow scripts, docs/script-tests.md on testing them; docs/mcp.md on AI agents
 samples/scripts/          the scripts of the sample workflows; samples/tests/ a test of one
 tools/codemirror/         builds web/common/codemirror.js (`just codemirror`; needs Node)
+site/                     the marketing site, published to https://verhas.github.io/officia/ by .github/workflows/pages.yml
 compose.yaml              development database
 justfile                  development commands
 ```

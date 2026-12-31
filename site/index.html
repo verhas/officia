@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Officia — the ERP core you script yourself</title>
+<meta name="description" content="Officia is an open source ERP core for small and medium businesses: one Rust server with users, rights, documents, forms, folders and workflows, and your own processes written in Starlark, tested like code.">
+<meta property="og:title" content="Officia — the ERP core you script yourself">
+<meta property="og:description" content="One Rust server with the parts every business needs. Your own processes in Starlark, tested like code, explained to the people who use them.">
+<meta property="og:image" content="https://verhas.github.io/officia/img/og.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230b1f4b'/><circle cx='16' cy='16' r='8.5' fill='none' stroke='%23e0115f' stroke-width='4'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700;800&family=Red+Hat+Text:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --navy:#0b1f4b;--navy2:#132a5e;--deep:#070f26;
+  --mag:#e0115f;--magsoft:#fde7ef;
+  --ink:#0e1530;--muted:#5a6382;--line:#d7dcea;--sunk:#f2f4fa;--paper:#fff;
+  --r:14px;--max:1160px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;font:400 17px/1.6 "Red Hat Text",system-ui,sans-serif;color:var(--ink);background:var(--paper);-webkit-font-smoothing:antialiased}
+h1,h2,h3{text-wrap:balance;font-family:"Red Hat Display",system-ui,sans-serif;line-height:1.12;margin:0;letter-spacing:-.01em}
+a{color:var(--mag)}
+code,pre{font-family:"Red Hat Mono",ui-monospace,Menlo,monospace}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 24px}
+.skip{position:absolute;left:-999px}.skip:focus{left:12px;top:12px;z-index:99;background:#fff;padding:8px 12px;border-radius:8px}
+
+/* nav */
+header.nav{position:sticky;top:0;z-index:20;background:rgba(11,31,75,.92);backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid rgba(255,255,255,.08)}
+header.nav .wrap{display:flex;align-items:center;gap:28px;height:60px}
+.brand{display:flex;align-items:center;gap:10px;color:#fff;text-decoration:none;font:700 20px "Red Hat Display",sans-serif}
+.brand svg{width:26px;height:26px}
+header.nav nav{display:flex;gap:22px;margin-left:auto;align-items:center}
+header.nav nav a{color:#c9d2ec;text-decoration:none;font-weight:500;font-size:15px}
+header.nav nav a:hover{color:#fff}
+header.nav nav a.gh{color:#fff;border:1px solid rgba(255,255,255,.28);padding:6px 14px;border-radius:999px;display:flex;gap:8px;align-items:center}
+header.nav nav a.gh:hover{border-color:#fff}
+@media (max-width:820px){header.nav nav a:not(.gh){display:none}}
+
+/* hero */
+.hero{background:radial-gradient(1200px 500px at 80% -10%,#24408a 0,transparent 60%),linear-gradient(180deg,var(--navy) 0,var(--deep) 100%);color:#fff;padding:84px 0 72px}
+.hero .wrap{display:grid;gap:56px}
+.eyebrow{display:inline-flex;gap:10px;align-items:center;font-size:14px;color:#c9d2ec;border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:5px 14px 5px 6px}
+.eyebrow b{white-space:nowrap;background:var(--mag);color:#fff;border-radius:999px;padding:2px 10px;font-weight:600;font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+.hero h1{font-size:clamp(40px,6.4vw,76px);font-weight:800;margin:22px 0 20px;max-width:14ch}
+.hero h1 em{font-style:normal;color:var(--mag);background:linear-gradient(90deg,#ff4d8d,#e0115f);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero p.lead{font-size:clamp(18px,2vw,21px);color:#d5dcf1;max-width:60ch;margin:0 0 32px}
+.ctas{display:flex;gap:14px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:8px;font:600 16px "Red Hat Text",sans-serif;text-decoration:none;border-radius:10px;padding:12px 22px;transition:transform .15s,background .15s}
+.btn:hover{transform:translateY(-1px)}
+.btn.pri{background:var(--mag);color:#fff;box-shadow:0 8px 24px rgba(224,17,95,.35)}
+.btn.pri:hover{background:#f0186b}
+.btn.sec{color:#fff;border:1px solid rgba(255,255,255,.3)}
+.btn.sec:hover{border-color:#fff}
+.shot{border-radius:12px;overflow:hidden;background:#0d1838;box-shadow:0 30px 80px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.08);cursor:zoom-in}
+.shot .bar{display:flex;gap:7px;align-items:center;padding:10px 14px;background:#16224a}
+.shot .bar i{width:11px;height:11px;border-radius:50%;background:#33406b}
+.shot .bar span{margin-left:12px;font:12px "Red Hat Mono",monospace;color:#8f9bc2;background:#0d1838;border-radius:6px;padding:3px 12px}
+.shot img{display:block;width:100%;height:auto}
+
+/* principles */
+.principles{padding:72px 0 24px}
+.principles .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:28px}
+.principles h3{font-size:20px;margin:14px 0 8px}
+.principles p{margin:0;color:var(--muted)}
+.ico{width:44px;height:44px;border-radius:12px;background:var(--magsoft);display:grid;place-items:center;color:var(--mag)}
+.ico svg{width:24px;height:24px}
+@media (max-width:820px){.principles .grid{grid-template-columns:1fr}}
+
+/* features */
+section.feat{padding:88px 0}
+section.feat.alt{background:var(--sunk)}
+.feat .wrap{display:grid;grid-template-columns:5fr 7fr;gap:64px;align-items:center}
+.feat.flip .wrap{grid-template-columns:7fr 5fr}
+.feat.flip .text{order:2}
+.kicker{font:700 13px "Red Hat Display",sans-serif;letter-spacing:.12em;text-transform:uppercase;color:var(--mag)}
+.feat h2{font-size:clamp(28px,3.4vw,40px);margin:10px 0 16px}
+.feat p{margin:0 0 14px;color:#2b3455}
+.feat ul{margin:6px 0 0;padding:0;list-style:none}
+.feat li{position:relative;padding-left:26px;margin:8px 0;color:#2b3455}
+.feat li::before{content:"";position:absolute;left:2px;top:.55em;width:12px;height:12px;border-radius:4px;background:var(--mag);opacity:.85}
+.feat .shot{box-shadow:0 24px 60px rgba(11,31,75,.22),0 0 0 1px rgba(11,31,75,.08)}
+@media (max-width:920px){.feat .wrap,.feat.flip .wrap{grid-template-columns:1fr;gap:32px}.feat.flip .text{order:0}}
+
+/* code */
+section.code{background:var(--navy);color:#fff;padding:96px 0}
+section.code .head{max-width:760px;margin:0 auto 44px;text-align:center}
+section.code h2{font-size:clamp(30px,3.8vw,46px);margin:10px 0 16px}
+section.code .head p{color:#c9d2ec;margin:0}
+.codes{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.card{background:#0d1838;border:1px solid #23305e;border-radius:var(--r);overflow:hidden}
+.card .t{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;border-bottom:1px solid #23305e;font:500 13px "Red Hat Mono",monospace;color:#8f9bc2}
+.card .t b{color:#fff;font-weight:500}
+.card pre{margin:0;padding:18px 20px;overflow:auto;font-size:12.5px;line-height:1.7;color:#e2e7f7}
+pre .c{color:#7f8bb3;font-style:italic}pre .k{color:#ff79a8}pre .s{color:#9be5b4}pre .f{color:#8fc3ff}pre .n{color:#ffd28a}
+.result{margin-top:24px;display:flex;gap:16px;align-items:flex-start;background:#132a5e;border:1px solid #2a3c75;border-radius:var(--r);padding:18px 22px;color:#d5dcf1}
+.result b{color:#fff}
+.result .pill{flex:none;background:#1e7a4a;color:#fff;font:600 12px "Red Hat Text";border-radius:999px;padding:3px 10px;margin-top:2px}
+@media (max-width:920px){.codes{grid-template-columns:1fr}}
+
+/* more */
+section.more{padding:96px 0}
+section.more h2{font-size:clamp(28px,3.4vw,40px);margin:10px 0 36px;max-width:22ch}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.tile{border:1px solid var(--line);border-radius:var(--r);padding:22px;background:#fff;transition:border-color .15s,box-shadow .15s}
+.tile:hover{border-color:#b9c1db;box-shadow:0 10px 30px rgba(11,31,75,.08)}
+.tile h3{font-size:18px;margin:12px 0 6px}
+.tile p{margin:0;color:var(--muted);font-size:15.5px}
+@media (max-width:920px){.tiles{grid-template-columns:1fr 1fr}}
+@media (max-width:600px){.tiles{grid-template-columns:1fr}}
+
+/* AI */
+section.ai{background:linear-gradient(135deg,#fff 0,#fdf0f5 100%);padding:96px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.ai .wrap{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:center}
+.ai h2{font-size:clamp(28px,3.4vw,40px);margin:10px 0 16px}
+.ai p{color:#2b3455}
+.term{background:var(--deep);color:#e2e7f7;border-radius:var(--r);padding:22px 24px;font:14px/1.8 "Red Hat Mono",monospace;box-shadow:0 24px 60px rgba(11,31,75,.25);overflow:auto}
+.term .p{color:var(--mag)}.term .d{color:#7f8bb3}
+@media (max-width:920px){.ai .wrap{grid-template-columns:1fr}}
+
+/* start */
+section.start{padding:96px 0}
+.start .wrap{display:grid;grid-template-columns:1fr 1fr;gap:56px}
+.start h2{font-size:clamp(28px,3.4vw,40px);margin:10px 0 16px}
+.start p{color:#2b3455}
+.steps{counter-reset:s;margin:0;padding:0;list-style:none}
+.steps li{counter-increment:s;position:relative;padding-left:44px;margin:0 0 18px}
+.steps li::before{content:counter(s);position:absolute;left:0;top:0;width:30px;height:30px;border-radius:50%;background:var(--navy);color:#fff;font:700 14px "Red Hat Display";display:grid;place-items:center}
+.steps code{background:var(--sunk);border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:14px}
+.status{border:1px solid var(--line);border-radius:var(--r);padding:26px;background:var(--sunk)}
+.status h3{font-size:20px;margin:0 0 10px;display:flex;gap:10px;align-items:center}
+.status h3 span{background:#fff3cd;color:#7a5a00;border:1px solid #f1d27a;font:600 12px "Red Hat Text";border-radius:999px;padding:2px 10px}
+.status p{margin:0 0 12px;font-size:16px}
+.status ul{margin:0;padding-left:20px;font-size:16px;color:#2b3455}
+.status li{margin:4px 0}
+@media (max-width:920px){.start .wrap{grid-template-columns:1fr}}
+
+/* footer */
+footer{background:var(--deep);color:#8f9bc2;padding:44px 0;font-size:15px}
+footer .wrap{display:flex;gap:24px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+footer a{color:#c9d2ec}
+footer .brand{font-size:18px}
+
+/* lightbox */
+dialog.lb{border:0;padding:0;background:transparent;max-width:96vw;max-height:94vh}
+dialog.lb::backdrop{background:rgba(7,15,38,.85)}
+dialog.lb img{display:block;max-width:96vw;max-height:90vh;border-radius:10px}
+dialog.lb p{color:#c9d2ec;text-align:center;margin:10px 0 0;font-size:15px}
+@media (max-width:600px){.hero{padding:56px 0 48px}.eyebrow{font-size:13px}.principles{padding:56px 0 8px}section.feat,section.code,section.more,section.ai,section.start{padding:64px 0}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.btn{transition:none}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#e0115f"/><circle cx="16" cy="16" r="8.5" fill="none" stroke="#fff" stroke-width="4"/></symbol>
+  <symbol id="gh" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></symbol>
+</svg>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><svg><use href="#logo"/></svg>Officia</a>
+    <nav aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#scripts">Scripts</a>
+      <a href="#ai">AI agents</a>
+      <a href="#start">Get started</a>
+      <a class="gh" href="https://github.com/verhas/officia"><svg width="16" height="16"><use href="#gh"/></svg>GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow"><b>Open source</b> MIT or Apache 2.0 · early design</span>
+      <h1>The ERP core you <em>script yourself.</em></h1>
+      <p class="lead">Officia gives small and medium businesses the parts every business needs: people, rights, documents, forms, folders and workflows, in one Rust server. Your own processes are written in Starlark, tested like code, and explained to the people who use them.</p>
+      <div class="ctas">
+        <a class="btn pri" href="#start">Run it locally</a>
+        <a class="btn sec" href="https://github.com/verhas/officia"><svg width="18" height="18"><use href="#gh"/></svg>View the code</a>
+      </div>
+    </div>
+    <figure class="shot" style="margin:0" data-cap="The tree browser: folders on the left, the open folder in the middle, the selected invoice with its relations on the right.">
+      <div class="bar"><i></i><i></i><i></i><span>officia / trees</span></div>
+      <img src="img/trees.webp" width="2880" height="1800" alt="The Officia tree browser showing the folder Company / Finance / Supplier invoices, with an invoice selected and its details, places and relations in the side panel.">
+    </figure>
+  </div>
+</section>
+
+<section class="principles">
+  <div class="wrap grid">
+    <div>
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9h10M7 13h6"/></svg></div>
+      <h3>One process</h3>
+      <p>One Rust server holds the data in PostgreSQL, runs the scripts and serves the web client. A small company can run it without a platform team.</p>
+    </div>
+    <div>
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg></div>
+      <h3>A core, not a vertical</h3>
+      <p>Out of the box Officia knows nothing about invoices, stock or payroll. It offers the building blocks every business needs, and stays out of the way.</p>
+    </div>
+    <div>
+      <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></svg></div>
+      <h3>Your logic, in scripts</h3>
+      <p>Company processes are written in Starlark, which is deterministic and sandboxed: scripts can be trusted with business data without being trusted with the machine.</p>
+    </div>
+  </div>
+</section>
+
+<div id="features"></div>
+<section class="feat">
+  <div class="wrap">
+    <div class="text">
+      <span class="kicker">Workflows</span>
+      <h2>Draw the process. Publish it when the checks pass.</h2>
+      <p>A workflow is states and the actions between them. Draw it in the designer, say who is offered each step, and attach a form that a run fills in as it goes.</p>
+      <ul>
+        <li>Versioned: a running case keeps the version it started with.</li>
+        <li>Hand overs to a person, or to a group where the first to take it gets it.</li>
+        <li>Publishing can require the workflow's tests to pass.</li>
+      </ul>
+    </div>
+    <figure class="shot" style="margin:0" data-cap="The workflow designer with the sample supplier invoice process.">
+      <div class="bar"><i></i><i></i><i></i><span>officia / workflow-designer</span></div>
+      <img src="img/workflow.webp" loading="lazy" width="2880" height="1800" alt="The workflow designer: states Received, Clarifying, Waiting for approval, Escalated, Approved for payment and Rejected, connected by actions.">
+    </figure>
+  </div>
+</section>
+
+<section class="feat alt flip">
+  <div class="wrap">
+    <div class="text">
+      <span class="kicker">Runs</span>
+      <h2>People see what to do, and why they can't.</h2>
+      <p>Each case runs in its own page: the form, what is attached, and a history of every step. When a script withholds an action it says why, in words, to the person looking at it.</p>
+      <ul>
+        <li>Four eyes: whoever matched the invoice does not approve it.</li>
+        <li>Steps change the form, hand the case over and make relations, all in one transaction.</li>
+        <li>The history shows who did what, in which version.</li>
+      </ul>
+    </div>
+    <figure class="shot" style="margin:0" data-cap="A supplier invoice run: the approval is withheld from the person who matched it, and the page says why.">
+      <div class="bar"><i></i><i></i><i></i><span>officia / workflow-run</span></div>
+      <img src="img/run.webp" loading="lazy" width="2880" height="1800" alt="A workflow run page for supplier invoice Office Depot 2026-3317, waiting for approval, with the note: Why not Approve for payment: frank matched this invoice, so someone else approves it.">
+    </figure>
+  </div>
+</section>
+
+<section class="code" id="scripts">
+  <div class="wrap">
+    <div class="head">
+      <span class="kicker">Scripts and tests</span>
+      <h2>Business rules you can read, run and test.</h2>
+      <p>A step's script decides whether the step is offered and where it leads. A test file makes up runs, users and history, and its docstrings read like the rules themselves.</p>
+    </div>
+    <div class="codes">
+      <div class="card">
+        <div class="t"><b>invoice-approve.star</b><span>Starlark</span></div>
+<pre><span class="c"># Whoever matched the invoice does not approve it too.</span>
+<span class="c"># Above 10,000 EUR, and once escalated, only a manager does.</span>
+<span class="n">LIMIT</span> = <span class="n">10000</span>
+
+<span class="k">def</span> <span class="f">offered</span>(run):
+    me = run.user.name
+    matched_by = [_who(s.by) <span class="k">for</span> s <span class="k">in</span> run.history
+                  <span class="k">if</span> s.action == <span class="s">"match"</span>]
+    <span class="k">if</span> matched_by <span class="k">and</span> matched_by[-1] == me:
+        <span class="f">explain</span>(me + <span class="s">" matched this invoice, "</span> +
+                <span class="s">"so someone else approves it."</span>)
+        <span class="k">return</span> <span class="n">False</span>
+    <span class="k">if</span> run.state == <span class="s">"escalated"</span> <span class="k">or</span> (
+            run.form <span class="k">and</span> run.form.get(<span class="s">"amount"</span>, 0) &gt; <span class="n">LIMIT</span>):
+        <span class="k">if</span> <span class="s">"Managers"</span> <span class="k">not in</span> run.user.groups:
+            <span class="f">explain</span>(<span class="s">"Above %d EUR, or once escalated, "</span> % <span class="n">LIMIT</span> +
+                    <span class="s">"only a manager approves."</span>)
+            <span class="k">return</span> <span class="n">False</span>
+    <span class="k">return</span> <span class="n">True</span></pre>
+      </div>
+      <div class="card">
+        <div class="t"><b>invoice-approve.test.star</b><span>Starlark test</span></div>
+<pre><span class="k">def</span> <span class="f">test_not_who_matched_it</span>():
+    <span class="s">"""Whoever matched the invoice does not
+    approve it, and is told so."""</span>
+    <span class="f">expect</span>(approve.offered(invoice(800, frank))).to_be_false()
+    <span class="f">expect</span>(<span class="f">explained</span>()).to_be(
+        <span class="s">"frank matched this invoice, "</span> +
+        <span class="s">"so someone else approves it."</span>)
+
+<span class="k">def</span> <span class="f">test_above_10000_eur_a_manager_approves</span>():
+    <span class="s">"""Above 10,000 EUR only a manager is offered
+    the approval; others are told why."""</span>
+    <span class="f">expect</span>(approve.offered(invoice(12000, fiona))).to_be_false()
+    <span class="f">expect</span>(<span class="f">explained</span>()).to_contain(<span class="s">"only a manager"</span>)
+    <span class="f">expect</span>(approve.offered(invoice(12000, mia))).to_be_true()</pre>
+      </div>
+    </div>
+    <div class="result"><span class="pill">14 passed</span><div><b>Run from the editor, the tree, or before publishing.</b> The script editor completes and explains the API as you type, checks the script, and runs its tests with a red, green and yellow report.</div></div>
+  </div>
+</section>
+
+<section class="feat">
+  <div class="wrap">
+    <div class="text">
+      <span class="kicker">Script editor</span>
+      <h2>An editor that knows the API.</h2>
+      <p>Scripts and tests are written in the browser. The editor offers what fits as you type, explains a name when you hover over it, and checks the script before you save.</p>
+      <ul>
+        <li>Scripts read the run, its form, attachments and history.</li>
+        <li>They follow relations and make new ones, with the user's rights.</li>
+        <li>Each run has limits on time and lookups, so a script cannot run away.</li>
+      </ul>
+    </div>
+    <figure class="shot" style="margin:0" data-cap="The script editor with a test file, after running its 14 tests.">
+      <div class="bar"><i></i><i></i><i></i><span>officia / script-editor</span></div>
+      <img src="img/tests.webp" loading="lazy" width="2880" height="1800" alt="The script editor showing the test file for the supplier invoice match, with the Run panel reporting 14 passed tests and their descriptions.">
+    </figure>
+  </div>
+</section>
+
+<section class="feat alt flip">
+  <div class="wrap">
+    <div class="text">
+      <span class="kicker">Forms</span>
+      <h2>Forms for people who never heard of JSON Schema.</h2>
+      <p>Pick field types in plain words, drag them into place, try the form as a user would. Underneath, every form is a JSON Schema document, a standard other tools read too.</p>
+      <ul>
+        <li>Amounts, dates, choices, people, references to other objects.</li>
+        <li>Undo and redo, and warnings such as a minimum above the maximum.</li>
+        <li>Filled forms open in the form they fill in.</li>
+      </ul>
+    </div>
+    <figure class="shot" style="margin:0" data-cap="The form designer: field types on the left, the form in the middle, its settings on the right.">
+      <div class="bar"><i></i><i></i><i></i><span>officia / form-designer</span></div>
+      <img src="img/form.webp" loading="lazy" width="2880" height="1800" alt="The form designer editing a form New supplier with fields Company name, VAT number, IBAN and Billing email.">
+    </figure>
+  </div>
+</section>
+
+<section class="feat">
+  <div class="wrap">
+    <div class="text">
+      <span class="kicker">Relations</span>
+      <h2>Everything connects, and reads well from both sides.</h2>
+      <p>An invoice <i>belongs to</i> a contract; the contract <i>has</i> it. Relation kinds are defined by the administrator with a name for each side, and any two objects can be related.</p>
+      <ul>
+        <li>Find the other object by name, or by browsing the folders.</li>
+        <li>Every object has a permanent link that survives moves and renames.</li>
+        <li>References made by content, such as a run's form, show up too.</li>
+      </ul>
+    </div>
+    <figure class="shot" style="margin:0" data-cap="Relating a purchase request: choose how it is related, then the other object, in any order.">
+      <div class="bar"><i></i><i></i><i></i><span>officia / trees</span></div>
+      <img src="img/relate.webp" loading="lazy" width="2880" height="1800" alt="The Relate dialog for Desk for Sally: Purchase request, listing relation kinds such as belongs to / has and contains / contained by, and a folder browser to choose the other object.">
+    </figure>
+  </div>
+</section>
+
+<section class="more">
+  <div class="wrap">
+    <span class="kicker">The core</span>
+    <h2>The parts every business needs, done once and done properly.</h2>
+    <div class="tiles">
+      <div class="tile"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></div><h3>Trees of folders</h3><p>Objects live in folders users navigate like a disk. One document can sit in many places, in many trees; deleting a place never loses it.</p></div>
+      <div class="tile"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div><h3>Access on everything</h3><p>Every folder, entry and object has an access policy of users, groups and roles. Rights only add up. What you may not read does not appear at all.</p></div>
+      <div class="tile"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h4l2 3h4l2-3h4"/><path d="M4 13 6.5 5h11L20 13v6H4z"/></svg></div><h3>Inbox and hand over</h3><p>Hand an object to a colleague or to a group, where the first to take it gets it. It waits in their inbox until they accept.</p></div>
+      <div class="tile"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></div><h3>Login with a second factor</h3><p>Passwords plus codes from an authenticator app. Administrators set the rules; users manage their own account.</p></div>
+      <div class="tile"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v1a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-1M12 12.5v3"/></svg></div><h3>Definitions in git</h3><p>Export scripts, workflows and forms as files, or link a folder to a git work copy so every change is written there. Review them like code.</p></div>
+      <div class="tile"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></div><h3>Trash and history</h3><p>What loses its last place waits in the Trash. Every change is in the activity log, with who acted and in whose name.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="ai" id="ai">
+  <div class="wrap">
+    <div>
+      <span class="kicker">AI agents</span>
+      <h2>Let an AI agent work in it, with your rights and no more.</h2>
+      <p>Officia speaks the Model Context Protocol. Connect an agent such as Claude Code, approve it in the browser with OAuth, and it reads and changes what you could, under your name, within the limits the administrator and you set.</p>
+      <p>Briefs kept in folders tell agents how your company works, so they don't have to guess.</p>
+    </div>
+    <div class="term" role="img" aria-label="Terminal: claude mcp add --transport http officia http://127.0.0.1:8080/mcp">
+      <div><span class="p">$</span> claude mcp add --transport http officia \</div>
+      <div>&nbsp;&nbsp;&nbsp;&nbsp;http://127.0.0.1:8080/mcp</div>
+      <div class="d"># the first use opens the browser to approve the agent</div>
+      <br>
+      <div><span class="p">›</span> Which supplier invoices wait for my approval?</div>
+    </div>
+  </div>
+</section>
+
+<section class="start" id="start">
+  <div class="wrap">
+    <div>
+      <span class="kicker">Get started</span>
+      <h2>Running in a few minutes.</h2>
+      <p>You need Rust, <a href="https://github.com/casey/just">just</a> and a Docker-compatible container engine. PostgreSQL runs in a container; the server runs on your machine.</p>
+      <ol class="steps">
+        <li>Clone the repository: <code>git clone https://github.com/verhas/officia</code></li>
+        <li>Copy the settings: <code>cp .env.example .env</code></li>
+        <li>Start it: <code>just dev</code>, then open <code>http://localhost:8080</code></li>
+        <li>Log in as <code>admin</code> / <code>admin</code>, or as a demo user such as <code>frank</code> / <code>frank</code> to see what Finance sees.</li>
+      </ol>
+      <p>The demo data has a company with Sales, Finance, Managers and Production, sample workflows with their scripts and tests, and the access policies that keep them apart.</p>
+    </div>
+    <div>
+      <div class="status">
+        <h3>Status <span>Early design</span></h3>
+        <p>Officia is young and changes fast. It is not ready for production data yet: the database schema is still edited in place, and there is no upgrade path between versions.</p>
+        <p>Being designed next:</p>
+        <ul>
+          <li>Queries along relations, like regular expressions over paths.</li>
+          <li>Data on relations, such as the kind of a parent.</li>
+          <li>Managing users in the application, and standing in for a colleague.</li>
+        </ul>
+        <p style="margin:14px 0 0">Ideas and issues are welcome on <a href="https://github.com/verhas/officia/issues">GitHub</a>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top"><svg><use href="#logo"/></svg>Officia</a>
+    <span><i>Officia</i>: Latin for duties, services. Open source under the MIT or Apache 2.0 licence.</span>
+    <a href="https://github.com/verhas/officia">github.com/verhas/officia</a>
+  </div>
+</footer>
+
+<dialog class="lb" id="lb" aria-label="Screenshot"><img alt=""><p></p></dialog>
+<script>
+const lb=document.getElementById('lb');
+document.querySelectorAll('figure.shot').forEach(f=>f.addEventListener('click',()=>{
+  const i=f.querySelector('img');lb.querySelector('img').src=i.src;lb.querySelector('img').alt=i.alt;
+  lb.querySelector('p').textContent=f.dataset.cap||'';lb.showModal();
+}));
+lb.addEventListener('click',()=>lb.close());
+</script>
+</body>
+</html>
